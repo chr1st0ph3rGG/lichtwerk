@@ -1,0 +1,10 @@
+.git
+.env
+scratch
+target
+web/node_modules
+web/dist
+docs
+tests
+library-files
+shared

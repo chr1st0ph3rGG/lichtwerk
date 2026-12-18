@@ -1,0 +1,88 @@
+name: lichtwerk
+
+x-app: &app
+  image: lichtwerk:local
+  pull_policy: never
+  restart: unless-stopped
+  init: true
+  user: "${GALLERY_UID:-1000}:${GALLERY_GID:-1000}"
+  depends_on:
+    db:
+      condition: service_healthy
+  security_opt:
+    - no-new-privileges:true
+
+x-settings: &settings
+  GALLERY_SOURCE_ID: ${GALLERY_SOURCE_ID:?Set GALLERY_SOURCE_ID}
+  GALLERY_DB_PASSWORD: ${GALLERY_DB_PASSWORD:?Set GALLERY_DB_PASSWORD}
+  RUST_LOG: ${RUST_LOG:-lichtwerk=info}
+
+x-originals: &originals
+  type: bind
+  source: ${GALLERY_NAS_PATH:?Set GALLERY_NAS_PATH}
+  target: /media/originals
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-cache: &cache
+  type: bind
+  source: ${GALLERY_CACHE_PATH:?Set GALLERY_CACHE_PATH}
+  target: /var/cache/gallery
+  bind:
+    create_host_path: false
+
+services:
+  db:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: gallery
+      POSTGRES_USER: gallery
+      POSTGRES_PASSWORD: ${GALLERY_DB_PASSWORD:?Set GALLERY_DB_PASSWORD}
+    volumes:
+      - type: bind
+        source: ${GALLERY_DB_PATH:?Set GALLERY_DB_PATH}
+        target: /var/lib/postgresql/data
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "gallery", "-d", "gallery"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  web:
+    <<: *app
+    build: .
+    command: ["web"]
+    ports:
+      - "${GALLERY_PORT:-3000}:3000"
+    environment:
+      <<: *settings
+      GALLERY_ADMIN_PASSWORD: ${GALLERY_ADMIN_PASSWORD:?Set GALLERY_ADMIN_PASSWORD}
+      GALLERY_SECURE_COOKIE: ${GALLERY_SECURE_COOKIE:-false}
+    volumes:
+      - *originals
+      - <<: *cache
+        read_only: true
+
+  indexer:
+    <<: *app
+    command: ["indexer"]
+    environment:
+      <<: *settings
+      GALLERY_SCAN_SECONDS: ${GALLERY_SCAN_SECONDS:-21600}
+    volumes:
+      - *originals
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    environment:
+      <<: *settings
+      GALLERY_WORKERS: ${GALLERY_WORKERS:-2}
+      GALLERY_CACHE_MIB: ${GALLERY_CACHE_MIB:-20480}
+    volumes:
+      - *originals
+      - *cache

@@ -1,0 +1,5 @@
+.env
+/scratch/
+/target/
+/web/node_modules/
+/web/dist/
