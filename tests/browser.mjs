@@ -77,7 +77,37 @@ try {
     await page.getByRole('button', {name: 'Move ' + before[1].slice(5) + ' earlier', exact: true}).click();
     await page.waitForFunction(first => document.querySelector('.media-card')?.getAttribute('aria-label') === first, before[1]);
   }
+  await page.route(url => url.pathname === '/api/media', route => {
+    const url = new URL(route.request().url());
+    url.searchParams.set('limit', '2');
+    return route.continue({ url: url.href });
+  });
+  await page.getByRole('navigation', { name: 'Library' }).getByRole('button', { name: 'Media', exact: true }).click();
+  await page.getByRole('heading', { name: 'All media', exact: true }).waitFor();
+  await page.getByText('2 items shown', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Select media', exact: true }).click();
+  const cards = page.locator('.media-card');
+  await cards.first().click();
+  await page.getByText('1 item selected', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await page.getByText('4 items shown', { exact: true }).waitFor();
+  await cards.nth(2).click({ modifiers: ['Shift'] });
+  await page.getByText('3 items selected', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Tag selected media' }).click();
+  await dialog.getByLabel('Search existing tags').fill('Batch existing');
+  await dialog.getByRole('checkbox', { name: 'Batch existing', exact: true }).check();
+  await dialog.getByLabel('Create a tag', { exact: true }).fill('Browser bulk');
+  await dialog.getByRole('button', { name: 'Add tags', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: '6 tag assignments updated' }).waitFor();
+  await page.getByText('2 items shown', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Select all loaded' }).click();
+  await page.getByText('2 items selected', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Tag selected media' }).click();
+  await dialog.getByRole('checkbox', { name: 'Browser bulk', exact: true }).check();
+  await dialog.getByRole('button', { name: 'Remove tags', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: '2 tag assignments updated' }).waitFor();
   assert.deepEqual(issues, []);
+  console.log('Chromium: range selection across pages and batch tag addition and removal passed');
   console.log('Chromium: login, thumbnails, tags, shared albums, dialogs, mobile navigation, and video playback passed');
 } finally {
   await browser.close();

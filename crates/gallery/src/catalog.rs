@@ -367,3 +367,47 @@ pub async fn label(state: &State, target: Target, id: i64, label: Label) -> sqlx
     transaction.commit().await?;
     labels(state, target, id).await
 }
+
+pub async fn bulk_label(
+    state: &State,
+    media_ids: &[i64],
+    mut tag_ids: Vec<i64>,
+    new_tag: Option<(&str, &str)>,
+    remove: bool,
+) -> sqlx::Result<u64> {
+    let mut transaction = state.db.begin().await?;
+    let media_count: i64 = sqlx::query_scalar("SELECT count(*) FROM media WHERE id=ANY($1)")
+        .bind(media_ids)
+        .fetch_one(&mut *transaction)
+        .await?;
+    let tag_count: i64 = sqlx::query_scalar("SELECT count(*) FROM tags WHERE id=ANY($1)")
+        .bind(&tag_ids)
+        .fetch_one(&mut *transaction)
+        .await?;
+    if media_count != media_ids.len() as i64 || tag_count != tag_ids.len() as i64 {
+        return Err(sqlx::Error::RowNotFound);
+    }
+
+    if let Some((namespace, name)) = new_tag {
+        let tag = upsert_tag(&mut transaction, namespace, name).await?;
+        if !tag_ids.contains(&tag.id) {
+            tag_ids.push(tag.id);
+        }
+    }
+    let query = if remove {
+        "DELETE FROM media_tags WHERE media_id=ANY($1) AND tag_id=ANY($2) AND NOT imported"
+    } else {
+        "INSERT INTO media_tags(media_id,tag_id)
+         SELECT m.id,t.id FROM unnest($1::bigint[]) m(id)
+         CROSS JOIN unnest($2::bigint[]) t(id)
+         ORDER BY m.id,t.id
+         ON CONFLICT DO NOTHING"
+    };
+    let result = sqlx::query(query)
+        .bind(media_ids)
+        .bind(&tag_ids)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(result.rows_affected())
+}

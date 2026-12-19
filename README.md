@@ -47,6 +47,8 @@ Open a tag, person, or album and choose **Edit tag** to add a description or sel
 
 Imported albums sort photos by number-aware filenames. Tag filters keep that order. Use **Reorder media** on a tag gallery to move items within that gallery, then **Restore automatic order** to clear the manual order.
 
+Use **Select media** to tag several photos or videos at once. Click individual cards, Shift-click to select a range, or use **Select all loaded**. The selection stays active when you load another page. With **Tag selected media**, you can add or remove multiple tags in one action. Tags inherited from the source folders stay assigned.
+
 ## Operate the stack
 
 - `GALLERY_WORKERS` controls concurrent preview jobs. The default is two CPU workers.

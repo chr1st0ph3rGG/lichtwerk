@@ -3,6 +3,7 @@
   import { onMount, tick } from 'svelte';
   import { Album, ArrowDown, ArrowLeft, ChevronRight, CircleAlert, Database, Download, FolderOpen, Grid2X2, Images, LogOut, Menu, RefreshCw, Search, Settings2, Tag, Users, X } from 'lucide-svelte';
   import GalleryGrid from './GalleryGrid.svelte';
+  import BulkTagEditor from './BulkTagEditor.svelte';
   import LabelEditor from './LabelEditor.svelte';
   import Preview from './Preview.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
@@ -29,6 +30,11 @@
   let coverRevision = $state(0);
   let reordering = $state(false);
   let moving = $state(false);
+  let selecting = $state(false);
+  let selectedIds = $state(new Set());
+  let selectionAnchor = null;
+  let bulkEditorIds = $state(null);
+  let bulkMessage = $state('');
   let profileMode = $state('albums');
   let kind = $state('');
   let query = $state('');
@@ -102,6 +108,7 @@
       await api('/logout', { body: {} });
       auth = 'signed-out';
       selected = null;
+      stopSelecting();
     } catch (cause) { error = cause.message; }
   }
 
@@ -122,7 +129,7 @@
       refreshStatus().then(() => {
         if (wasActive && scan.state === 'done') {
           refreshOptions().catch(cause => error = cause.message);
-          if (isGallery) load(false);
+          if (isGallery && !selecting) load(false);
         }
       }).catch(() => {});
     }, 3500);
@@ -163,6 +170,7 @@
   $effect(() => {
     if (auth !== 'active' || !isGallery) return;
     const path = (albumMode ? '/albums?' : '/media?') + searchParams(false);
+    clearSelection();
     const timer = setTimeout(() => load(false, path), query ? 220 : 0);
     return () => { clearTimeout(timer); controller?.abort(); };
   });
@@ -193,8 +201,68 @@
   }
 
   function clearFilters() {
+    stopSelecting();
+    bulkMessage = '';
     reordering = false;
     kind = ''; query = ''; tags = []; personFilter = null; filterSearch = '';
+  }
+
+  function clearSelection() {
+    selectedIds = new Set();
+    selectionAnchor = null;
+  }
+
+  function stopSelecting() {
+    selecting = false;
+    clearSelection();
+  }
+
+  function toggleSelectionMode() {
+    if (selecting) stopSelecting();
+    else {
+      reordering = false;
+      bulkMessage = '';
+      selecting = true;
+    }
+  }
+
+  function selectMedia(item, extend) {
+    const updated = new Set(selectedIds);
+    const from = selectionAnchor === null ? -1 : items.findIndex(entry => entry.id === selectionAnchor);
+    if (extend && from !== -1) {
+      const to = items.findIndex(entry => entry.id === item.id);
+      for (const entry of items.slice(Math.min(from, to), Math.max(from, to) + 1)) updated.add(entry.id);
+    } else {
+      if (updated.has(item.id)) updated.delete(item.id);
+      else updated.add(item.id);
+      selectionAnchor = item.id;
+    }
+    selectedIds = updated;
+  }
+
+  function selectLoaded() {
+    selectedIds = new Set(items.map(item => item.id));
+    selectionAnchor = null;
+  }
+
+  function selectionKeys(event) {
+    if (!selecting || bulkEditorIds || selected || loading) return;
+    if (event.key === 'Escape') {
+      stopSelecting();
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a'
+        && !event.target.closest?.('input, textarea, select, [contenteditable]')) {
+      event.preventDefault();
+      selectLoaded();
+    }
+  }
+
+  async function bulkApplied(changed) {
+    bulkMessage = countLabel(text.bulkChanged, changed);
+    bulkEditorIds = null;
+    clearSelection();
+    coverRevision += 1;
+    await load(false);
+    refreshOptions().catch(cause => error = cause.message);
   }
 
   function openProfile(person) {
@@ -294,6 +362,8 @@
   }
 </script>
 
+<svelte:window onkeydown={selectionKeys} />
+
 {#if auth === 'loading'}
   <div class="splash"><img src="/mark.svg" alt="" /><span>{text.loadingApp}</span></div>
 {:else if auth !== 'active'}
@@ -386,6 +456,9 @@
           </div>
         {/if}
         <label class="search"><Search size={18} /><input type="search" placeholder={albumMode ? text.searchAlbums : text.searchMedia} aria-label={albumMode ? text.searchAlbums : text.searchMedia} bind:value={query} /></label>
+        {#if !albumMode && (items.length || selecting)}
+          <button class="secondary" aria-pressed={selecting} onclick={toggleSelectionMode}>{selecting ? text.doneSelecting : text.selectMedia}</button>
+        {/if}
         <button class="secondary filters-toggle" class:pressed={filters} aria-expanded={filters} onclick={() => filters = !filters}><Settings2 size={17} /> {text.filters}{tags.length + Number(!!personFilter) ? ' (' + (tags.length + Number(!!personFilter)) + ')' : ''}</button>
       </div>
       {#if filters}
@@ -418,15 +491,26 @@
           {#each tags as tag (tag.id)}<button class="chip chosen" onclick={() => toggleTag(tag)}>{tag.name}<X size={14} /></button>{/each}
         </div>
       {/if}
+      {#if bulkMessage}<p class="bulk-tag-status" role="status">{bulkMessage}</p>{/if}
+      {#if selecting && !albumMode && items.length}
+        <div class="bulk-selection-bar">
+          <strong aria-live="polite">{countLabel(text.selectionCount, selectedIds.size)}</strong>
+          <button class="secondary" onclick={selectLoaded} disabled={loading}>{text.selectLoaded}</button>
+          <button class="secondary" onclick={clearSelection} disabled={!selectedIds.size}>{text.clearSelection}</button>
+          <button class="primary" onclick={() => bulkEditorIds = [...selectedIds]} disabled={!selectedIds.size || loading}>{text.tagSelection}</button>
+        </div>
+      {/if}
       {#if items.length}
         <p class="result-count">{countLabel(albumMode ? text.albumCount : text.mediaCount, items.length)}</p>
-        {#if activeTag && !albumMode && !query && !kind && !tags.length && !personFilter}
+        {#if activeTag && !albumMode && !selecting && !query && !kind && !tags.length && !personFilter}
           <div class="ordering-actions">
             <button class="secondary" onclick={() => reordering = !reordering}>{reordering ? text.doneReordering : text.reorder}</button>
             {#if reordering && activeTag.manual_order}<button class="secondary" onclick={resetOrder}>{text.resetOrder}</button>{/if}
           </div>
         {/if}
-        <GalleryGrid {items} {albumMode} {open} revision={coverRevision} move={reordering && !query && !kind && !tags.length && !personFilter ? moveItem : null} {moving} />
+        <GalleryGrid {items} {albumMode} {open} revision={coverRevision}
+          select={selecting && !albumMode ? selectMedia : null} {selectedIds}
+          move={reordering && !selecting && !query && !kind && !tags.length && !personFilter ? moveItem : null} {moving} />
         {#if next}
           <div class="load-more"><button class="secondary" disabled={loading} onclick={() => load(true)}><ArrowDown size={16} /> {loading ? text.loading : text.loadMore}</button></div>
         {/if}
@@ -484,6 +568,10 @@
       </section>
     {/if}
   </main>
+
+  {#if bulkEditorIds}
+    <BulkTagEditor ids={bulkEditorIds} {options} {api} onclose={() => bulkEditorIds = null} onapplied={bulkApplied} />
+  {/if}
 
   {#if selected}
     <dialog bind:this={dialog} onclose={() => selected = null} aria-labelledby="dialog-title">

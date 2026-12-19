@@ -200,3 +200,30 @@ dialog:has(.album-dialog) { max-width: 440px; }
 .tag-cover-editor canvas { width: min(100%, 240px); height: auto; border-radius: 8px; }
 .cover-actions { margin-top: 6px; }
 .existing-tag select { width: 100%; margin-top: 8px; }
+
+.bulk-selection-bar {
+  position: sticky; top: var(--top); z-index: 2; display: flex; flex-wrap: wrap;
+  align-items: center; gap: 8px; padding: 9px; margin-bottom: 12px;
+  background: #e5eee7; border: 1px solid var(--line); border-radius: 9px;
+}
+.bulk-selection-bar > strong { margin-right: auto; font-size: 13px; }
+.bulk-tag-status { margin-bottom: 12px; color: var(--green); font-size: 13px; }
+.media-card.media-selected { outline: 2px solid #45876a; outline-offset: -2px; }
+.media-selection-mark {
+  position: absolute; top: 9px; left: 9px; z-index: 1; width: 23px; height: 23px;
+  display: grid; place-items: center; border: 1px solid #b9d1c0; border-radius: 6px;
+  background: white; color: white; box-shadow: 0 1px 5px #1a2e1d3b;
+}
+.media-selected .media-selection-mark { background: var(--green); }
+dialog.bulk-tag-dialog { max-width: 500px; }
+.bulk-tag-panel { padding: 20px; }
+.bulk-tag-panel > p { font-size: 13px; color: var(--muted); margin-bottom: 12px; }
+.bulk-tag-form, .bulk-tag-new { display: grid; gap: 8px; }
+.bulk-tag-new > span { font-size: 13px; font-weight: 650; }
+.bulk-tag-new input { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.bulk-tag-options {
+  max-height: 210px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 6px;
+}
+.bulk-tag-options label { display: flex; align-items: center; gap: 8px; padding: 6px; font-size: 13px; }
+.bulk-tag-options label:hover { background: #f5f7f4; }
+.bulk-tag-options small { display: block; color: var(--muted); }

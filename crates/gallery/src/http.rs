@@ -73,6 +73,7 @@ pub async fn run(state: State) -> Result<()> {
         .route("/session", get(session))
         .route("/logout", post(logout))
         .route("/media", get(list_media))
+        .route("/media/labels", post(bulk_labels))
         .route("/albums", get(list_albums))
         .route("/people", post(create_person))
         .route("/options", get(options))
@@ -511,6 +512,63 @@ async fn label(
     Ok(Json(
         catalog::label(&state, target(&kind)?, id, label).await?,
     ))
+}
+
+#[derive(Deserialize)]
+struct BulkLabels {
+    media_ids: Vec<i64>,
+    #[serde(default)]
+    tag_ids: Vec<i64>,
+    new_tag: Option<String>,
+    #[serde(default)]
+    remove: bool,
+}
+
+async fn bulk_labels(
+    AppState(state): AppState<State>,
+    Json(mut input): Json<BulkLabels>,
+) -> Api<Json<Value>> {
+    input.media_ids.sort_unstable();
+    input.media_ids.dedup();
+    input.tag_ids.sort_unstable();
+    input.tag_ids.dedup();
+    let tag_count = input.tag_ids.len() + usize::from(input.new_tag.is_some());
+    if input.media_ids.is_empty() || tag_count == 0 || (input.remove && input.new_tag.is_some()) {
+        return Err(Error(
+            StatusCode::BAD_REQUEST,
+            "invalid_bulk_selection",
+            "Select media and tags for this action",
+        ));
+    }
+    if input.media_ids.len() > 10_000 || input.media_ids.len().saturating_mul(tag_count) > 100_000 {
+        return Err(Error(
+            StatusCode::BAD_REQUEST,
+            "bulk_selection_too_large",
+            "Select fewer media or tags and try again",
+        ));
+    }
+    let new_tag = input
+        .new_tag
+        .as_deref()
+        .map(|name| {
+            catalog::tag_parts(name).ok_or(Error(
+                StatusCode::BAD_REQUEST,
+                "invalid_tag",
+                "Enter a tag name or namespace::name",
+            ))
+        })
+        .transpose()?;
+    let changed = catalog::bulk_label(
+        &state,
+        &input.media_ids,
+        input.tag_ids,
+        new_tag
+            .as_ref()
+            .map(|(namespace, name)| (namespace.as_str(), *name)),
+        input.remove,
+    )
+    .await?;
+    Ok(Json(json!({ "changed": changed })))
 }
 
 async fn preview(

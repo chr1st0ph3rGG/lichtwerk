@@ -102,7 +102,9 @@ export default {
     "invalid_password": "Incorrect password",
     "invalid_person_name": "Person names must contain 1 to 120 characters",
     "invalid_tag": "Enter a tag name or namespace::name",
-    "preview_failed": "Could not generate the preview"
+    "preview_failed": "Could not generate the preview",
+    "invalid_bulk_selection": "Select media and tags for this action",
+    "bulk_selection_too_large": "Select fewer media or tags and try again"
   },
   "editTag": "Edit tag",
   "addNewTag": "Create tag",
@@ -128,5 +130,24 @@ export default {
   "resetOrder": "Restore automatic order",
   "chooseExistingTag": "Choose an existing tag",
   "generalTags": "General tags",
-  "importFolder": "Source folder"
+  "importFolder": "Source folder",
+  "selectMedia": "Select media",
+  "doneSelecting": "Done selecting",
+  "selectItem": "Select {name}",
+  "selectionCount": {
+    "one": "{count} item selected",
+    "other": "{count} items selected"
+  },
+  "selectLoaded": "Select all loaded",
+  "clearSelection": "Clear selection",
+  "tagSelection": "Tag selected media",
+  "findBulkTags": "Search existing tags",
+  "newBulkTag": "Create a tag",
+  "addBulkTags": "Add tags",
+  "removeBulkTags": "Remove tags",
+  "applyingTags": "Applying…",
+  "bulkChanged": {
+    "one": "{count} tag assignment updated",
+    "other": "{count} tag assignments updated"
+  }
 };

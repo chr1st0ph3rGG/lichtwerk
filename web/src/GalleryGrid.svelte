@@ -1,14 +1,14 @@
 <script>
   import { text, format } from './i18n.js';
   import { tick } from 'svelte';
-  import { ArrowDown, ArrowUp, Film, Folder, Play } from 'lucide-svelte';
+  import { ArrowDown, ArrowUp, Check, Film, Folder, Play } from 'lucide-svelte';
   import Preview from './Preview.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
 
-  let { items, albumMode, open, revision = 0, move = null, moving = false } = $props();
+  let { items, albumMode, open, revision = 0, select = null, selectedIds = null, move = null, moving = false } = $props();
   function cardLabel(item) {
     const name = albumMode && item.source_path ? item.name + ' · ' + item.source_path : item.name;
-    return format(text.openItem, { name });
+    return format(select ? text.selectItem : text.openItem, { name });
   }
 
   let grid = $state();
@@ -52,8 +52,15 @@
   style:padding-top={start * rowHeight + 'px'} style:padding-bottom={(totalRows - end) * rowHeight + 'px'}>
   {#each visible as item (item.id)}
     <div class="media-tile">
-      <button class="media-card" onclick={() => open(item)} aria-label={cardLabel(item)}>
+      <button class="media-card" class:media-selected={select && selectedIds?.has(item.id)}
+        onclick={event => select ? select(item, event.shiftKey) : open(item)}
+        aria-label={cardLabel(item)} aria-pressed={select ? selectedIds?.has(item.id) : undefined}>
         <div class="card-image">
+          {#if select}
+            <span class="media-selection-mark" aria-hidden="true">
+              {#if selectedIds?.has(item.id)}<Check size={16} />{/if}
+            </span>
+          {/if}
           {#if albumMode}
             <TagThumbnail id={item.id} {revision} />
             <span class="image-icon"><Folder size={15} /></span>

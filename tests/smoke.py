@@ -45,6 +45,27 @@ options = call("/api/options")
 album = options["albums"][0]
 album_labels = call(f"/api/asset/{ids['album.jpg']}/label")["tags"]
 assert any(tag["id"] == album["id"] and tag["namespace"] == "album" and tag["imported"] for tag in album_labels)
+bulk = "/api/media/labels"
+batch_tag = call("/api/tags", {"name": "Batch existing"})["id"]
+batch = {
+    "media_ids": [ids["direct.jpg"], ids["album.jpg"], ids["album.jpg"]],
+    "tag_ids": [batch_tag, batch_tag],
+    "new_tag": "workflow::Batch review",
+}
+assert call(bulk, batch)["changed"] == 4
+assert call(bulk, batch)["changed"] == 0
+created = call("/api/options?q=Batch%20review")["tags"][0]
+assert created["namespace"] == "workflow"
+assert call(bulk, {"media_ids": list(ids.values()), "tag_ids": [batch_tag, created["id"], album["id"]],
+                   "remove": True})["changed"] == 4
+assert any(tag["id"] == album["id"] for tag in call(f"/api/asset/{ids['album.jpg']}/label")["tags"])
+try:
+    call(bulk, {"media_ids": [ids["direct.jpg"], -1], "new_tag": "Atomic error check"})
+    raise AssertionError("Batch accepted an unknown media ID")
+except urllib.error.HTTPError as error:
+    assert error.code == 404
+assert call("/api/options?q=Atomic%20error%20check")["tags"] == []
+print("Verified atomic bulk tagging, deduplication, retry safety and imported assignments")
 first = next(person for person in options["people"] if person["name"] == "Person A")
 second = next(person for person in options["people"] if person["name"] == "Person B")
 call(f"/api/album/{album['id']}/label", {"person_id": second["id"], "tag": "Shared"})
