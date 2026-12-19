@@ -31,18 +31,19 @@ struct Settings {
     workers: usize,
 }
 
-fn setting(name: &str, fallback: &str) -> String {
-    env::var(name).unwrap_or_else(|_| fallback.into())
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
     let role = env::args().nth(1).unwrap_or_else(|| "web".into());
+    start(&role, |name| env::var(name)).await
+}
+
+async fn start(role: &str, read: impl Fn(&str) -> Result<String, env::VarError>) -> Result<()> {
+    let setting = |name, fallback: &str| read(name).unwrap_or_else(|_| fallback.into());
     let pool = PgPoolOptions::new().max_connections(12);
-    let db = match env::var("DATABASE_URL") {
+    let db = match read("DATABASE_URL") {
         Ok(database) => pool.connect(&database).await?,
         Err(_) => {
             pool.connect_with(
@@ -51,8 +52,7 @@ async fn main() -> Result<()> {
                     .database("gallery")
                     .username("gallery")
                     .password(
-                        &env::var("GALLERY_DB_PASSWORD")
-                            .context("GALLERY_DB_PASSWORD is required")?,
+                        &read("GALLERY_DB_PASSWORD").context("GALLERY_DB_PASSWORD is required")?,
                     ),
             )
             .await?
@@ -66,7 +66,7 @@ async fn main() -> Result<()> {
             "GALLERY_ADMIN_PASSWORD must contain at least 12 characters"
         );
     }
-    let source_id = env::var("GALLERY_SOURCE_ID")
+    let source_id = read("GALLERY_SOURCE_ID")
         .context("GALLERY_SOURCE_ID is required")?
         .trim()
         .to_owned();
@@ -97,10 +97,14 @@ async fn main() -> Result<()> {
                 .clamp(1, 16),
         }),
     };
-    match role.as_str() {
-        "web" => http::run(state).await,
+    match role {
+        "web" => http::run(state, &setting("GALLERY_BIND", "0.0.0.0:3000")).await,
         "indexer" => scan::run(state).await,
         "worker" => media::run(state).await,
         _ => anyhow::bail!("Unknown service {role}"),
     }
 }
+
+#[cfg(all(test, feature = "postgres-tests"))]
+#[path = "startup/integration.rs"]
+mod startup_integration;

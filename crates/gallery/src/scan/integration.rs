@@ -533,3 +533,235 @@ async fn preview_requests_reuse_jobs_and_cached_bytes(db: PgPool) -> Result<()> 
     assert_eq!(count, 1);
     Ok(())
 }
+
+#[sqlx::test]
+async fn people_and_namespaced_tags_are_searchable(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    assert_eq!(
+        g.post("/api/people", json!({"name":"   "})).await?.status(),
+        400
+    );
+    let response = g
+        .post("/api/people", json!({"name":"  New Person "}))
+        .await?;
+    assert_eq!(response.status(), 200);
+    assert_eq!(decode(response).await?["name"], "New Person");
+    let response = g
+        .post("/api/tags", json!({"name":"Theme::Outside"}))
+        .await?;
+    assert_eq!(response.status(), 200);
+    assert_eq!(decode(response).await?["namespace"], "theme");
+    assert_eq!(
+        g.post("/api/tags", json!({"name":"theme::"}))
+            .await?
+            .status(),
+        400
+    );
+    let options = g.get("/api/options?q=theme%3A%3Aout").await?;
+    assert_eq!(options["people"], json!([]));
+    assert_eq!(options["albums"], json!([]));
+    assert_eq!(options["tags"][0]["name"], "Outside");
+    Ok(())
+}
+
+#[sqlx::test]
+async fn labels_on_albums_and_assets_are_independent(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let album = g.album().await?;
+    let asset = g.id("2.jpg").await?;
+    let sam = catalog::create_person(&g.state, "Sam").await?.id;
+    let album_url = format!("/api/album/{album}/label");
+    let asset_url = format!("/api/asset/{asset}/label");
+    let response = g
+        .post(&album_url, json!({"person_id":sam,"tag":"theme::Trip"}))
+        .await?;
+    assert_eq!(response.status(), 200);
+    let labels = decode(response).await?;
+    assert_eq!(labels["people"][0]["id"], sam);
+    assert_eq!(labels["inferred_person"]["name"], "Ada");
+    let tag = labels["tags"][0]["id"].as_i64().expect("tag ID");
+    assert_eq!(g.get(&asset_url).await?["people"], json!([]));
+    assert_eq!(
+        g.get(&format!("/api/albums?person={sam}&tags={tag}"))
+            .await?["items"][0]["id"],
+        album
+    );
+    assert_eq!(
+        g.post(&asset_url, json!({"tag_id":tag})).await?.status(),
+        200
+    );
+    assert_eq!(
+        g.post(
+            &album_url,
+            json!({"person_id":sam,"tag_id":tag,"remove":true})
+        )
+        .await?
+        .status(),
+        200
+    );
+    assert_eq!(g.get(&album_url).await?["tags"], json!([]));
+    assert_eq!(
+        g.get(&asset_url).await?["tags"]
+            .as_array()
+            .expect("labels")
+            .len(),
+        2
+    );
+    assert_eq!(
+        g.post(&asset_url, json!({"tag":"theme::"})).await?.status(),
+        400
+    );
+    assert_eq!(
+        g.post(&asset_url, json!({"person_id":tag})).await?.status(),
+        404
+    );
+    assert_eq!(
+        g.post(&asset_url, json!({"tag_id":-1})).await?.status(),
+        400
+    );
+    Ok(())
+}
+
+#[sqlx::test]
+async fn gallery_intersection_and_album_cursor_keep_membership(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let first = g.get("/api/albums?limit=1").await?;
+    let second = g
+        .get(&format!("/api/albums?limit=1&before={}", first["next"]))
+        .await?;
+    assert_ne!(first["items"][0]["id"], second["items"][0]["id"]);
+    assert_eq!(second["next"], Value::Null);
+    let album = g.album().await?;
+    let tag = catalog::create_tag(&g.state, "", "Shared").await?.id;
+    let id = g.id("10.jpg").await?;
+    catalog::bulk_label(
+        &g.state,
+        &[id, g.id("clip.mp4").await?],
+        vec![tag],
+        None,
+        false,
+    )
+    .await?;
+    let page = g
+        .get(&format!("/api/media?album={album}&gallery={tag}&limit=1"))
+        .await?;
+    assert_eq!(page["items"][0]["id"], id);
+    assert_eq!(page["next"], Value::Null);
+    assert!(
+        g.get(&format!("/api/media?before={id}")).await?["items"]
+            .as_array()
+            .expect("media")
+            .iter()
+            .all(|asset| asset["id"].as_i64().is_some_and(|item| item < id))
+    );
+    Ok(())
+}
+
+#[sqlx::test]
+async fn cover_serves_upload_and_falls_back_to_available_media(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let album = g.album().await?;
+    let path = format!("/api/tags/{album}/cover");
+    let jpeg = [255, 216, 255, 255, 217];
+    for (url, body, expected) in [
+        (
+            format!("{path}?media_id={}", g.id("clip.mp4").await?),
+            jpeg.as_slice(),
+            404,
+        ),
+        (format!("{path}?crop=junk"), jpeg.as_slice(), 400),
+        (path.clone(), b"invalid".as_slice(), 400),
+        (path.clone(), jpeg.as_slice(), 200),
+    ] {
+        let response = g
+            .request(
+                Request::post(url)
+                    .header("cookie", &g.cookie)
+                    .header("x-gallery-request", "1")
+                    .body(Body::from(body.to_vec()))?,
+            )
+            .await?;
+        assert_eq!(response.status(), expected);
+    }
+    let response = g
+        .request(
+            Request::get(&path)
+                .header("cookie", &g.cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.headers()["content-type"], "image/jpeg");
+    assert_eq!(to_bytes(response.into_body(), 32).await?.as_ref(), jpeg);
+    assert_eq!(
+        g.post(&format!("{path}/reset"), json!({})).await?.status(),
+        200
+    );
+    let response = g
+        .request(
+            Request::get(&path)
+                .header("cookie", &g.cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), 202);
+    assert_eq!(response.headers()["cache-control"], "private, no-store");
+    let empty = catalog::create_tag(&g.state, "", "Empty").await?.id;
+    let response = g
+        .request(
+            Request::get(format!("/api/tags/{empty}/cover"))
+                .header("cookie", &g.cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), 404);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn scan_status_reports_queued_and_offline_source(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    let body = decode(g.post("/api/scan", json!({})).await?).await?;
+    let status = g.get("/api/status").await?;
+    assert_eq!(status["id"], body["id"]);
+    assert_eq!(status["state"], "queued");
+    fs::remove_file(g.state.settings.source.join(".gallery-source-id"))?;
+    tick(&g.state).await?;
+    let status = g.get("/api/status").await?;
+    assert_eq!(status["state"], "failed");
+    assert_eq!(status["source_online"], false);
+    assert!(
+        status["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("marker"))
+    );
+    Ok(())
+}
+
+#[sqlx::test]
+async fn retry_endpoint_restores_exhausted_preview_jobs(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let id = g.id("2.jpg").await?;
+    sqlx::query("UPDATE previews SET attempts=3,error='decode failed' WHERE media_id=$1")
+        .bind(id)
+        .execute(&g.state.db)
+        .await?;
+    assert_eq!(
+        g.get("/api/failures").await?,
+        json!([["2.jpg", "grid", "decode failed"]])
+    );
+    let path = format!("/api/preview/{id}/1/grid");
+    let request = || {
+        Request::get(&path)
+            .header("cookie", &g.cookie)
+            .body(Body::empty())
+    };
+    assert_eq!(g.request(request()?).await?.status(), 422);
+    assert_eq!(
+        decode(g.post("/api/retry-previews", json!({})).await?).await?["queued"],
+        1
+    );
+    assert_eq!(g.get("/api/failures").await?, json!([]));
+    assert_eq!(g.request(request()?).await?.status(), 202);
+    Ok(())
+}

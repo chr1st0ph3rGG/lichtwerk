@@ -50,7 +50,7 @@ CI uses PostgreSQL 17 Alpine for these tests. With `cargo-llvm-cov` and the Rust
 cargo llvm-cov --locked --workspace --features postgres-tests --ignore-filename-regex 'integration.rs' --html
 ```
 
-Open `target/llvm-cov/html/index.html` locally or download the `rust-coverage` artifact from GitHub Actions. The workflow summary shows per-file results. Coverage excludes the integration test files and includes inline unit tests. The Python and browser harness runs separately.
+Open `target/llvm-cov/html/index.html` locally or download the `rust-coverage` artifact from GitHub Actions. The workflow summary shows per-file results. CI requires at least 90% Rust line coverage. Coverage excludes the integration test files and includes inline unit tests. The Python and browser harness runs separately.
 
 ## Scale profile
 

@@ -106,10 +106,9 @@ pub(crate) fn router(state: State) -> Router {
         .with_state(state)
 }
 
-pub async fn run(state: State) -> Result<()> {
+pub async fn run(state: State, bind: &str) -> Result<()> {
     let router = router(state);
-    let bind = crate::setting("GALLERY_BIND", "0.0.0.0:3000");
-    let listener = tokio::net::TcpListener::bind(&bind).await?;
+    let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(%bind, "Gallery is ready");
     axum::serve(listener, router).await?;
     Ok(())
