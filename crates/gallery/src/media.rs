@@ -99,6 +99,8 @@ pub async fn run(state: State) -> Result<()> {
     fs::create_dir_all(&state.settings.cache).await?;
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..state.settings.workers {
+        // Clone the cheap Arc/PgPool-backed State handle so each spawned
+        // worker task owns a 'static handle.
         tasks.spawn(work(state.clone()));
     }
     tasks.spawn(maintain(state));

@@ -131,16 +131,16 @@ pub async fn media(state: &State, filter: Filter) -> sqlx::Result<Page<Asset>> {
             .push_bind(tag.id);
     }
     builder.push(" WHERE a.available");
-    if let Some(kind) = &filter.kind {
-        builder.push(" AND a.kind=").push_bind(kind.clone());
+    if let Some(kind) = filter.kind.as_deref() {
+        builder.push(" AND a.kind=").push_bind(kind);
     }
-    if let (Some(album), Some(gallery)) = (filter.album, filter.gallery) {
-        if album != gallery {
-            builder
-                .push(" AND a.id IN (SELECT media_id FROM media_tags WHERE tag_id=")
-                .push_bind(album)
-                .push(")");
-        }
+    if let (Some(album), Some(gallery)) = (filter.album, filter.gallery)
+        && album != gallery
+    {
+        builder
+            .push(" AND a.id IN (SELECT media_id FROM media_tags WHERE tag_id=")
+            .push_bind(album)
+            .push(")");
     }
     add_filters(&mut builder, &filter, Target::Asset);
     match anchor {
