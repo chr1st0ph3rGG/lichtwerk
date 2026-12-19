@@ -362,3 +362,6 @@ async fn evict(state: &State) -> Result<()> {
     transaction.commit().await?;
     Ok(())
 }
+
+#[cfg(all(test, feature = "postgres-tests"))]
+mod integration;

@@ -12,9 +12,9 @@ use sqlx::PgPool;
 use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 use tower::ServiceExt;
 
-struct Gallery {
+pub(crate) struct Gallery {
     root: PathBuf,
-    state: State,
+    pub(crate) state: State,
     cookie: String,
 }
 
@@ -25,7 +25,7 @@ impl Drop for Gallery {
 }
 
 impl Gallery {
-    async fn new(db: PgPool) -> Result<Self> {
+    pub(crate) async fn new(db: PgPool) -> Result<Self> {
         let root = std::env::temp_dir().join(format!("lichtwerk-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
         let state = State {
@@ -107,7 +107,7 @@ impl Gallery {
         decode(response).await
     }
 
-    async fn id(&self, name: &str) -> Result<i64> {
+    pub(crate) async fn id(&self, name: &str) -> Result<i64> {
         Ok(sqlx::query_scalar("SELECT id FROM media WHERE name=$1")
             .bind(name)
             .fetch_one(&self.state.db)

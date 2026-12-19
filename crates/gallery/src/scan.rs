@@ -358,4 +358,4 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "postgres-tests"))]
-mod integration;
+pub(crate) mod integration;
