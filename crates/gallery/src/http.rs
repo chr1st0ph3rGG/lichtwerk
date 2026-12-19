@@ -88,16 +88,19 @@ pub async fn run(state: State) -> Result<()> {
         .route("/{target}/{id}/label", get(labels).post(label))
         .route("/preview/{id}/{version}/{variant}", get(preview))
         .route("/original/{id}", get(original))
+        // Clone the cheap Arc/PgPool-backed State handle because the auth
+        // middleware and the router each take ownership of State.
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
     let api = protected
         .route("/login", post(login))
         .fallback(|| async { missing() })
         .layer(middleware::from_fn(protect_writes));
-    let web = state.settings.web.clone();
+    let assets = ServeDir::new(&state.settings.web)
+        .fallback(ServeFile::new(state.settings.web.join("index.html")));
     let router = Router::new()
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .nest("/api", api)
-        .fallback_service(ServeDir::new(&web).fallback(ServeFile::new(web.join("index.html"))))
+        .fallback_service(assets)
         .layer(TraceLayer::new_for_http())
         .with_state(state);
     let bind = crate::setting("GALLERY_BIND", "0.0.0.0:3000");

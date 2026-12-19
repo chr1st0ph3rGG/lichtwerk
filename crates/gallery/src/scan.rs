@@ -162,12 +162,11 @@ pub fn kind(name: &str) -> Option<&'static str> {
 
 async fn visit(state: &State, connection: &mut PgConnection, id: i64, path: &str) -> Result<()> {
     let (person_id, album_id) = classify(connection, path).await?;
-    let directory = if path.is_empty() {
-        state.settings.source.clone()
+    let mut entries = if path.is_empty() {
+        fs::read_dir(&state.settings.source).await?
     } else {
-        safe_path(state, path).await?
+        fs::read_dir(safe_path(state, path).await?).await?
     };
-    let mut entries = fs::read_dir(directory).await?;
     let mut files = Vec::with_capacity(BATCH);
     let mut directories = Vec::with_capacity(BATCH);
     let mut count = 0i64;
@@ -187,12 +186,12 @@ async fn visit(state: &State, connection: &mut PgConnection, id: i64, path: &str
         if name.starts_with('.') {
             continue;
         }
-        let relative = if path.is_empty() {
-            name.clone()
-        } else {
-            format!("{path}/{name}")
-        };
         if entry_type.is_dir() {
+            let relative = if path.is_empty() {
+                name
+            } else {
+                format!("{path}/{name}")
+            };
             directories.push(relative);
         } else if let Some(kind) = kind(&name) {
             let metadata = entry.metadata().await?;
@@ -202,7 +201,9 @@ async fn visit(state: &State, connection: &mut PgConnection, id: i64, path: &str
                 Err(error) => -(error.duration().as_nanos() as i128),
             };
             files.push(FileEntry {
-                path: relative,
+                // Root-level files are skipped above when `person_id` is `None`,
+                // so `path` is always non-empty here.
+                path: format!("{path}/{name}"),
                 name,
                 kind,
                 bytes: i64::try_from(metadata.len())?,
@@ -303,6 +304,8 @@ async fn flush(
 }
 
 pub async fn safe_path(state: &State, relative: &str) -> Result<std::path::PathBuf> {
+    // Clone the shared source root into a mutable PathBuf so each validated
+    // relative component can be pushed and returned.
     let mut path = state.settings.source.clone();
     for component in Path::new(relative).components() {
         let Component::Normal(name) = component else {
