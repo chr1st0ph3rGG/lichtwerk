@@ -324,19 +324,19 @@ async fn tag_cover(
     request: Request,
 ) -> Api<Response> {
     catalog::get_tag(&state, id).await?;
-    if let Some(cover) = tag_media::stored_cover(&state, id).await? {
-        if let Some(bytes) = cover.image {
-            let from_catalog = cover.selected_media_id.is_some();
-            if !from_catalog || scan::check_source(&state).await.is_ok() {
-                return Ok((
-                    [
-                        (header::CONTENT_TYPE, "image/jpeg"),
-                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                    ],
-                    bytes,
-                )
-                    .into_response());
-            }
+    if let Some(cover) = tag_media::stored_cover(&state, id).await?
+        && let Some(bytes) = cover.image
+    {
+        let from_catalog = cover.selected_media_id.is_some();
+        if !from_catalog || scan::check_source(&state).await.is_ok() {
+            return Ok((
+                [
+                    (header::CONTENT_TYPE, "image/jpeg"),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                bytes,
+            )
+                .into_response());
         }
     }
     let Some((media_id, version)) = tag_media::automatic_cover(&state, id).await? else {

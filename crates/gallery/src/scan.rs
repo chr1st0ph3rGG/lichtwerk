@@ -79,21 +79,21 @@ async fn tick(state: &State) -> Result<()> {
             active = Some(queue(state).await?);
         }
     }
-    if let Some(id) = active {
-        if let Err(error) = scan(state, &mut connection, id).await {
-            if error.downcast_ref::<sqlx::Error>().is_some() {
-                return Err(error);
-            }
-            tracing::warn!(id, %error, "NAS scan failed");
-            sqlx::query(
-                "WITH discarded AS (DELETE FROM scan_dirs WHERE scan_id=$1)
-                 UPDATE scans SET state='failed', error=$2, finished_at=now() WHERE id=$1",
-            )
-            .bind(id)
-            .bind(format!("{error:#}"))
-            .execute(&mut connection)
-            .await?;
+    if let Some(id) = active
+        && let Err(error) = scan(state, &mut connection, id).await
+    {
+        if error.downcast_ref::<sqlx::Error>().is_some() {
+            return Err(error);
         }
+        tracing::warn!(id, %error, "NAS scan failed");
+        sqlx::query(
+            "WITH discarded AS (DELETE FROM scan_dirs WHERE scan_id=$1)
+             UPDATE scans SET state='failed', error=$2, finished_at=now() WHERE id=$1",
+        )
+        .bind(id)
+        .bind(format!("{error:#}"))
+        .execute(&mut connection)
+        .await?;
     }
     Ok(())
 }
