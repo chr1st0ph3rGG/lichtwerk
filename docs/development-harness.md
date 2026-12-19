@@ -6,7 +6,7 @@ The harness runs against a generated three-file library and a fresh PostgreSQL 1
 
 | Change | Checks and expected results |
 | --- | --- |
-| Rust code | `cargo fmt --all -- --check` and `cargo test --locked --workspace` succeed. Run the functional harness for behavior changes. |
+| Rust code | `cargo fmt --all -- --check`, `cargo check --locked --workspace --all-targets`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo test --locked --workspace` succeed. Run the functional harness for behavior changes. |
 | Svelte or UI copy | `npm ci --prefix web` and `npm run build --prefix web` succeed. The Chromium check covers English login and error copy, thumbnails, tags, shared albums, dialogs, mobile navigation, and the video player. |
 | Import, assignments, storage, or serving media | The functional harness covers a fresh import, album and media assignment independence, tag intersection, cursor pagination, HTTP byte ranges, repeat scans, a missing source marker, and preview invalidation after file replacement. |
 | Catalog SQL, indexes, or pagination | Run the functional harness and the separate scale profile. Compare results with the same fixture, database settings, build profile, and hardware. |
@@ -14,7 +14,7 @@ The harness runs against a generated three-file library and a fresh PostgreSQL 1
 
 ## Prerequisites
 
-- Rust 1.93 with `rustfmt`, plus Node.js 22 and npm. These major versions match the Docker build.
+- Rust 1.93 with `rustfmt` and `clippy`, plus Node.js 22 and npm. These major versions match the Docker build.
 - PostgreSQL 17 server tools (`initdb`, `pg_ctl`, `postgres`) and the `pg_trgm` extension. The scale profile also needs `psql`.
 - Python 3.8 or newer, Bash, curl, FFmpeg with `libx264`, ffprobe, `vipsthumbnail` from libvips tools, and Chromium.
 - A non-root user for the native PostgreSQL cluster. Choose unused loopback ports for parallel runs.
@@ -29,6 +29,10 @@ From the repository root, run the Bash block below. It exits nonzero if a build 
 
   npm ci --prefix web
   npm run build --prefix web
+  cargo fmt --all -- --check
+  cargo check --locked --workspace --all-targets
+  cargo clippy --locked --workspace --all-targets -- -D warnings
+  cargo test --locked --workspace
   cargo build --locked --workspace
 
   profile=${HARNESS_PROFILE:-functional}

@@ -4,12 +4,23 @@ Lichtwerk is a self-hosted NAS gallery. Rust owns the API, scanner, and preview 
 
 ## Find the code
 
+- `Cargo.toml` and `crates/gallery/Cargo.toml` define the Cargo workspace, crate layout, and declared Rust dependencies.
 - `crates/gallery/src/main.rs` configures the `web`, `indexer`, and `worker` roles.
 - `crates/gallery/src/catalog.rs` owns queries, pagination, tags, and assignments. Database migrations live in `crates/gallery/migrations/`.
+- `crates/gallery/src/filename.rs` owns number-aware filename sort keys.
+- `crates/gallery/src/tag_media.rs` owns tag covers and manual tag gallery ordering.
 - `crates/gallery/src/scan.rs` owns source validation, scan recovery, and file reconciliation.
 - `crates/gallery/src/media.rs` owns preview jobs, preview versions, and the cache.
 - `crates/gallery/src/http.rs` owns authentication, API responses, and original-file streaming.
 - `web/src/` contains the Svelte interface. Put UI copy and accessibility labels in `web/src/locales/en.js`. Write documentation and operator diagnostics in English.
+- `docs/superpowers/specs/2026-12-18-nas-gallery-design.md` documents the system architecture and design decisions.
+
+## Engineering rules
+
+- Inspect the existing Cargo workspace, crate manifests, and module structure before making changes so new code fits the current layout and responsibilities.
+- Respect existing architectural decisions: keep the single Rust workspace binary with `web`, `indexer`, and `worker` roles, PostgreSQL for the catalog and job queue, Axum/Tokio/SQLx on the backend, same-origin Svelte/Vite frontend serving, and libvips plus FFmpeg/ffprobe for media processing.
+- Do not invent APIs, routes, schema objects, or dependencies. Verify existing modules, migrations, `Cargo.toml`, `Cargo.lock`, and `web/package.json` before using or changing them, and keep `--locked` builds intact unless a dependency update is explicitly required.
+- Avoid unnecessary `.clone()`, `.unwrap()`, and `unsafe` code. Prefer borrowing, `?` with context, or explicit fallback handling over panicking calls, and do not introduce `unsafe` without a clear, documented justification.
 
 ## Preserve these behaviors
 
@@ -21,4 +32,4 @@ Lichtwerk is a self-hosted NAS gallery. Rust owns the API, scanner, and preview 
 
 ## Verification
 
-Use the change-to-check table and the isolated run instructions in [the development harness guide](docs/development-harness.md). Report the checks that ran and any environmental blockers. Run the synthetic catalog benchmark separately for changes that affect query plans or indexing.
+Verify Rust changes with `cargo fmt --all -- --check`, `cargo check --locked --workspace --all-targets`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo test --locked --workspace`. Use the change-to-check table and the isolated run instructions in [the development harness guide](docs/development-harness.md). Report the checks that ran and any environmental blockers. Run the synthetic catalog benchmark separately for changes that affect query plans or indexing.
