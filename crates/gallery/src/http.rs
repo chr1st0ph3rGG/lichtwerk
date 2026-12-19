@@ -1,7 +1,8 @@
-use crate::{State, catalog, media, scan};
+use crate::{State, catalog, media, scan, tag_media};
 use anyhow::Result;
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{Path, Query, Request, State as AppState},
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
@@ -73,8 +74,13 @@ pub async fn run(state: State) -> Result<()> {
         .route("/logout", post(logout))
         .route("/media", get(list_media))
         .route("/albums", get(list_albums))
-        .route("/models", post(create_model))
+        .route("/people", post(create_person))
         .route("/options", get(options))
+        .route("/tags", post(create_tag))
+        .route("/tags/{id}", get(tag).post(describe_tag))
+        .route("/tags/{id}/cover", get(tag_cover).post(save_tag_cover))
+        .route("/tags/{id}/cover/reset", post(reset_tag_cover))
+        .route("/tags/{id}/order", post(order_tag))
         .route("/status", get(status))
         .route("/scan", post(start_scan))
         .route("/failures", get(failures))
@@ -247,23 +253,198 @@ async fn options(
 }
 
 #[derive(Deserialize)]
-struct NewModel {
+struct NewPerson {
     name: String,
 }
 
-async fn create_model(
+async fn create_person(
     AppState(state): AppState<State>,
-    Json(model): Json<NewModel>,
+    Json(person): Json<NewPerson>,
 ) -> Api<Json<catalog::Term>> {
-    let name = model.name.trim();
+    let name = person.name.trim();
     if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
         return Err(Error(
             StatusCode::BAD_REQUEST,
-            "invalid_model_name",
-            "Model names must contain 1 to 120 characters",
+            "invalid_person_name",
+            "Person names must contain 1 to 120 characters",
         ));
     }
-    Ok(Json(catalog::create_model(&state, name).await?))
+    Ok(Json(catalog::create_person(&state, name).await?))
+}
+
+async fn create_tag(
+    AppState(state): AppState<State>,
+    Json(input): Json<NewPerson>,
+) -> Api<Json<catalog::Term>> {
+    let (namespace, name) = catalog::tag_parts(&input.name).ok_or(Error(
+        StatusCode::BAD_REQUEST,
+        "invalid_tag",
+        "Enter a tag name or namespace::name",
+    ))?;
+    Ok(Json(catalog::create_tag(&state, &namespace, name).await?))
+}
+
+async fn tag(AppState(state): AppState<State>, Path(id): Path<i64>) -> Api<Json<catalog::Term>> {
+    Ok(Json(catalog::get_tag(&state, id).await?))
+}
+
+#[derive(Deserialize)]
+struct Description {
+    description: Option<String>,
+}
+
+async fn describe_tag(
+    AppState(state): AppState<State>,
+    Path(id): Path<i64>,
+    Json(input): Json<Description>,
+) -> Api<Json<catalog::Term>> {
+    let description = input
+        .description
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    if description
+        .as_ref()
+        .is_some_and(|text| text.chars().count() > 4000)
+    {
+        return Err(Error(
+            StatusCode::BAD_REQUEST,
+            "invalid_description",
+            "Descriptions may contain up to 4,000 characters",
+        ));
+    }
+    Ok(Json(catalog::describe(&state, id, description).await?))
+}
+
+async fn tag_cover(
+    AppState(state): AppState<State>,
+    Path(id): Path<i64>,
+    request: Request,
+) -> Api<Response> {
+    catalog::get_tag(&state, id).await?;
+    if let Some(cover) = tag_media::stored_cover(&state, id).await? {
+        if let Some(bytes) = cover.image {
+            let from_catalog = cover.selected_media_id.is_some();
+            if !from_catalog || scan::check_source(&state).await.is_ok() {
+                return Ok((
+                    [
+                        (header::CONTENT_TYPE, "image/jpeg"),
+                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                    ],
+                    bytes,
+                )
+                    .into_response());
+            }
+        }
+    }
+    let Some((media_id, version)) = tag_media::automatic_cover(&state, id).await? else {
+        return Err(missing());
+    };
+    let mut response = preview(
+        AppState(state),
+        Path((media_id, version, "grid".into())),
+        request,
+    )
+    .await?;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+struct CoverQuery {
+    media_id: Option<i64>,
+    crop: Option<String>,
+}
+
+async fn save_tag_cover(
+    AppState(state): AppState<State>,
+    Path(id): Path<i64>,
+    Query(selection): Query<CoverQuery>,
+    bytes: Bytes,
+) -> Api<Json<Value>> {
+    catalog::get_tag(&state, id).await?;
+    if bytes.len() > 1024 * 1024
+        || !bytes.starts_with(&[0xff, 0xd8, 0xff])
+        || !bytes.ends_with(&[0xff, 0xd9])
+    {
+        return Err(Error(
+            StatusCode::BAD_REQUEST,
+            "invalid_cover",
+            "Choose a JPEG thumbnail up to 1 MiB",
+        ));
+    }
+    if let Some(media_id) = selection.media_id {
+        let asset = media::source(&state, media_id)
+            .await?
+            .filter(|asset| asset.kind == "image");
+        if asset.is_none() {
+            return Err(missing());
+        }
+    }
+    let crop = selection
+        .crop
+        .as_deref()
+        .map(serde_json::from_str::<[u16; 4]>)
+        .transpose()
+        .map_err(|_| Error(StatusCode::BAD_REQUEST, "invalid_cover", "Invalid crop"))?;
+    if crop.is_some_and(|[x, y, width, height]| {
+        width == 0
+            || height == 0
+            || u32::from(x) + u32::from(width) > 1000
+            || u32::from(y) + u32::from(height) > 1000
+    }) {
+        return Err(Error(
+            StatusCode::BAD_REQUEST,
+            "invalid_cover",
+            "Invalid crop",
+        ));
+    }
+    tag_media::save_cover(
+        &state,
+        id,
+        &bytes,
+        selection.media_id,
+        crop.map(|crop| json!(crop)),
+    )
+    .await?;
+    Ok(Json(json!({"saved":true})))
+}
+
+async fn reset_tag_cover(
+    AppState(state): AppState<State>,
+    Path(id): Path<i64>,
+) -> Api<Json<Value>> {
+    tag_media::reset_cover(&state, id).await?;
+    Ok(Json(json!({"saved":true})))
+}
+
+#[derive(Deserialize)]
+struct TagOrder {
+    media_id: Option<i64>,
+    direction: Option<i8>,
+}
+
+async fn order_tag(
+    AppState(state): AppState<State>,
+    Path(id): Path<i64>,
+    Json(order): Json<TagOrder>,
+) -> Api<Json<catalog::Term>> {
+    match (order.media_id, order.direction) {
+        (None, None) => tag_media::reset_order(&state, id).await?,
+        (Some(media_id), Some(direction @ (-1 | 1))) => {
+            tag_media::move_item(&state, id, media_id, direction).await?
+        }
+        _ => {
+            return Err(Error(
+                StatusCode::BAD_REQUEST,
+                "invalid_order",
+                "Choose a valid move",
+            ));
+        }
+    }
+    Ok(Json(catalog::get_tag(&state, id).await?))
 }
 
 async fn status(AppState(state): AppState<State>) -> Api<Json<Value>> {
@@ -313,13 +494,15 @@ async fn label(
     Path((kind, id)): Path<(String, i64)>,
     Json(label): Json<catalog::Label>,
 ) -> Api<Json<catalog::Labels>> {
-    if label.tag.as_ref().is_some_and(|tag| {
-        tag.trim().is_empty() || tag.chars().count() > 80 || tag.chars().any(char::is_control)
-    }) {
+    if label
+        .tag
+        .as_deref()
+        .is_some_and(|tag| catalog::tag_parts(tag).is_none())
+    {
         return Err(Error(
             StatusCode::BAD_REQUEST,
             "invalid_tag",
-            "Tags must contain 1 to 80 characters",
+            "Enter a tag name or namespace::name",
         ));
     }
     Ok(Json(

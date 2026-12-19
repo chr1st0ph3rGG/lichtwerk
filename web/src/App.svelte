@@ -5,15 +5,18 @@
   import GalleryGrid from './GalleryGrid.svelte';
   import LabelEditor from './LabelEditor.svelte';
   import Preview from './Preview.svelte';
+  import TagThumbnail from './TagThumbnail.svelte';
+  import TagEditor from './TagEditor.svelte';
 
   const navigation = [
     { id: 'media', label: text.media, icon: Grid2X2 },
     { id: 'albums', label: text.albums, icon: Album },
-    { id: 'models', label: text.models, icon: Users },
+    { id: 'people', label: text.people, icon: Users },
+    { id: 'tags', label: text.tags, icon: Tag },
     { id: 'import', label: text.import, icon: Database },
   ];
   const states = text.scanState;
-  const blankOptions = { models: [], albums: [], tags: [] };
+  const blankOptions = { people: [], albums: [], tags: [] };
   let auth = $state('loading');
   let password = $state('');
   let loginError = $state('');
@@ -21,11 +24,16 @@
   let page = $state('media');
   let profile = $state(null);
   let album = $state(null);
+  let openedTag = $state(null);
+  let newTag = $state('');
+  let coverRevision = $state(0);
+  let reordering = $state(false);
+  let moving = $state(false);
   let profileMode = $state('albums');
   let kind = $state('');
   let query = $state('');
   let tags = $state([]);
-  let modelFilter = $state(null);
+  let personFilter = $state(null);
   let filters = $state(false);
   let filterSearch = $state('');
   let options = $state(blankOptions);
@@ -43,10 +51,19 @@
   let mobileMenu = $state(false);
   let controller;
 
-  const albumMode = $derived((page === 'albums' && !album) || (page === 'models' && profile && !album && profileMode === 'albums'));
-  const isGallery = $derived(page === 'media' || page === 'albums' || (page === 'models' && !!profile));
-  const title = $derived(album?.name ?? profile?.name ?? ({ media: text.allMedia, albums: text.albums, models: text.models, import: text.import })[page]);
+  const albumMode = $derived((page === 'albums' && !album) || (page === 'people' && profile && !album && profileMode === 'albums'));
+  const activeTag = $derived(album ?? openedTag ?? profile);
+  const isGallery = $derived(page === 'media' || page === 'albums' || !!profile || !!openedTag);
+  const title = $derived(activeTag?.name ?? ({ media: text.allMedia, albums: text.albums, people: text.people, tags: text.tags, import: text.import })[page]);
   const displayedOptions = $derived(filterOptions ?? options);
+  const tagGroups = $derived.by(() => {
+    const groups = new Map();
+    for (const tag of displayedOptions.tags) {
+      if (!groups.has(tag.namespace)) groups.set(tag.namespace, []);
+      groups.get(tag.namespace).push(tag);
+    }
+    return [...groups];
+  });
 
   async function api(path, { body, signal } = {}) {
     const response = await fetch('/api' + path, body === undefined ? { signal } : {
@@ -115,9 +132,9 @@
 
   function searchParams(append) {
     const params = new URLSearchParams();
-    if (profile && !album) params.set('model', profile.id);
-    else if (modelFilter) params.set('model', modelFilter.id);
-    if (album) params.set('album', album.id);
+    if (albumMode && profile) params.set('person', profile.id);
+    else if (personFilter) params.set('person', personFilter.id);
+    if (!albumMode && activeTag) params.set('gallery', activeTag.id);
     if (kind && !albumMode) params.set('kind', kind);
     if (query.trim()) params.set('q', query.trim());
     if (tags.length) params.set('tags', tags.map(tag => tag.id).join(','));
@@ -166,6 +183,7 @@
     page = destination;
     profile = null;
     album = null;
+    openedTag = null;
     profileMode = 'albums';
     clearFilters();
     mobileMenu = false;
@@ -175,12 +193,13 @@
   }
 
   function clearFilters() {
-    kind = ''; query = ''; tags = []; modelFilter = null; filterSearch = '';
+    reordering = false;
+    kind = ''; query = ''; tags = []; personFilter = null; filterSearch = '';
   }
 
-  function openProfile(model) {
+  function openProfile(person) {
     clearFilters();
-    profile = model;
+    profile = person;
     window.scrollTo(0, 0);
   }
 
@@ -202,8 +221,54 @@
   }
 
   function openTags(tag) {
-    navigate('media');
-    tags = [tag];
+    navigate('tags');
+    openedTag = tag;
+  }
+
+  function tagName(tag) {
+    return tag.namespace ? tag.namespace + '::' + tag.name : tag.name;
+  }
+
+  async function createTag(event) {
+    event.preventDefault();
+    try {
+      const tag = await api('/tags', { body: { name: newTag } });
+      newTag = '';
+      await refreshOptions();
+      if (tag.namespace === 'person') { navigate('people'); openProfile(tag); }
+      else if (tag.namespace === 'album') { navigate('albums'); album = tag; }
+      else openTags(tag);
+    } catch (cause) { error = cause.message; }
+  }
+
+  function updateActiveTag(tag) {
+    if (album?.id === tag.id) album = { ...album, ...tag };
+    else if (openedTag?.id === tag.id) openedTag = tag;
+    else if (profile?.id === tag.id) profile = tag;
+  }
+
+  async function updateTag(tag) {
+    updateActiveTag(tag);
+    coverRevision += 1;
+    await refreshOptions();
+  }
+
+  async function moveItem(item, direction) {
+    if (moving) return;
+    moving = true;
+    try {
+      updateActiveTag(await api(`/tags/${activeTag.id}/order`, { body: { media_id: item.id, direction } }));
+      await load(false);
+    } catch (cause) { error = cause.message; }
+    finally { moving = false; }
+  }
+
+  async function resetOrder() {
+    try {
+      updateActiveTag(await api(`/tags/${activeTag.id}/order`, { body: {} }));
+      reordering = false;
+      await load(false);
+    } catch (cause) { error = cause.message; }
   }
 
   function toggleTag(tag) {
@@ -269,7 +334,7 @@
       <nav class="tag-nav" aria-label={text.tags}>
         <p class="nav-title">{text.tags}</p>
         {#each options.tags.slice(0, 8) as tag (tag.id)}
-          <button onclick={() => openTags(tag)}><Tag size={15} strokeWidth={1.7} />{tag.name}</button>
+          <button onclick={() => openTags(tag)}><Tag size={15} strokeWidth={1.7} />{tagName(tag)}</button>
         {/each}
       </nav>
     {/if}
@@ -280,20 +345,25 @@
   </aside>
 
   <main class="content">
-    {#if album || profile}
-      <button class="back" onclick={() => { if (album) album = null; else profile = null; clearFilters(); }}>
-        <ArrowLeft size={17} />{album && profile ? profile.name : album ? text.allAlbums : text.allModels}
+    {#if activeTag}
+      <button class="back" onclick={() => { if (album) album = null; else if (openedTag) openedTag = null; else profile = null; clearFilters(); }}>
+        <ArrowLeft size={17} />{album && profile ? profile.name : album ? text.allAlbums : openedTag ? text.tags : text.allPeople}
       </button>
     {/if}
     <div class="heading-row">
       <div class="heading">
+        {#if activeTag}<div class="heading-thumbnail"><TagThumbnail id={activeTag.id} revision={coverRevision} /></div>{/if}
         <h1>{title}</h1>
+        {#if activeTag?.description}<p class="tag-description">{activeTag.description}</p>{/if}
         {#if page === 'media' && !album}<p>{text.mediaDescription}</p>{/if}
-        {#if profile && !album}<p>{text.modelDescription}</p>{/if}
+        {#if profile && !album}<p>{text.personDescription}</p>{/if}
         {#if page === 'import'}<p>{text.importDescription}</p>{/if}
       </div>
-      {#if album}
-        <button class="secondary" onclick={() => show({ ...album, target: 'album' })}><Tag size={17} /> {text.assignments}</button>
+      {#if activeTag}
+        <div class="heading-actions">
+          {#if album}<button class="secondary" onclick={() => show({ ...album, target: 'album' })}><Tag size={17} /> {text.assignments}</button>{/if}
+          <button class="secondary" onclick={() => show({ ...activeTag, target: 'tag' })}><Settings2 size={17} /> {text.editTag}</button>
+        </div>
       {:else if page === 'import'}
         <button class="primary" onclick={scanNow} disabled={scanBusy || ['queued','running'].includes(scan?.state)}><RefreshCw size={17} /> {text.startScan}</button>
       {/if}
@@ -302,7 +372,7 @@
     {#if error}<p class="error" role="alert"><CircleAlert size={18} /> {error}</p>{/if}
     {#if isGallery}
       {#if profile && !album}
-        <div class="tabs profile-tabs" aria-label={text.modelView}>
+        <div class="tabs profile-tabs" aria-label={text.personView}>
           <button class:active={profileMode === 'albums'} onclick={() => { profileMode = 'albums'; clearFilters(); }}>{text.albums}</button>
           <button class:active={profileMode === 'media'} onclick={() => { profileMode = 'media'; clearFilters(); }}>{text.media}</button>
         </div>
@@ -316,22 +386,22 @@
           </div>
         {/if}
         <label class="search"><Search size={18} /><input type="search" placeholder={albumMode ? text.searchAlbums : text.searchMedia} aria-label={albumMode ? text.searchAlbums : text.searchMedia} bind:value={query} /></label>
-        <button class="secondary filters-toggle" class:pressed={filters} aria-expanded={filters} onclick={() => filters = !filters}><Settings2 size={17} /> {text.filters}{tags.length + Number(!!modelFilter) ? ' (' + (tags.length + Number(!!modelFilter)) + ')' : ''}</button>
+        <button class="secondary filters-toggle" class:pressed={filters} aria-expanded={filters} onclick={() => filters = !filters}><Settings2 size={17} /> {text.filters}{tags.length + Number(!!personFilter) ? ' (' + (tags.length + Number(!!personFilter)) + ')' : ''}</button>
       </div>
       {#if filters}
         <div class="filter-panel">
-          <label class="search"><Search size={17} /><input type="search" placeholder={text.searchTagsModels} aria-label={text.searchTagsModels} bind:value={filterSearch} /></label>
+          <label class="search"><Search size={17} /><input type="search" placeholder={text.searchTagsPeople} aria-label={text.searchTagsPeople} bind:value={filterSearch} /></label>
           {#if !profile}
-            <label class="model-filter">{text.model}
-              <select value={modelFilter?.id ?? ''} onchange={event => {
+            <label class="person-filter">{text.person}
+              <select value={personFilter?.id ?? ''} onchange={event => {
                 const id = Number(event.currentTarget.value);
-                modelFilter = displayedOptions.models.find(model => model.id === id) ?? null;
+                personFilter = displayedOptions.people.find(person => person.id === id) ?? null;
               }}>
-                <option value="">{text.allModels}</option>
-                {#if modelFilter && !displayedOptions.models.some(model => model.id === modelFilter.id)}
-                  <option value={modelFilter.id}>{modelFilter.name}</option>
+                <option value="">{text.allPeople}</option>
+                {#if personFilter && !displayedOptions.people.some(person => person.id === personFilter.id)}
+                  <option value={personFilter.id}>{personFilter.name}</option>
                 {/if}
-                {#each displayedOptions.models as model (model.id)}<option value={model.id}>{model.name}</option>{/each}
+                {#each displayedOptions.people as person (person.id)}<option value={person.id}>{person.name}</option>{/each}
               </select>
             </label>
           {/if}
@@ -342,15 +412,21 @@
           </div>
         </div>
       {/if}
-      {#if tags.length || modelFilter}
+      {#if tags.length || personFilter}
         <div class="chips selected-filters">
-          {#if modelFilter}<button class="chip chosen" onclick={() => modelFilter = null}>{modelFilter.name}<X size={14} /></button>{/if}
+          {#if personFilter}<button class="chip chosen" onclick={() => personFilter = null}>{personFilter.name}<X size={14} /></button>{/if}
           {#each tags as tag (tag.id)}<button class="chip chosen" onclick={() => toggleTag(tag)}>{tag.name}<X size={14} /></button>{/each}
         </div>
       {/if}
       {#if items.length}
         <p class="result-count">{countLabel(albumMode ? text.albumCount : text.mediaCount, items.length)}</p>
-        <GalleryGrid {items} {albumMode} {open} />
+        {#if activeTag && !albumMode && !query && !kind && !tags.length && !personFilter}
+          <div class="ordering-actions">
+            <button class="secondary" onclick={() => reordering = !reordering}>{reordering ? text.doneReordering : text.reorder}</button>
+            {#if reordering && activeTag.manual_order}<button class="secondary" onclick={resetOrder}>{text.resetOrder}</button>{/if}
+          </div>
+        {/if}
+        <GalleryGrid {items} {albumMode} {open} revision={coverRevision} move={reordering && !query && !kind && !tags.length && !personFilter ? moveItem : null} {moving} />
         {#if next}
           <div class="load-more"><button class="secondary" disabled={loading} onclick={() => load(true)}><ArrowDown size={16} /> {loading ? text.loading : text.loadMore}</button></div>
         {/if}
@@ -360,20 +436,38 @@
         <section class="empty">
           {#if albumMode}<Album size={32} strokeWidth={1.3} />{:else}<Images size={32} strokeWidth={1.3} />{/if}
           <h2>{albumMode ? text.noAlbums : text.noMedia}</h2>
-          {#if query || tags.length || modelFilter || kind}
+          {#if query || tags.length || personFilter || kind}
             <button class="secondary" onclick={clearFilters}>{text.resetFilters}</button>
           {:else if !profile && !album}
             <button class="secondary" onclick={() => navigate('import')}>{text.goToImport}</button>
           {/if}
         </section>
       {/if}
-    {:else if page === 'models'}
-      <label class="search model-search"><Search size={18} /><input type="search" placeholder={text.searchModels} aria-label={text.searchModels} bind:value={filterSearch} /></label>
-      <div class="model-grid">
-        {#each displayedOptions.models as model (model.id)}
-          <button onclick={() => openProfile(model)}><span class="avatar">{model.name.slice(0, 2).toUpperCase()}</span><strong>{model.name}</strong><ChevronRight size={17} /></button>
-        {:else}<p class="muted">{text.noModels}</p>{/each}
+    {:else if page === 'people'}
+      <label class="search person-search"><Search size={18} /><input type="search" placeholder={text.searchPeople} aria-label={text.searchPeople} bind:value={filterSearch} /></label>
+      <div class="person-grid">
+        {#each displayedOptions.people as person (person.id)}
+          <button onclick={() => openProfile(person)}><span class="avatar"><TagThumbnail id={person.id} revision={coverRevision} initials={person.name.slice(0, 2).toUpperCase()} /></span><strong>{person.name}</strong><ChevronRight size={17} /></button>
+        {:else}<p class="muted">{text.noPeople}</p>{/each}
       </div>
+    {:else if page === 'tags'}
+      <div class="tag-directory-toolbar">
+        <label class="search person-search"><Search size={18} /><input type="search" aria-label={text.searchTagsPeople} placeholder={text.searchTagsPeople} bind:value={filterSearch} /></label>
+        <form class="editor-row" onsubmit={createTag}>
+          <input required maxlength="154" aria-label={text.tagName} placeholder={text.tagName} bind:value={newTag} />
+          <button class="secondary">{text.addNewTag}</button>
+        </form>
+      </div>
+      {#each tagGroups as [namespace, entries] (namespace)}
+        <section class="tag-group">
+          <h2>{namespace ? namespace + '::' : text.generalTags}</h2>
+          <div class="person-grid">
+            {#each entries as tag (tag.id)}
+              <button onclick={() => openTags(tag)}><span class="avatar"><TagThumbnail id={tag.id} revision={coverRevision} /></span><strong>{tag.name}</strong><ChevronRight size={17} /></button>
+            {/each}
+          </div>
+        </section>
+      {:else}<p class="muted">{text.noTags}</p>{/each}
     {:else if page === 'import'}
       <div class="status-grid">
         <section><h2>{text.mediaSource}</h2><p>{scan?.source_online ? text.nasConnected : text.nasUnreachable}</p></section>
@@ -393,7 +487,7 @@
 
   {#if selected}
     <dialog bind:this={dialog} onclose={() => selected = null} aria-labelledby="dialog-title">
-      <div class="dialog-layout" class:album-dialog={selected.target === 'album'}>
+      <div class="dialog-layout" class:album-dialog={selected.target !== 'asset'}>
         {#if selected.target === 'asset'}
           <div class="viewer">
             {#if selected.kind === 'video' && !videoFailed && /\.(mp4|m4v|webm|mov)$/i.test(selected.name)}
@@ -415,7 +509,11 @@
             <a class="secondary" href={`/api/original/${selected.id}?download=true`}><Download size={17} /> {text.downloadOriginal}</a>
           {/if}
           {#key selected.target + selected.id}
-            <LabelEditor target={selected.target} id={selected.id} models={options.models} {api} onupdate={refreshOptions} />
+            {#if selected.target === 'tag'}
+              <TagEditor tag={selected} {api} onupdate={updateTag} revision={coverRevision} />
+            {:else}
+              <LabelEditor target={selected.target} id={selected.id} people={options.people} allTags={[...options.tags, ...options.albums]} {api} onupdate={refreshOptions} />
+            {/if}
           {/key}
         </div>
       </div>

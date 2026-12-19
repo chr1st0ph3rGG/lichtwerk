@@ -1,13 +1,13 @@
 use crate::State;
 use serde::{Deserialize, Serialize};
-use sqlx::types::Json;
-use sqlx::{FromRow, Postgres, QueryBuilder};
+use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Json};
 
 #[derive(Debug, Deserialize, Default)]
 pub struct Filter {
     pub before: Option<i64>,
-    pub model: Option<i64>,
+    pub person: Option<i64>,
     pub album: Option<i64>,
+    pub gallery: Option<i64>,
     pub kind: Option<String>,
     pub tags: Option<String>,
     pub q: Option<String>,
@@ -20,24 +20,27 @@ pub struct Asset {
     name: String,
     kind: String,
     version: i64,
-    model_id: i64,
+    person_id: i64,
     album_id: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize, FromRow)]
+pub struct Term {
+    pub id: i64,
+    pub name: String,
+    pub namespace: String,
+    pub description: Option<String>,
+    pub source_path: Option<String>,
+    pub manual_order: bool,
 }
 
 #[derive(Serialize, FromRow)]
 pub struct Album {
     id: i64,
     name: String,
-    model_id: i64,
-    model_name: String,
-    cover_id: Option<i64>,
-    cover_version: Option<i64>,
-}
-
-#[derive(Serialize, Deserialize, FromRow)]
-pub struct Term {
-    id: i64,
-    name: String,
+    person_name: Option<String>,
+    source_path: Option<String>,
+    description: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -48,14 +51,14 @@ pub struct Page<T> {
 
 #[derive(Serialize)]
 pub struct Options {
-    models: Vec<Term>,
+    people: Vec<Term>,
     albums: Vec<Term>,
     tags: Vec<Term>,
 }
 
 #[derive(Deserialize)]
 pub struct Label {
-    pub model_id: Option<i64>,
+    pub person_id: Option<i64>,
     pub tag: Option<String>,
     pub tag_id: Option<i64>,
     #[serde(default)]
@@ -69,81 +72,34 @@ pub enum Target {
 }
 
 impl Target {
-    fn relations(self) -> (&'static str, &'static str, &'static str, &'static str) {
+    fn relations(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Asset => ("media", "media_id", "media_models", "media_tags"),
-            Self::Album => ("albums", "album_id", "album_models", "album_tags"),
+            Self::Asset => ("media", "media_id", "media_tags"),
+            Self::Album => ("tags", "owner_tag_id", "tag_links"),
         }
     }
 }
 
 fn add_filters(builder: &mut QueryBuilder<'_, Postgres>, filter: &Filter, target: Target) {
-    let (_, owner, _, tags) = target.relations();
-    if let Some(before) = filter.before {
-        builder.push(" AND a.id < ").push_bind(before);
-    }
-    if let Target::Asset = target {
-        if let Some(album) = filter.album {
-            builder.push(" AND a.album_id=").push_bind(album);
-        }
-        if let Some(kind) = &filter.kind {
-            builder.push(" AND a.kind=").push_bind(kind.clone());
-        }
-    }
+    let (_, owner, links) = target.relations();
     if let Some(text) = filter.q.as_deref().filter(|text| !text.trim().is_empty()) {
         builder.push(" AND a.name ILIKE ").push_bind(pattern(text));
     }
-    if let Some(selected) = &filter.tags {
-        let ids = selected
-            .split(',')
-            .take(12)
-            .filter_map(|id| id.parse::<i64>().ok());
-        for id in ids {
-            builder
-                .push(format!(
-                    " AND a.id IN (SELECT {owner} FROM {tags} WHERE tag_id="
-                ))
-                .push_bind(id)
-                .push(")");
-        }
+    let selected = filter
+        .tags
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .take(12)
+        .filter_map(|id| id.parse::<i64>().ok());
+    for id in filter.person.into_iter().chain(selected) {
+        builder
+            .push(format!(
+                " AND a.id IN (SELECT {owner} FROM {links} WHERE tag_id="
+            ))
+            .push_bind(id)
+            .push(")");
     }
-}
-
-fn model_page(
-    builder: &mut QueryBuilder<'_, Postgres>,
-    filter: &Filter,
-    target: Target,
-    model: i64,
-    size: i64,
-) {
-    let (table, owner, models, _) = target.relations();
-    let available = match target {
-        Target::Asset => "a.available",
-        Target::Album => "EXISTS (SELECT 1 FROM media WHERE available AND album_id=a.id)",
-    };
-    builder
-        .push(format!(
-            " AND a.id IN ((SELECT a.id FROM {table} a WHERE {available} AND a.model_id="
-        ))
-        .push_bind(model);
-    add_filters(builder, filter, target);
-    builder.push(" ORDER BY a.id DESC LIMIT ").push_bind(size)
-        .push(format!(") UNION (SELECT a.id FROM {models} r JOIN {table} a ON a.id=r.{owner} WHERE {available} AND r.model_id="))
-        .push_bind(model);
-    add_filters(builder, filter, target);
-    builder
-        .push(format!(" ORDER BY r.{owner} DESC LIMIT "))
-        .push_bind(size)
-        .push("))");
-}
-
-fn add_page(builder: &mut QueryBuilder<'_, Postgres>, filter: &Filter, target: Target, size: i64) {
-    if let Some(model) = filter.model {
-        model_page(builder, filter, target, model, size);
-    } else {
-        add_filters(builder, filter, target);
-    }
-    builder.push(" ORDER BY a.id DESC LIMIT ").push_bind(size);
 }
 
 fn pattern(text: &str) -> String {
@@ -161,10 +117,63 @@ fn pattern(text: &str) -> String {
 
 pub async fn media(state: &State, filter: Filter) -> sqlx::Result<Page<Asset>> {
     let limit = filter.limit.unwrap_or(72).clamp(1, 100);
+    let anchor = if let Some(id) = filter.gallery.or(filter.album) {
+        Some(get_tag(state, id).await?)
+    } else {
+        None
+    };
     let mut builder = QueryBuilder::new(
-        "SELECT a.id,a.name,a.kind,a.version,a.model_id,a.album_id FROM media a WHERE a.available",
+        "SELECT a.id,a.name,a.kind,a.version,a.person_id,a.album_id FROM media a",
     );
-    add_page(&mut builder, &filter, Target::Asset, i64::from(limit + 1));
+    if let Some(tag) = &anchor {
+        builder
+            .push(" JOIN media_tags g ON g.media_id=a.id AND g.tag_id=")
+            .push_bind(tag.id);
+    }
+    builder.push(" WHERE a.available");
+    if let Some(kind) = &filter.kind {
+        builder.push(" AND a.kind=").push_bind(kind.clone());
+    }
+    if let (Some(album), Some(gallery)) = (filter.album, filter.gallery) {
+        if album != gallery {
+            builder
+                .push(" AND a.id IN (SELECT media_id FROM media_tags WHERE tag_id=")
+                .push_bind(album)
+                .push(")");
+        }
+    }
+    add_filters(&mut builder, &filter, Target::Asset);
+    match anchor {
+        Some(tag) if tag.manual_order => {
+            if let Some(before) = filter.before {
+                builder.push(" AND (COALESCE(g.position,9223372036854775807),a.filename_order,a.path COLLATE \"C\",a.id) >
+                    (SELECT COALESCE(c.position,9223372036854775807),b.filename_order,b.path COLLATE \"C\",b.id
+                     FROM media b JOIN media_tags c ON c.media_id=b.id WHERE c.tag_id=")
+                    .push_bind(tag.id).push(" AND b.id=").push_bind(before).push(")");
+            }
+            builder
+                .push(" ORDER BY g.position NULLS LAST,a.filename_order,a.path COLLATE \"C\",a.id");
+        }
+        Some(tag) if tag.namespace == "album" => {
+            if let Some(before) = filter.before {
+                builder
+                    .push(
+                        " AND (a.filename_order,a.path COLLATE \"C\",a.id) >
+                    (SELECT filename_order,path COLLATE \"C\",id FROM media WHERE id=",
+                    )
+                    .push_bind(before)
+                    .push(")");
+            }
+            builder.push(" ORDER BY a.filename_order,a.path COLLATE \"C\",a.id");
+        }
+        _ => {
+            if let Some(before) = filter.before {
+                builder.push(" AND a.id<").push_bind(before);
+            }
+            builder.push(" ORDER BY a.id DESC");
+        }
+    }
+    builder.push(" LIMIT ").push_bind(i64::from(limit + 1));
     let mut items: Vec<Asset> = builder.build_query_as().fetch_all(&state.db).await?;
     let next = if items.len() > limit as usize {
         items.pop();
@@ -178,12 +187,16 @@ pub async fn media(state: &State, filter: Filter) -> sqlx::Result<Page<Asset>> {
 pub async fn albums(state: &State, filter: Filter) -> sqlx::Result<Page<Album>> {
     let limit = filter.limit.unwrap_or(72).clamp(1, 100);
     let mut builder = QueryBuilder::new(
-        "SELECT a.id,a.name,a.model_id,m.name AS model_name,c.id AS cover_id,c.version AS cover_version
-         FROM albums a JOIN models m ON m.id=a.model_id
-         JOIN LATERAL (SELECT id,version FROM media WHERE available AND album_id=a.id ORDER BY id DESC LIMIT 1) c ON true
-         WHERE true",
+        "SELECT a.id,a.name,p.name AS person_name,a.source_path,a.description
+         FROM tags a LEFT JOIN tags p ON p.id=a.source_person_id WHERE a.namespace='album'",
     );
-    add_page(&mut builder, &filter, Target::Album, i64::from(limit + 1));
+    if let Some(before) = filter.before {
+        builder.push(" AND a.id<").push_bind(before);
+    }
+    add_filters(&mut builder, &filter, Target::Album);
+    builder
+        .push(" ORDER BY a.id DESC LIMIT ")
+        .push_bind(i64::from(limit + 1));
     let mut items: Vec<Album> = builder.build_query_as().fetch_all(&state.db).await?;
     let next = if items.len() > limit as usize {
         items.pop();
@@ -195,102 +208,156 @@ pub async fn albums(state: &State, filter: Filter) -> sqlx::Result<Page<Album>> 
 }
 
 pub async fn options(state: &State, filter: Filter) -> sqlx::Result<Options> {
-    let text = pattern(filter.q.as_deref().unwrap_or(""));
-    let models =
-        sqlx::query_as("SELECT id,name FROM models WHERE name ILIKE $1 ORDER BY name,id LIMIT 100")
-            .bind(&text)
-            .fetch_all(&state.db);
-    let albums = sqlx::query_as(
-        "SELECT a.id,a.name FROM albums a WHERE a.name ILIKE $1
-         AND EXISTS (SELECT 1 FROM media m WHERE m.available AND m.album_id=a.id)
-         ORDER BY a.name,a.id LIMIT 100",
-    )
-    .bind(&text)
-    .fetch_all(&state.db);
-    let tags =
-        sqlx::query_as("SELECT id,name FROM tags WHERE name ILIKE $1 ORDER BY name,id LIMIT 100")
-            .bind(&text)
-            .fetch_all(&state.db);
-    let (models, albums, tags) = tokio::try_join!(models, albums, tags)?;
+    async fn group(state: &State, needle: &str, namespace: &str) -> sqlx::Result<Vec<Term>> {
+        sqlx::query_as(
+            "SELECT id,name,namespace,description,source_path,manual_order FROM tags
+             WHERE (($2 = '*' AND namespace NOT IN ('person','album')) OR namespace=$2)
+               AND (name ILIKE $1 OR namespace||'::'||name ILIKE $1)
+             ORDER BY name,id LIMIT 100",
+        )
+        .bind(needle)
+        .bind(namespace)
+        .fetch_all(&state.db)
+        .await
+    }
+    let needle = pattern(filter.q.as_deref().unwrap_or(""));
+    let (people, albums, tags) = tokio::try_join!(
+        group(state, &needle, "person"),
+        group(state, &needle, "album"),
+        group(state, &needle, "*"),
+    )?;
     Ok(Options {
-        models,
+        people,
         albums,
         tags,
     })
 }
 
-pub async fn create_model(state: &State, name: &str) -> sqlx::Result<Term> {
+pub async fn get_tag(state: &State, id: i64) -> sqlx::Result<Term> {
     sqlx::query_as(
-        "INSERT INTO models(name) VALUES($1)
-         ON CONFLICT(name) DO UPDATE SET name=excluded.name RETURNING id,name",
+        "SELECT id,name,namespace,description,source_path,manual_order FROM tags WHERE id=$1",
     )
+    .bind(id)
+    .fetch_one(&state.db)
+    .await
+}
+
+pub fn tag_parts(input: &str) -> Option<(String, &str)> {
+    let (namespace, name) = input.trim().split_once("::").unwrap_or(("", input.trim()));
+    let name = name.trim();
+    if name.is_empty()
+        || name.chars().count() > 120
+        || name.chars().any(char::is_control)
+        || name.contains("::")
+        || namespace.len() > 32
+        || !namespace
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    {
+        return None;
+    }
+    Some((namespace.to_ascii_lowercase(), name))
+}
+
+async fn upsert_tag(
+    connection: &mut PgConnection,
+    namespace: &str,
+    name: &str,
+) -> sqlx::Result<Term> {
+    sqlx::query_as(
+        "INSERT INTO tags(namespace,name,tag_key) VALUES($1,$2,$3)
+         ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key
+         RETURNING id,name,namespace,description,source_path,manual_order",
+    )
+    .bind(namespace)
     .bind(name)
+    .bind(format!("name:{}", name.to_lowercase()))
+    .fetch_one(connection)
+    .await
+}
+
+pub async fn create_person(state: &State, name: &str) -> sqlx::Result<Term> {
+    upsert_tag(&mut *state.db.acquire().await?, "person", name).await
+}
+
+pub async fn create_tag(state: &State, namespace: &str, name: &str) -> sqlx::Result<Term> {
+    upsert_tag(&mut *state.db.acquire().await?, namespace, name).await
+}
+
+pub async fn describe(state: &State, id: i64, description: Option<String>) -> sqlx::Result<Term> {
+    sqlx::query_as(
+        "UPDATE tags SET description=$2 WHERE id=$1
+         RETURNING id,name,namespace,description,source_path,manual_order",
+    )
+    .bind(id)
+    .bind(description)
     .fetch_one(&state.db)
     .await
 }
 
 #[derive(Serialize, FromRow)]
 pub struct Labels {
-    inferred_model: Json<Term>,
-    models: Json<Vec<Term>>,
-    tags: Json<Vec<Term>>,
+    inferred_person: Option<Json<Term>>,
+    people: Json<Vec<Term>>,
+    tags: Json<Vec<TagAssignment>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TagAssignment {
+    id: i64,
+    name: String,
+    namespace: String,
+    imported: bool,
 }
 
 pub async fn labels(state: &State, target: Target, id: i64) -> sqlx::Result<Labels> {
-    let (table, owner, models, tags) = target.relations();
+    let (table, owner, links) = target.relations();
+    let person = match target {
+        Target::Asset => "a.person_id",
+        Target::Album => "a.source_person_id",
+    };
     let sql = format!(
-        "SELECT jsonb_build_object('id',m.id,'name',m.name) AS inferred_model,
-         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',manual.id,'name',manual.name) ORDER BY manual.name)
-           FROM {models} r JOIN models manual ON manual.id=r.model_id WHERE r.{owner}=a.id),'[]') AS models,
-         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',tag.id,'name',tag.name) ORDER BY tag.name)
-           FROM {tags} r JOIN tags tag ON tag.id=r.tag_id WHERE r.{owner}=a.id),'[]') AS tags
-         FROM {table} a JOIN models m ON m.id=a.model_id WHERE a.id=$1",
+        "SELECT (SELECT to_jsonb(p) FROM tags p WHERE p.id={person}) AS inferred_person,
+         COALESCE((SELECT jsonb_agg(to_jsonb(t) ORDER BY t.name) FROM {links} m JOIN tags t ON t.id=m.tag_id
+           WHERE m.{owner}=a.id AND t.namespace='person' AND NOT m.imported),'[]') AS people,
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',t.id,'name',t.name,
+           'namespace',t.namespace,'imported',m.imported) ORDER BY t.namespace,t.name)
+           FROM {links} m JOIN tags t ON t.id=m.tag_id
+           WHERE m.{owner}=a.id AND t.namespace<>'person'),'[]') AS tags
+         FROM {table} a WHERE a.id=$1",
     );
     sqlx::query_as(&sql).bind(id).fetch_one(&state.db).await
 }
 
 pub async fn label(state: &State, target: Target, id: i64, label: Label) -> sqlx::Result<Labels> {
-    let (table, owner, models, tags) = target.relations();
+    let (table, owner, links) = target.relations();
     let mut transaction = state.db.begin().await?;
     let exists = format!("SELECT id FROM {table} WHERE id=$1");
     sqlx::query_scalar::<_, i64>(&exists)
         .bind(id)
         .fetch_one(&mut *transaction)
         .await?;
-    if let Some(model) = label.model_id {
-        let query = if label.remove {
-            format!("DELETE FROM {models} WHERE {owner}=$1 AND model_id=$2")
-        } else {
-            format!("INSERT INTO {models} ({owner},model_id) VALUES ($1,$2) ON CONFLICT DO NOTHING")
-        };
-        sqlx::query(&query)
-            .bind(id)
-            .bind(model)
-            .execute(&mut *transaction)
+    if let Some(person) = label.person_id {
+        sqlx::query_scalar::<_, i64>("SELECT id FROM tags WHERE id=$1 AND namespace='person'")
+            .bind(person)
+            .fetch_one(&mut *transaction)
             .await?;
     }
-    let tag_id = match label.tag {
-        Some(name) if !label.remove => {
-            let name = name.trim();
-            Some(
-                sqlx::query_scalar(
-                    "INSERT INTO tags(name,normalized) VALUES($1,$2)
-                 ON CONFLICT(normalized) DO UPDATE SET normalized=excluded.normalized RETURNING id",
-                )
-                .bind(name)
-                .bind(name.to_lowercase())
-                .fetch_one(&mut *transaction)
-                .await?,
-            )
+    let tag = match label.tag.as_deref().and_then(tag_parts) {
+        Some((namespace, name)) if !label.remove => {
+            Some(upsert_tag(&mut transaction, &namespace, name).await?.id)
         }
         _ => label.tag_id,
     };
-    if let Some(tag) = tag_id {
-        let query = if label.remove {
-            format!("DELETE FROM {tags} WHERE {owner}=$1 AND tag_id=$2")
-        } else {
-            format!("INSERT INTO {tags} ({owner},tag_id) VALUES ($1,$2) ON CONFLICT DO NOTHING")
-        };
+    let query = if label.remove {
+        format!("DELETE FROM {links} WHERE {owner}=$1 AND tag_id=$2 AND NOT imported")
+    } else {
+        format!("INSERT INTO {links} ({owner},tag_id) VALUES ($1,$2) ON CONFLICT DO NOTHING")
+    };
+    for tag in label.person_id.into_iter().chain(tag) {
+        if matches!(target, Target::Album) && tag == id {
+            continue;
+        }
         sqlx::query(&query)
             .bind(id)
             .bind(tag)

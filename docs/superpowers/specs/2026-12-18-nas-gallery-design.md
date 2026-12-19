@@ -1,12 +1,12 @@
-# Lichtwerk for Dockge
+# Lichtwerk Architecture
 
 ## Scope
 
-Lichtwerk catalogs several million photos and videos from an existing 10–20 TB NAS library. The first release includes a gallery, model profiles, albums, a media viewer, combined filters, tags, manual model assignments, and scan and preview status. Person recognition and general video transcoding are possible future modules.
+Lichtwerk catalogs several million photos and videos from an existing 10–20 TB NAS library. The first release includes a gallery, person profiles, albums, a media viewer, combined filters, tags, manual person assignments, and scan and preview status. Person recognition and general video transcoding are possible future modules.
 
 ## Architecture
 
-A Dockge stack runs the web service, scanner, preview worker, and PostgreSQL. The web service, scanner, and worker share a Rust image and use different entry points. PostgreSQL stores the catalog and job queue. The initial deployment targets a private network with a local admin account. Only the web service exposes a port.
+Docker Compose runs the web service, scanner, preview worker, and PostgreSQL. The web service, scanner, and worker share a Rust image and use different entry points. PostgreSQL stores the catalog and job queue. The initial deployment targets a private network with a local admin account. Only the web service exposes a port.
 
 Separate background processes let operators scale or throttle scans and media processing independently from browser activity. A modular Rust workspace keeps the HTTP API, catalog, scanner, and media processing together. The HTTP service uses Axum and Tokio. SQLx handles PostgreSQL access and migrations. Workers use libvips for images and FFmpeg and ffprobe for videos.
 
@@ -21,11 +21,33 @@ The browser interface uses Svelte with Vite. The Rust web service serves the bui
 
 ## Folder and catalog rules
 
-- The first directory level represents models. The first subdirectory inside a model folder represents an album. Deeper levels belong to that album. Media stored directly in a model folder appear on the model profile.
-- Media identity combines source and relative path. Albums have their own catalog IDs and inherit the initial model assignment from their folder.
-- Albums and individual media each have independent many-to-many links to models and tags. An album assignment alone does not assign that model to every file in the album.
-- Filters cover model, album, media type, and tags. Combined tags use intersection. Album queries use album assignments and media queries use individual assignments.
+- The first directory level represents people. The first subdirectory inside a person's folder represents an album. Deeper levels belong to that album. Media stored directly in a person's folder appear on their profile.
+- Media identity combines source and relative path. Albums have their own catalog IDs and inherit the initial person assignment from their folder.
+- People, albums, and general tags use stable tag IDs with optional namespaces. Imported albums with the same title remain distinct by source path. Media may belong to more than one album tag.
+- Albums and individual media each have independent many-to-many links to people and tags. An album assignment alone does not assign that person to every file in the album.
+- Filters cover person, album, media type, and tags. Combined tags use intersection. Album queries use album assignments and media queries use individual assignments.
 - Replacing a file at the same path preserves manual assignments. Moving or renaming it creates a new catalog entry on the next scan.
+
+## Gallery order
+
+- Imported albums follow the source gallery's filename sequence. Compare digit runs numerically so that `001.jpg`, `2.jpg`, and `10.jpg` appear in that order. Use the relative path and media ID to break ties and keep pagination stable.
+- Within an album, additional tag filters narrow the gallery while preserving the album's order. Adding or removing a tag assignment does not change the order of the other photos.
+- An optional manual order can belong to a tag's gallery. The same photo can occupy a different position in another tag's gallery.
+
+## Tag views and descriptions
+
+- A tag group can provide a dedicated view. For example, `person::` can open a people directory with portrait cards and a profile per tag. The profile uses the same tag assignments and media filters as the main gallery. Groups without a dedicated view use the standard tag gallery.
+- Every tag can have an optional plain-text description, including tags without a namespace. Users can edit or clear it in the tag editor. The standard tag page and dedicated detail views display the description when present.
+
+## Tag thumbnails
+
+Every tag can have its own thumbnail, including tags without a namespace. A person tag uses its thumbnail as the profile image. An album tag uses its thumbnail as the album cover. List and detail views share the same selection for a given tag.
+
+- In automatic mode, randomly select an eligible photo once and keep that selection across reloads, restarts, and scans while the photo remains available and eligible. A tag draws from photos in its gallery. For a person tag, these are photos individually assigned to the person. For an album tag, these are photos in the album.
+- In the tag editor, users can select a catalog photo or upload their own image, even for a tag with an empty gallery. They can use the whole image or preview and save a crop. Save the choice and crop independently of the generated thumbnail.
+- A manual choice takes precedence over automatic selection. **Use automatic thumbnail** clears the override. If the selected image is temporarily unavailable, show an automatic thumbnail or a placeholder and retain the saved override so it can return when the image does.
+- Store saved custom thumbnails in PostgreSQL and include them in backups. Generate automatic thumbnails through the existing media pipeline. Keep those generated thumbnails in the preview cache and read catalog originals from the read-only NAS mount.
+- Resolve thumbnails through bounded catalog queries. Lists use the saved selection without picking a random photo on every request.
 
 ## Scans, previews, and playback
 
@@ -36,3 +58,9 @@ The browser interface uses Svelte with Vite. The Rust web service serves the bui
 ## Acceptance
 
 Verify the library hierarchy, shared albums, tag intersections, rescans, restarts, and a NAS outage with a disposable media fixture. Measure filtered API latency and cache use separately against several million synthetic catalog rows. Real import throughput and worker settings depend on the NAS, storage, and media distribution.
+
+For person tags, album tags, and tags without a namespace, verify that the automatic selection survives reloads and rescans, a saved image or crop takes precedence, a missing source has a fallback, and resetting restores automatic selection. Verify that an empty tag can use an uploaded thumbnail.
+
+Check that a person tag opens its dedicated view, a tag group without a dedicated view opens the standard gallery, editing a tag description is reflected in the detail view, and clearing the description hides it.
+
+Import a gallery with numbered filenames and verify numeric order across pages. Apply a tag filter and rescan the source to verify that the remaining photos keep their relative order.

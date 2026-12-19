@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans.
 
-**Goal:** Build a Dockge-ready gallery for the existing NAS collection.
+**Goal:** Build a gallery for the existing NAS collection that runs with Docker Compose.
 
 **Architecture:** A Rust workspace produces a binary with web, scan and worker entry points. PostgreSQL holds catalog and jobs. Svelte builds static assets served by Axum.
 

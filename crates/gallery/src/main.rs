@@ -1,7 +1,9 @@
 mod catalog;
+mod filename;
 mod http;
 mod media;
 mod scan;
+mod tag_media;
 
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};

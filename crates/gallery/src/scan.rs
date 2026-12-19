@@ -161,7 +161,7 @@ pub fn kind(name: &str) -> Option<&'static str> {
 }
 
 async fn visit(state: &State, connection: &mut PgConnection, id: i64, path: &str) -> Result<()> {
-    let (model_id, album_id) = classify(connection, path).await?;
+    let (person_id, album_id) = classify(connection, path).await?;
     let directory = if path.is_empty() {
         state.settings.source.clone()
     } else {
@@ -174,7 +174,7 @@ async fn visit(state: &State, connection: &mut PgConnection, id: i64, path: &str
 
     while let Some(entry) = entries.next_entry().await? {
         let entry_type = entry.file_type().await?;
-        if !entry_type.is_dir() && (!entry_type.is_file() || model_id.is_none()) {
+        if !entry_type.is_dir() && (!entry_type.is_file() || person_id.is_none()) {
             continue;
         }
         let Ok(name) = entry.file_name().into_string() else {
@@ -211,12 +211,12 @@ async fn visit(state: &State, connection: &mut PgConnection, id: i64, path: &str
             count += 1;
         }
         if files.len() == BATCH || directories.len() == BATCH {
-            flush(connection, id, model_id, album_id, &files, &directories).await?;
+            flush(connection, id, person_id, album_id, &files, &directories).await?;
             files.clear();
             directories.clear();
         }
     }
-    flush(connection, id, model_id, album_id, &files, &directories).await?;
+    flush(connection, id, person_id, album_id, &files, &directories).await?;
     sqlx::query(
         "WITH removed AS (DELETE FROM scan_dirs WHERE scan_id=$1 AND path=$2 RETURNING scan_id)
          UPDATE scans SET files=files+$3,directories=directories+1 WHERE id IN (SELECT scan_id FROM removed)",
@@ -229,29 +229,31 @@ async fn classify(connection: &mut PgConnection, path: &str) -> Result<(Option<i
         return Ok((None, None));
     }
     let mut names = path.split('/');
-    let model = names.next().context("Model directory is missing")?;
-    let model_id = sqlx::query_scalar(
-        "INSERT INTO models(name) VALUES($1) ON CONFLICT(name) DO UPDATE SET name=excluded.name RETURNING id",
-    ).bind(model).fetch_one(&mut *connection).await?;
+    let person = names.next().context("Person directory is missing")?;
+    let person_id = sqlx::query_scalar(
+        "INSERT INTO tags(namespace,name,tag_key) VALUES('person',$1,$2) ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key RETURNING id",
+    ).bind(person).bind(format!("name:{}",person.to_lowercase())).fetch_one(&mut *connection).await?;
     let Some(album) = names.next() else {
-        return Ok((Some(model_id), None));
+        return Ok((Some(person_id), None));
     };
     let album_id = sqlx::query_scalar(
-        "INSERT INTO albums(path,name,model_id) VALUES($1,$2,$3)
-         ON CONFLICT(path) DO UPDATE SET name=excluded.name RETURNING id",
+        "INSERT INTO tags(namespace,tag_key,source_path,name,source_person_id) VALUES('album','path:'||$1,$1,$2,$3)
+         ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key RETURNING id",
     )
-    .bind(format!("{model}/{album}"))
+    .bind(format!("{person}/{album}"))
     .bind(album)
-    .bind(model_id)
-    .fetch_one(connection)
+    .bind(person_id)
+    .fetch_one(&mut *connection)
     .await?;
-    Ok((Some(model_id), Some(album_id)))
+    sqlx::query("INSERT INTO tag_links(owner_tag_id,tag_id,imported) VALUES($1,$2,true) ON CONFLICT DO NOTHING")
+        .bind(album_id).bind(person_id).execute(connection).await?;
+    Ok((Some(person_id), Some(album_id)))
 }
 
 async fn flush(
     connection: &mut PgConnection,
     scan: i64,
-    model: Option<i64>,
+    person: Option<i64>,
     album: Option<i64>,
     files: &[FileEntry],
     directories: &[String],
@@ -263,23 +265,31 @@ async fn flush(
             .execute(&mut *connection)
             .await?;
     }
-    let Some(model) = model.filter(|_| !files.is_empty()) else {
+    let Some(person) = person.filter(|_| !files.is_empty()) else {
         return Ok(());
     };
     let paths: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
     let names: Vec<_> = files.iter().map(|file| file.name.as_str()).collect();
     let kinds: Vec<_> = files.iter().map(|file| file.kind).collect();
     let sizes: Vec<_> = files.iter().map(|file| file.bytes).collect();
+    let keys: Vec<_> = files
+        .iter()
+        .map(|file| crate::filename::sort_key(&file.name))
+        .collect();
     let times: Vec<_> = files.iter().map(|file| file.modified).collect();
     sqlx::query(
         "WITH imported AS (
-           INSERT INTO media(path,name,kind,size,modified_ns,model_id,album_id,last_scan)
-           SELECT path,name,kind,size,mtime,$6,$7,$8
-           FROM unnest($1::text[],$2::text[],$3::text[],$4::bigint[],$5::bigint[]) AS source(path,name,kind,size,mtime)
+           INSERT INTO media(path,name,kind,size,modified_ns,filename_order,person_id,album_id,last_scan)
+           SELECT path,name,kind,size,mtime,filename_order,$7,$8,$9
+           FROM unnest($1::text[],$2::text[],$3::text[],$4::bigint[],$5::bigint[],$6::bytea[]) AS source(path,name,kind,size,mtime,filename_order)
            ON CONFLICT(path) DO UPDATE SET
              version=media.version+CASE WHEN (media.size,media.modified_ns)<>(excluded.size,excluded.modified_ns) THEN 1 ELSE 0 END,
              size=excluded.size, modified_ns=excluded.modified_ns, last_scan=excluded.last_scan, available=true
            RETURNING id,version
+         ), memberships AS (
+           INSERT INTO media_tags(media_id,tag_id,imported)
+           SELECT id,t.tag,true FROM imported CROSS JOIN (VALUES ($7::bigint),($8::bigint)) t(tag)
+           WHERE t.tag IS NOT NULL ON CONFLICT DO NOTHING
          ), obsolete AS (
            DELETE FROM previews p USING imported i WHERE p.media_id=i.id AND p.version<>i.version
          )
@@ -287,8 +297,8 @@ async fn flush(
          SELECT id,version,'grid' FROM imported i
          WHERE NOT EXISTS (SELECT 1 FROM media m WHERE m.id=i.id AND m.version=i.version)
          ON CONFLICT DO NOTHING",
-    ).bind(paths).bind(names).bind(kinds).bind(sizes).bind(times)
-        .bind(model).bind(album).bind(scan).execute(connection).await?;
+    ).bind(paths).bind(names).bind(kinds).bind(sizes).bind(times).bind(keys)
+        .bind(person).bind(album).bind(scan).execute(connection).await?;
     Ok(())
 }
 

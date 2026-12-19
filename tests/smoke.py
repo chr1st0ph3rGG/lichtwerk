@@ -1,6 +1,7 @@
 import http.cookiejar
 import json
 import os
+import shutil
 from pathlib import Path
 import time
 import urllib.error
@@ -38,19 +39,21 @@ call("/api/scan", {})
 page = until("/api/media", lambda data: len(data["items"]) == 3)
 ids = {item["name"]: item["id"] for item in page["items"]}
 assert len(ids) == 3
-new_model = call("/api/models", {"name": "Guest model"})
-assert new_model["name"] == "Guest model"
+new_person = call("/api/people", {"name": "Guest person"})
+assert new_person["name"] == "Guest person"
 options = call("/api/options")
 album = options["albums"][0]
-first = next(model for model in options["models"] if model["name"] == "Model A")
-second = next(model for model in options["models"] if model["name"] == "Model B")
-call(f"/api/album/{album['id']}/label", {"model_id": second["id"], "tag": "Shared"})
-assert len(call(f"/api/albums?model={second['id']}")["items"]) == 1
-call(f"/api/album/{album['id']}/label", {"model_id": new_model["id"]})
-assert call(f"/api/media?model={new_model['id']}")["items"] == []
-call(f"/api/asset/{ids['direct.jpg']}/label", {"model_id": first["id"]})
-first_page = call(f"/api/media?model={first['id']}&limit=1")
-second_page = call(f"/api/media?model={first['id']}&limit=1&before={first_page['next']}")
+album_labels = call(f"/api/asset/{ids['album.jpg']}/label")["tags"]
+assert any(tag["id"] == album["id"] and tag["namespace"] == "album" and tag["imported"] for tag in album_labels)
+first = next(person for person in options["people"] if person["name"] == "Person A")
+second = next(person for person in options["people"] if person["name"] == "Person B")
+call(f"/api/album/{album['id']}/label", {"person_id": second["id"], "tag": "Shared"})
+assert len(call(f"/api/albums?person={second['id']}")["items"]) == 1
+call(f"/api/album/{album['id']}/label", {"person_id": new_person["id"]})
+assert call(f"/api/media?person={new_person['id']}")["items"] == []
+call(f"/api/asset/{ids['direct.jpg']}/label", {"person_id": first["id"]})
+first_page = call(f"/api/media?person={first['id']}&limit=1")
+second_page = call(f"/api/media?person={first['id']}&limit=1&before={first_page['next']}")
 assert {first_page["items"][0]["id"], second_page["items"][0]["id"]} == {ids["album.jpg"], ids["direct.jpg"]}
 assert second_page["next"] is None
 call(f"/api/asset/{ids['direct.jpg']}/label", {"tag": "Favorite"})
@@ -86,7 +89,7 @@ if fixture := os.environ.get("TEST_FIXTURE"):
         temporary.rename(marker)
     scan = call("/api/scan", {})
     until("/api/status", lambda data: data.get("id") == scan["id"] and data.get("state") == "done")
-    original = Path(fixture) / "Model A" / "direct.jpg"
+    original = Path(fixture) / "Person A" / "direct.jpg"
     previous = original.stat()
     os.utime(original, ns=(previous.st_atime_ns, previous.st_mtime_ns + 1_000_000_000))
     scan = call("/api/scan", {})
@@ -99,6 +102,66 @@ if fixture := os.environ.get("TEST_FIXTURE"):
         raise AssertionError("Outdated preview version was served")
     except urllib.error.HTTPError as error:
         assert error.code == 404
+
+
+    for name in ("10.jpg", "2.jpg", "001.jpg"):
+        shutil.copyfile(original, original.parent / "Studio" / name)
+    duplicate_album = Path(fixture) / "Person B" / "Studio"
+    duplicate_album.mkdir(exist_ok=True)
+    shutil.copyfile(original, duplicate_album / "001.jpg")
+    scan = call("/api/scan", {})
+    until("/api/status", lambda data: data.get("id") == scan["id"] and data.get("state") == "done")
+    studio_albums = [entry for entry in call("/api/albums")["items"] if entry["name"] == "Studio"]
+    assert {entry["source_path"] for entry in studio_albums} == {"Person A/Studio", "Person B/Studio"}
+    assert len({entry["id"] for entry in studio_albums}) == 2
+    first = call(f"/api/media?gallery={album['id']}&limit=2")
+    second = call(f"/api/media?gallery={album['id']}&limit=2&before={first['next']}")
+    assert [item["name"] for item in first["items"] + second["items"]] == [
+        "001.jpg", "2.jpg", "10.jpg", "album.jpg"
+    ]
+    numbered = {item["name"]: item["id"] for item in first["items"] + second["items"]}
+    theme = call("/api/tags", {"name": "theme::Library review"})
+    assert theme["namespace"] == "theme" and theme["name"] == "Library review"
+    tag_path = f"/api/tags/{theme['id']}"
+    assert call(tag_path, {"description": "Notes for this collection"})["description"] == "Notes for this collection"
+    cover_path = tag_path + "/cover"
+    cover_request = urllib.request.Request(base + cover_path, data=original.read_bytes(), headers={
+        "Content-Type": "image/jpeg", "X-Gallery-Request": "1",
+    })
+    with client.open(cover_request, timeout=5) as response:
+        assert json.load(response)["saved"]
+    status, custom_cover = call(cover_path, raw=True)
+    assert status == 200 and custom_cover == original.read_bytes()
+    call(cover_path + "/reset", {})
+    try:
+        call(cover_path, raw=True)
+        raise AssertionError("Empty tag returned a cover after reset")
+    except urllib.error.HTTPError as error:
+        assert error.code == 404
+    for name in ("10.jpg", "2.jpg"):
+        call(f"/api/asset/{numbered[name]}/label", {"tag_id": theme["id"]})
+    filtered = call(f"/api/media?gallery={album['id']}&tags={theme['id']}")
+    assert [item["name"] for item in filtered["items"]] == ["2.jpg", "10.jpg"]
+    for _ in range(120):
+        status, automatic_cover = call(cover_path, raw=True)
+        if status == 200:
+            break
+        time.sleep(0.5)
+    else:
+        raise AssertionError("Automatic tag cover was not generated")
+    assert call(cover_path, raw=True) == (200, automatic_cover)
+    call(f"/api/tags/{album['id']}/order", {"media_id": numbered["10.jpg"], "direction": -1})
+    ordered = call(f"/api/media?gallery={album['id']}&limit=2")
+    assert [item["name"] for item in ordered["items"]] == ["001.jpg", "10.jpg"]
+    next_ordered = call(f"/api/media?gallery={album['id']}&limit=2&before={ordered['next']}")
+    assert [item["name"] for item in next_ordered["items"]] == ["2.jpg", "album.jpg"]
+    call(f"/api/tags/{album['id']}/order", {})
+    assert [item["name"] for item in call(f"/api/media?gallery={album['id']}")["items"]] == [
+        "001.jpg", "2.jpg", "10.jpg", "album.jpg"
+    ]
+    assert call(tag_path, {"description": ""})["description"] is None
+    call(tag_path, {"description": "Notes for this collection"})
+    print("Verified tag descriptions, uploaded and automatic thumbnails, and filename and manual order")
 
 print("Login, NAS hierarchy, album membership, AND filters, cursor, HTTP ranges and idempotent rescan passed")
 if fixture:

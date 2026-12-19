@@ -1,10 +1,16 @@
 <script>
   import { text, format } from './i18n.js';
   import { tick } from 'svelte';
-  import { Film, Folder, Play } from 'lucide-svelte';
+  import { ArrowDown, ArrowUp, Film, Folder, Play } from 'lucide-svelte';
   import Preview from './Preview.svelte';
+  import TagThumbnail from './TagThumbnail.svelte';
 
-  let { items, albumMode, open } = $props();
+  let { items, albumMode, open, revision = 0, move = null, moving = false } = $props();
+  function cardLabel(item) {
+    const name = albumMode && item.source_path ? item.name + ' · ' + item.source_path : item.name;
+    return format(text.openItem, { name });
+  }
+
   let grid = $state();
   let columns = $state(1);
   let rowHeight = $state(270);
@@ -45,24 +51,30 @@
   style:--columns={columns} style:--row-height={rowHeight + 'px'}
   style:padding-top={start * rowHeight + 'px'} style:padding-bottom={(totalRows - end) * rowHeight + 'px'}>
   {#each visible as item (item.id)}
-    <button class="media-card" onclick={() => open(item)} aria-label={format(text.openItem, { name: item.name })}>
-      <div class="card-image">
-        {#if albumMode}
-          {#key item.cover_id + '-' + item.cover_version}
-            <Preview id={item.cover_id} version={item.cover_version} />
-          {/key}
-          <span class="image-icon"><Folder size={15} /></span>
-        {:else}
-          {#key item.id + '-' + item.version}
-            <Preview id={item.id} version={item.version} kind={item.kind} />
-          {/key}
-          {#if item.kind === 'video'}<span class="image-icon"><Play size={14} fill="currentColor" /></span>{/if}
-        {/if}
-      </div>
-      <div class="card-copy">
-        <strong title={item.name}>{item.name}</strong>
-        <span>{#if albumMode}{item.model_name}{:else if item.kind === 'video'}<Film size={12} /> {text.video}{:else}{text.photo}{/if}</span>
-      </div>
-    </button>
+    <div class="media-tile">
+      <button class="media-card" onclick={() => open(item)} aria-label={cardLabel(item)}>
+        <div class="card-image">
+          {#if albumMode}
+            <TagThumbnail id={item.id} {revision} />
+            <span class="image-icon"><Folder size={15} /></span>
+          {:else}
+            {#key item.id + '-' + item.version}
+              <Preview id={item.id} version={item.version} kind={item.kind} />
+            {/key}
+            {#if item.kind === 'video'}<span class="image-icon"><Play size={14} fill="currentColor" /></span>{/if}
+          {/if}
+        </div>
+        <div class="card-copy">
+          <strong title={item.name}>{item.name}</strong>
+          <span>{#if albumMode}{item.source_path ?? item.person_name ?? ''}{:else if item.kind === 'video'}<Film size={12} /> {text.video}{:else}{text.photo}{/if}</span>
+        </div>
+      </button>
+      {#if move}
+        <div class="card-order">
+          <button class="icon-button" disabled={moving} aria-label={format(text.earlier, { name: item.name })} onclick={() => move(item,-1)}><ArrowUp size={15} /></button>
+          <button class="icon-button" disabled={moving} aria-label={format(text.later, { name: item.name })} onclick={() => move(item,1)}><ArrowDown size={15} /></button>
+        </div>
+      {/if}
+    </div>
   {/each}
 </div>
