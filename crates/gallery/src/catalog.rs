@@ -411,3 +411,40 @@ pub async fn bulk_label(
     transaction.commit().await?;
     Ok(result.rows_affected())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::tag_parts;
+
+    #[test]
+    fn normalizes_namespace_and_preserves_display_name() {
+        assert_eq!(
+            tag_parts("  PERSON_2::  Renée Example  "),
+            Some(("person_2".into(), "Renée Example"))
+        );
+        assert_eq!(tag_parts("  Outdoor  "), Some((String::new(), "Outdoor")));
+    }
+
+    #[test]
+    fn rejects_invalid_tags() {
+        for input in [
+            "",
+            "person:: ",
+            "person::a::b",
+            "two words::Ada",
+            "bad!::Ada",
+            "a\nb",
+        ] {
+            assert_eq!(tag_parts(input), None, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn enforces_namespace_and_unicode_name_limits() {
+        let namespace = "a".repeat(32);
+        let name = "é".repeat(120);
+        assert!(tag_parts(&format!("{namespace}::{name}")).is_some());
+        assert!(tag_parts(&format!("{namespace}a::{name}")).is_none());
+        assert!(tag_parts(&format!("{namespace}::{name}é")).is_none());
+    }
+}

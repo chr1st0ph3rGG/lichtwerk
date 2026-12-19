@@ -29,3 +29,26 @@ pub fn sort_key(name: &str) -> Vec<u8> {
     }
     key
 }
+
+#[cfg(test)]
+mod tests {
+    use super::sort_key;
+
+    #[test]
+    fn compares_each_digit_run_numerically() {
+        let mut names = ["set10-1.jpg", "set2-10.jpg", "set2-2.jpg"];
+        names.sort_by_key(|name| sort_key(name));
+        assert_eq!(names, ["set2-2.jpg", "set2-10.jpg", "set10-1.jpg"]);
+    }
+
+    #[test]
+    fn ignores_case_and_leading_zeroes() {
+        assert_eq!(sort_key("PHOTO0002.JPG"), sort_key("photo2.jpg"));
+        assert_eq!(sort_key("photo000.jpg"), sort_key("photo0.jpg"));
+    }
+
+    #[test]
+    fn orders_digit_runs_larger_than_machine_integers() {
+        assert!(sort_key("99999999999999999999.jpg") < sort_key("100000000000000000000.jpg"));
+    }
+}

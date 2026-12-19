@@ -338,3 +338,24 @@ pub async fn status(state: &State) -> Result<serde_json::Value> {
     status["source_online"] = check_source(state).await.is_ok().into();
     Ok(status)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::kind;
+
+    #[test]
+    fn classifies_supported_extensions_case_insensitively() {
+        assert_eq!(kind("person/album/01.HEIC"), Some("image"));
+        assert_eq!(kind("person/album/02.Mp4"), Some("video"));
+    }
+
+    #[test]
+    fn skips_sidecars_and_names_without_media_extensions() {
+        for name in ["01.jpg.xmp", "README", "directory.mp4/README", ".jpg"] {
+            assert_eq!(kind(name), None, "{name}");
+        }
+    }
+}
+
+#[cfg(all(test, feature = "postgres-tests"))]
+mod integration;

@@ -35,6 +35,23 @@ bash tests/harness.sh
 
 Set `PG_BIN` if `pg_config` points to another PostgreSQL version. Set `CHROMIUM` to a browser executable if its command is named differently. The browser test requires the person-to-album assignment created by the smoke test, so keep that order on each fresh run. The unauthenticated `/health` route returns HTTP 204 once the web service is listening. The smoke test checks that the indexer and worker can do useful work.
 
+## Rust tests and coverage
+
+Run `cargo test --locked --workspace` for the database-free unit tests. To include integration tests, point `DATABASE_URL` at a disposable PostgreSQL 17 server with permission to create databases and install pg_trgm. SQLx creates an isolated database per test and applies the gallery migrations. Each test scans generated files in its own temporary directory and sends requests through the Axum router.
+
+```bash
+cargo test --locked --workspace --features postgres-tests
+cargo clippy --locked --workspace --all-targets --features postgres-tests -- -D warnings
+```
+
+CI uses PostgreSQL 17 Alpine for these tests. With `cargo-llvm-cov` and the Rust `llvm-tools-preview` component installed, run the following command against the same disposable server.
+
+```bash
+cargo llvm-cov --locked --workspace --features postgres-tests --ignore-filename-regex 'integration.rs' --html
+```
+
+Open `target/llvm-cov/html/index.html` locally or download the `rust-coverage` artifact from GitHub Actions. The workflow summary shows per-file results. Coverage excludes the integration test file and includes inline unit tests. The Python and browser harness runs separately.
+
 ## Scale profile
 
 Set `HARNESS_PROFILE=scale` before running `bash tests/harness.sh`. It creates a new database, applies the migrations through the web service, and seeds two million rows before sending authenticated HTTP requests. Set `HARNESS_SCALE_ROWS=100000` for a smaller rehearsal of the seed and query paths. It leaves the scanner and worker stopped. The seed changes table persistence and builds indexes, so it belongs in the disposable cluster created by the script.

@@ -68,7 +68,7 @@ fn missing() -> Error {
     Error(StatusCode::NOT_FOUND, "not_found", "Entry not found")
 }
 
-pub async fn run(state: State) -> Result<()> {
+pub(crate) fn router(state: State) -> Router {
     let protected = Router::new()
         .route("/session", get(session))
         .route("/logout", post(logout))
@@ -98,12 +98,16 @@ pub async fn run(state: State) -> Result<()> {
         .layer(middleware::from_fn(protect_writes));
     let assets = ServeDir::new(&state.settings.web)
         .fallback(ServeFile::new(state.settings.web.join("index.html")));
-    let router = Router::new()
+    Router::new()
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .nest("/api", api)
         .fallback_service(assets)
         .layer(TraceLayer::new_for_http())
-        .with_state(state);
+        .with_state(state)
+}
+
+pub async fn run(state: State) -> Result<()> {
+    let router = router(state);
     let bind = crate::setting("GALLERY_BIND", "0.0.0.0:3000");
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     tracing::info!(%bind, "Gallery is ready");
