@@ -54,6 +54,7 @@ Use **Select media** to tag several photos or videos at once. Click individual c
 - `GALLERY_WORKERS` controls concurrent preview jobs. The default is two CPU workers.
 - `GALLERY_CACHE_MIB` controls the preview cache budget in MiB. The worker periodically evicts the least recently used previews. Requested previews can be regenerated from the originals.
 - Back up PostgreSQL regularly, for example with `docker compose exec -T db pg_dump -U gallery -Fc gallery > gallery.dump`. This backup includes manually maintained tags and person assignments.
+- The Compose stack uses PostgreSQL 17 on Alpine. When moving a catalog initialized with the Debian-based image, dump it and restore it into a fresh Alpine database directory to account for locale differences.
 - Scan performance, suitable worker counts, and cache requirements depend on the files, storage, and network. Run `tests/scale.sql` only against a disposable database.
 
 ## Verify the application

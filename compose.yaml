@@ -34,7 +34,7 @@ x-cache: &cache
 
 services:
   db:
-    image: postgres:17-bookworm
+    image: postgres:17-alpine
     restart: unless-stopped
     environment:
       POSTGRES_DB: gallery
