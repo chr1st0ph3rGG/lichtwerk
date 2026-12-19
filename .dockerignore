@@ -8,3 +8,4 @@ docs
 tests
 library-files
 shared
+web/coverage

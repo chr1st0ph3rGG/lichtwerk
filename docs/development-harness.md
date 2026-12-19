@@ -7,7 +7,7 @@ The harness runs against a generated three-file library and a fresh PostgreSQL 1
 | Change | Checks and expected results |
 | --- | --- |
 | Rust code | `cargo fmt --all -- --check`, `cargo check --locked --workspace --all-targets`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo test --locked --workspace` succeed. Run the functional harness for behavior changes. |
-| Svelte or UI copy | `npm ci --prefix web` and `npm run build --prefix web` succeed. The Chromium check covers English login and error copy, thumbnails, tags, shared albums, dialogs, mobile navigation, and the video player. |
+| Svelte or UI copy | `npm ci --prefix web`, `npm test --prefix web`, and `npm run build --prefix web` succeed. The Chromium check covers English login and error copy, thumbnails, tags, shared albums, dialogs, mobile navigation, and the video player. |
 | Import, assignments, storage, or serving media | The functional harness covers a fresh import, album and media assignment independence, tag intersection, cursor pagination, HTTP byte ranges, repeat scans, a missing source marker, and preview invalidation after file replacement. It also checks atomic batch tagging and selection across pages. |
 | Catalog SQL, indexes, or pagination | Run the functional harness and the separate scale profile. Compare results with the same fixture, database settings, build profile, and hardware. |
 | Dockerfile, Compose, or environment variables | Validate the rendered Compose configuration and build the image. Start the stack with disposable bind mounts to verify changes to entry points, permissions, or service startup. |
@@ -51,6 +51,18 @@ cargo llvm-cov --locked --workspace --features postgres-tests --ignore-filename-
 ```
 
 Open `target/llvm-cov/html/index.html` locally or download the `rust-coverage` artifact from GitHub Actions. The workflow summary shows per-file results. CI requires at least 90% Rust line coverage. Coverage excludes the integration test files and includes inline unit tests. The Python and browser harness runs separately.
+
+## Frontend tests and coverage
+
+Vitest runs the Svelte component tests with jsdom. The tests replace API responses and browser layout observers. The Chromium harness exercises the application with the real services.
+
+```bash
+npm ci --prefix web
+npm test --prefix web
+npm run test:coverage --prefix web
+```
+
+Open `web/coverage/index.html` for the local HTML report. GitHub Actions posts the totals in the workflow summary and uploads the HTML report as the `frontend-coverage` artifact. The frontend report covers all JavaScript and Svelte files under `web/src`. The 90% minimum applies to Rust line coverage.
 
 ## Scale profile
 

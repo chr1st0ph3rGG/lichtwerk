@@ -78,6 +78,37 @@ jobs:
             fi
           done
 
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --prefix web
+      - run: npm run test:coverage --prefix web
+      - name: Summarize frontend coverage
+        run: |
+          node --input-type=module <<'JS' >> "$GITHUB_STEP_SUMMARY"
+          import { readFileSync } from 'node:fs';
+          const { total } = JSON.parse(readFileSync('web/coverage/coverage-summary.json', 'utf8'));
+          console.log('## Frontend coverage\n');
+          console.log('| Metric | Coverage |');
+          console.log('| --- | ---: |');
+          for (const metric of ['lines', 'branches', 'functions', 'statements']) {
+            console.log(`| ${metric} | ${total[metric].pct}% |`);
+          }
+          JS
+      - name: Upload frontend coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage
+          path: web/coverage/
+          if-no-files-found: error
+
   docker:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
