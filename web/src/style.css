@@ -73,11 +73,11 @@ h1, h2, h3, p { margin: 0; }
 .heading h1 { font-size: clamp(31px, 4vw, 48px); line-height: 1.07; letter-spacing: -.065em; font-weight: 730; overflow-wrap: anywhere; }
 .heading p { margin-top: 9px; color: var(--muted); font-size: 14px; }
 .back {
-  position: sticky; top: var(--top); z-index: 3;
-  display: flex; align-items: center; gap: 7px; border: 0; padding: 10px 0 8px;
-  background: #f6f7f4; margin-bottom: 16px; color: var(--green);
-  font-size: 13px; font-weight: 650;
+  display: flex; align-items: center; gap: 7px; border: 0; padding: 0;
+  background: none; color: var(--green); font-size: 13px; font-weight: 650;
+  min-width: 0; overflow: hidden;
 }
+.back-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
 .tabs { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: #edf0eb; }
 .tabs button { border: 0; border-radius: 7px; padding: 7px 13px; min-height: 32px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 650; }
