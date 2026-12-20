@@ -451,6 +451,11 @@
   <header class="topbar">
     <button class="icon-button mobile-toggle" aria-label={text.openMenu} aria-expanded={mobileMenu} onclick={() => mobileMenu = !mobileMenu}><Menu size={21} /></button>
     <button class="brand" onclick={() => navigate('media')}><img src="/mark.svg" alt="" width="36" height="36" />Lichtwerk</button>
+    {#if activeTag}
+      <button class="back" onclick={goToParent}>
+        <ArrowLeft size={17} /><span class="back-label">{parentLabel}</span>
+      </button>
+    {/if}
     <div class="topbar-actions">
       <button class="connection" class:offline={scan?.source_online === false} aria-label={sourceLabel} title={sourceLabel} onclick={() => navigate('import')}>
         <span class="connection-dot"></span><span class="connection-label">{sourceLabel}</span>
@@ -484,11 +489,6 @@
   </aside>
 
   <main class="content">
-    {#if activeTag}
-      <button class="back" onclick={goToParent}>
-        <ArrowLeft size={17} />{parentLabel}
-      </button>
-    {/if}
     <div class="heading-row">
       <div class="heading">
         {#if activeTag}<div class="heading-thumbnail"><TagThumbnail id={activeTag.id} revision={coverRevision} /></div>{/if}

@@ -185,17 +185,13 @@ try {
   await dialog.getByRole('button', { name: 'Remove Person B assignment' }).waitFor();
   await dialog.getByRole('button', { name: 'Close' }).click();
   const header = page.getByRole('banner');
-  const backButton = page.getByRole('button', { name: 'Person B', exact: true });
+  const backButton = header.getByRole('button', { name: 'Person B', exact: true });
   const scrollFixture = await page.addStyleTag({ content: '.content { min-height: 1800px; }' });
   await page.evaluate(() => window.scrollTo(0, 600));
-  await page.waitForFunction(() => {
-    const back = document.querySelector('.back');
-    const topbar = document.querySelector('.topbar');
-    return back && topbar && back.getBoundingClientRect().top <= topbar.getBoundingClientRect().bottom + 0.5;
-  });
   assert.ok(await backButton.isVisible());
   await page.setViewportSize({ width: 320, height: 720 });
   await page.evaluate(() => window.scrollTo(0, 600));
+  assert.ok(await backButton.isVisible());
   assert.equal(await header.evaluate(element => element.scrollWidth <= element.clientWidth), true);
   await backButton.click();
   await page.getByRole('heading', { name: 'Person B', exact: true }).waitFor();
