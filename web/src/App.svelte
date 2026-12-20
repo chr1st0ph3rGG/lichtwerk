@@ -397,7 +397,7 @@
       <h1 id="setup-title">{scan ? text.initialSetup : text.loadingApp}</h1>
       {#if scan}
         <p>{text.setupHelp}</p>
-        <p role="status">{scan.source_online ? text.nasConnected : text.setupMountHelp}</p>
+        <p role="status">{scan.source_online ? text.sourceAvailable : text.setupSourceHelp}</p>
         <button class="primary" disabled={scanBusy || !scan.source_online} onclick={completeSetup}>
           {scanBusy ? text.loading : text.completeSetup}
         </button>
@@ -414,7 +414,7 @@
     <button class="brand" onclick={() => navigate('media')}><img src="/mark.svg" alt="" width="36" height="36" />Lichtwerk</button>
     <div class="topbar-actions">
       <button class="connection" class:offline={scan?.source_online === false} onclick={() => navigate('import')}>
-        <span></span>{scan?.source_online === false ? text.nasOffline : scan?.source_online ? text.nasConnected : text.nasStatus}
+        <span></span>{scan?.source_online === false ? text.sourceUnavailable : scan?.source_online ? text.sourceAvailable : text.sourceStatus}
       </button>
       <button class="icon-button logout" title={text.signOut} aria-label={text.signOut} onclick={logout}><LogOut size={18} /></button>
     </div>
@@ -440,7 +440,7 @@
     {/if}
     <button class="sidebar-source" onclick={() => navigate('import')}>
       <FolderOpen size={19} />
-      <span><strong>{text.nasArchive}</strong><small>{scan ? states[scan.state] : text.checkStatus}</small></span>
+      <span><strong>{text.mediaSource}</strong><small>{scan ? states[scan.state] : text.checkStatus}</small></span>
     </button>
   </aside>
 
@@ -584,7 +584,7 @@
       {:else}<p class="muted">{text.noTags}</p>{/each}
     {:else if page === 'import'}
       <div class="status-grid">
-        <section><h2>{text.mediaSource}</h2><p>{scan?.source_online ? text.nasConnected : text.nasUnreachable}</p></section>
+        <section><h2>{text.mediaSource}</h2><p>{scan?.source_online ? text.sourceAvailable : text.sourceUnavailable}</p></section>
         <section><h2>{text.catalog}</h2><p>{countLabel(text.catalogCount, scan?.files ?? 0)}</p></section>
         <section><h2>{text.lastScan}</h2><p>{states[scan?.state ?? 'idle']}</p><small>{countLabel(text.directoryCount, scan?.directories ?? 0)}</small></section>
       </div>

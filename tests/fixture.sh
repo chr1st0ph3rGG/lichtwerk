@@ -4,7 +4,7 @@ set -eu
 root=${1:?Provide a path to a new fixture directory}
 mkdir "$root"
 mkdir -p "$root/Person A/Studio" "$root/Person B"
-printf 'fixture-nas\n' > "$root/.gallery-source-id"
+printf 'fixture-library\n' > "$root/.gallery-source-id"
 
 ffmpeg -v error -f lavfi -i color=0x667F92:s=640x480 \
   -frames:v 1 -threads 1 "$root/Person A/direct.jpg"

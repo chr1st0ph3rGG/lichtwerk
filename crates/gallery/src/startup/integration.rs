@@ -47,7 +47,7 @@ async fn startup_rejects_missing_or_inconsistent_configuration(db: PgPool) -> Re
     config
         .assert_error("worker", "GALLERY_SOURCE_ID is empty")
         .await;
-    config.0.insert("GALLERY_SOURCE_ID", "wrong-nas".into());
+    config.0.insert("GALLERY_SOURCE_ID", "wrong-library".into());
     config
         .assert_error("indexer", "does not match the catalog")
         .await;

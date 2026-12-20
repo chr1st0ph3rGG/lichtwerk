@@ -351,6 +351,11 @@ pub async fn label(state: &State, target: Target, id: i64, label: Label) -> sqlx
     };
     let query = if label.remove {
         format!("DELETE FROM {links} WHERE {owner}=$1 AND tag_id=$2 AND NOT imported")
+    } else if matches!(target, Target::Asset) {
+        "INSERT INTO media_tags(media_id,tag_id) VALUES ($1,$2)
+         ON CONFLICT(media_id,tag_id) DO UPDATE SET imported=false,lua_managed=false
+         WHERE media_tags.lua_managed"
+            .into()
     } else {
         format!("INSERT INTO {links} ({owner},tag_id) VALUES ($1,$2) ON CONFLICT DO NOTHING")
     };
@@ -401,7 +406,8 @@ pub async fn bulk_label(
          SELECT m.id,t.id FROM unnest($1::bigint[]) m(id)
          CROSS JOIN unnest($2::bigint[]) t(id)
          ORDER BY m.id,t.id
-         ON CONFLICT DO NOTHING"
+         ON CONFLICT(media_id,tag_id) DO UPDATE SET imported=false,lua_managed=false
+         WHERE media_tags.lua_managed"
     };
     let result = sqlx::query(query)
         .bind(media_ids)

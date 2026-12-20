@@ -48,7 +48,7 @@
   mkdir "$run_dir/previews"
 
   export DATABASE_URL="postgres://gallery:test-only-db-password@127.0.0.1:$db_port/postgres"
-  export GALLERY_SOURCE="$run_dir/media" GALLERY_SOURCE_ID=fixture-nas
+  export GALLERY_SOURCE="$run_dir/media" GALLERY_SOURCE_ID=fixture-library
   export GALLERY_CACHE="$run_dir/previews" GALLERY_WEB="$PWD/web/dist"
   export GALLERY_BIND="127.0.0.1:$web_port" GALLERY_SCAN_SECONDS=0
   export GALLERY_ADMIN_PASSWORD=test-only-gallery-password GALLERY_SECURE_COOKIE=false

@@ -1,6 +1,9 @@
+mod plugin;
+
 use crate::State;
 use anyhow::{Context, Result, ensure};
-use sqlx::{PgConnection, Row};
+use plugin::{Tag, TagScript};
+use sqlx::{Connection, PgConnection, Row};
 use std::{
     path::{Component, Path},
     time::{Duration, UNIX_EPOCH},
@@ -16,22 +19,22 @@ const BATCH: usize = 256;
 pub async fn check_source(state: &State) -> Result<()> {
     timeout(Duration::from_secs(5), check_marker(state))
         .await
-        .context("Reading the NAS source marker timed out")?
+        .context("Reading the Media source marker timed out")?
 }
 
 async fn check_marker(state: &State) -> Result<()> {
     let path = state.settings.source.join(".gallery-source-id");
     let metadata = fs::symlink_metadata(&path)
         .await
-        .context("NAS source marker is unavailable")?;
+        .context("Media source marker is unavailable")?;
     ensure!(
         metadata.is_file() && metadata.len() < 1024,
-        "Invalid NAS source marker"
+        "Invalid Media source marker"
     );
     let marker = fs::read_to_string(path).await?;
     ensure!(
         marker.trim() == state.settings.source_id.trim(),
-        "NAS source marker does not match"
+        "Media source marker does not match"
     );
     Ok(())
 }
@@ -113,9 +116,10 @@ async fn tick(state: &State) -> Result<()> {
         if error.downcast_ref::<sqlx::Error>().is_some() {
             return Err(error);
         }
-        tracing::warn!(id, %error, "NAS scan failed");
+        tracing::warn!(id, %error, "Media scan failed");
         sqlx::query(
-            "WITH discarded AS (DELETE FROM scan_dirs WHERE scan_id=$1)
+            "WITH discarded AS (DELETE FROM scan_dirs WHERE scan_id=$1),
+                  discarded_covers AS (DELETE FROM scan_lua_covers WHERE scan_id=$1)
              UPDATE scans SET state='failed', error=$2, finished_at=now() WHERE id=$1",
         )
         .bind(id)
@@ -134,6 +138,10 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
          INSERT INTO scan_dirs (scan_id,path) SELECT id,'' FROM started",
     ).bind(id).execute(&mut *connection).await?;
 
+    let script = match state.settings.tag_script.as_deref() {
+        Some(path) => Some(TagScript::load(path, &state.settings.source).await?),
+        None => None,
+    };
     while let Some(path) = sqlx::query_scalar::<_, String>(
         "SELECT path FROM scan_dirs WHERE scan_id=$1 ORDER BY path LIMIT 1",
     )
@@ -142,18 +150,66 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
     .await?
     {
         check_source(state).await?;
-        visit(state, connection, id, &path)
+        visit(state, connection, id, &path, script.as_ref())
             .await
             .with_context(|| format!("Could not finish scanning directory {path}"))?;
     }
     check_source(state).await?;
+    let mut tx = connection.begin().await?;
+    if let Some(script) = script.as_ref() {
+        publish_lua_covers(&mut tx, id, script).await?;
+        check_source(state).await?;
+    }
     sqlx::query(
-        "WITH missing AS (UPDATE media SET available=false WHERE available AND last_scan<>$1)
+        "WITH missing AS (UPDATE media SET available=false WHERE available AND last_scan<>$1),
+              clear_covers AS (DELETE FROM scan_lua_covers WHERE scan_id=$1)
          UPDATE scans SET state='done', finished_at=now() WHERE id=$1",
     )
     .bind(id)
-    .execute(connection)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn publish_lua_covers(
+    connection: &mut PgConnection,
+    scan: i64,
+    script: &TagScript,
+) -> Result<()> {
+    let mut after = 0i64;
+    loop {
+        let covers: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
+            "SELECT c.tag_id,c.path,m.id FROM scan_lua_covers c
+             LEFT JOIN media m ON m.path=c.path AND m.last_scan=$1 AND m.available AND m.kind='image'
+             WHERE c.scan_id=$1 AND c.tag_id>$2 ORDER BY c.tag_id LIMIT 128",
+        )
+        .bind(scan)
+        .bind(after)
+        .fetch_all(&mut *connection)
+        .await?;
+        if covers.is_empty() {
+            break;
+        }
+        for (tag, path, media) in covers {
+            let image = if media.is_none() {
+                let context = format!("Could not read Lua cover {path}");
+                Some(script.cover_image(path).await.with_context(|| context)?)
+            } else {
+                None
+            };
+            sqlx::query(
+                "INSERT INTO tag_covers(tag_id,lua_media_id,lua_image) VALUES($1,$2,$3)
+                 ON CONFLICT(tag_id) DO UPDATE SET lua_media_id=excluded.lua_media_id,lua_image=excluded.lua_image",
+            )
+            .bind(tag)
+            .bind(media)
+            .bind(image)
+            .execute(&mut *connection)
+            .await?;
+            after = tag;
+        }
+    }
     Ok(())
 }
 
@@ -163,6 +219,7 @@ struct FileEntry {
     kind: &'static str,
     bytes: i64,
     modified: i64,
+    lua_tags: Option<Vec<Tag>>,
 }
 
 pub fn kind(name: &str) -> Option<&'static str> {
@@ -177,7 +234,13 @@ pub fn kind(name: &str) -> Option<&'static str> {
     }
 }
 
-async fn visit(state: &State, connection: &mut PgConnection, id: i64, path: &str) -> Result<()> {
+async fn visit(
+    state: &State,
+    connection: &mut PgConnection,
+    id: i64,
+    path: &str,
+    script: Option<&TagScript>,
+) -> Result<()> {
     let (person_id, album_id) = classify(connection, path).await?;
     let mut entries = if path.is_empty() {
         fs::read_dir(&state.settings.source).await?
@@ -196,7 +259,7 @@ async fn visit(state: &State, connection: &mut PgConnection, id: i64, path: &str
         let Ok(name) = entry.file_name().into_string() else {
             tracing::warn!(
                 directory = path,
-                "Skipped a NAS entry with a non-UTF-8 name"
+                "Skipped a source entry with a non-UTF-8 name"
             );
             continue;
         };
@@ -217,14 +280,25 @@ async fn visit(state: &State, connection: &mut PgConnection, id: i64, path: &str
                 Ok(value) => value.as_nanos() as i128,
                 Err(error) => -(error.duration().as_nanos() as i128),
             };
+            let relative = format!("{path}/{name}");
+            let lua_tags = match script {
+                Some(script) => Some(
+                    script
+                        .tags(&relative, &name, kind)
+                        .await
+                        .with_context(|| format!("Could not evaluate Lua tags for {relative}"))?,
+                ),
+                None => None,
+            };
             files.push(FileEntry {
                 // Root-level files are skipped above when `person_id` is `None`,
                 // so `path` is always non-empty here.
-                path: format!("{path}/{name}"),
+                path: relative,
                 name,
                 kind,
                 bytes: i64::try_from(metadata.len())?,
                 modified: i64::try_from(nanos)?,
+                lua_tags,
             });
             count += 1;
         }
@@ -316,7 +390,66 @@ async fn flush(
          WHERE NOT EXISTS (SELECT 1 FROM media m WHERE m.id=i.id AND m.version=i.version)
          ON CONFLICT DO NOTHING",
     ).bind(paths).bind(names).bind(kinds).bind(sizes).bind(times).bind(keys)
-        .bind(person).bind(album).bind(scan).execute(connection).await?;
+        .bind(person).bind(album).bind(scan).execute(&mut *connection).await?;
+    if files[0].lua_tags.is_some() {
+        apply_lua_tags(connection, scan, files).await?;
+    }
+    Ok(())
+}
+
+async fn apply_lua_tags(
+    connection: &mut PgConnection,
+    scan: i64,
+    files: &[FileEntry],
+) -> sqlx::Result<()> {
+    #[derive(serde::Serialize)]
+    struct Assignment<'a> {
+        path: &'a str,
+        #[serde(flatten)]
+        tag: &'a Tag,
+    }
+
+    let paths: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
+    let assignments: Vec<_> = files
+        .iter()
+        .flat_map(|file| {
+            file.lua_tags.iter().flatten().map(|tag| Assignment {
+                path: &file.path,
+                tag,
+            })
+        })
+        .collect();
+    sqlx::query(
+        "WITH input AS (
+           SELECT * FROM jsonb_to_recordset($2::jsonb) AS a(path text,namespace text,name text,key text,image text)
+         ), tags_written AS (
+           INSERT INTO tags(namespace,name,tag_key)
+           SELECT DISTINCT ON (namespace,key) namespace,name,key FROM input
+           ORDER BY namespace,key,name COLLATE \"C\"
+           ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key
+           RETURNING id,namespace,tag_key
+         ), desired AS (
+           SELECT DISTINCT m.id AS media_id,t.id AS tag_id FROM input a
+           JOIN media m ON m.path=a.path JOIN tags_written t ON (t.namespace,t.tag_key)=(a.namespace,a.key)
+         ), covers AS (
+           INSERT INTO scan_lua_covers(scan_id,tag_id,path)
+           SELECT $3,t.id,min(a.image COLLATE \"C\") FROM input a
+           JOIN tags_written t ON (t.namespace,t.tag_key)=(a.namespace,a.key)
+           WHERE a.image IS NOT NULL GROUP BY t.id
+           ON CONFLICT(scan_id,tag_id) DO UPDATE SET path=least(scan_lua_covers.path COLLATE \"C\",excluded.path COLLATE \"C\")
+         ), stale AS (
+           DELETE FROM media_tags mt USING media m
+           WHERE mt.media_id=m.id AND m.path=ANY($1) AND mt.lua_managed
+           AND NOT EXISTS (SELECT 1 FROM desired d WHERE (d.media_id,d.tag_id)=(mt.media_id,mt.tag_id))
+         )
+         INSERT INTO media_tags(media_id,tag_id,imported,lua_managed)
+         SELECT media_id,tag_id,true,true FROM desired ON CONFLICT DO NOTHING",
+    )
+    .bind(paths)
+    .bind(sqlx::types::Json(assignments))
+    .bind(scan)
+    .execute(connection)
+    .await?;
     Ok(())
 }
 
@@ -326,12 +459,12 @@ pub async fn safe_path(state: &State, relative: &str) -> Result<std::path::PathB
     let mut path = state.settings.source.clone();
     for component in Path::new(relative).components() {
         let Component::Normal(name) = component else {
-            anyhow::bail!("Invalid relative NAS path")
+            anyhow::bail!("Invalid relative media path")
         };
         path.push(name);
         ensure!(
             !fs::symlink_metadata(&path).await?.is_symlink(),
-            "Symbolic link in NAS path"
+            "Symbolic link in media path"
         );
     }
     Ok(path)

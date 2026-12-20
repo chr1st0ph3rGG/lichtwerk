@@ -21,7 +21,7 @@ The harness runs against a generated three-file library and a fresh PostgreSQL 1
 
 ## Run locally or in CI
 
-GitHub Actions runs [CI](../.github/workflows/ci.yml) for pull requests, pushes to main, and manual runs. The test job checks Rust formatting and unit tests, then runs the functional harness with PostgreSQL 17 and Chrome. A separate job validates Compose and builds the Docker image locally. Neither job publishes images or accesses the NAS.
+GitHub Actions runs [CI](../.github/workflows/ci.yml) for pull requests, pushes to main, and manual runs. The test job checks Rust formatting and unit tests, then runs the functional harness with PostgreSQL 17 and Chrome. A separate job validates Compose and builds the Docker image locally. Both jobs use disposable inputs. The Docker job keeps its build output local.
 
 From the repository root, run the following commands as a non-root user. The harness stops its processes on exit and keeps logs in the printed directory. Set `HARNESS_WORK_ROOT` to an existing writable directory to collect artifacts. Use separate checkouts and ports for parallel runs.
 
@@ -68,7 +68,7 @@ Open `web/coverage/index.html` for the local HTML report. GitHub Actions posts t
 
 Set `HARNESS_PROFILE=scale` before running `bash tests/harness.sh`. It creates a new database, applies the migrations through the web service, and seeds two million rows before sending authenticated HTTP requests. Set `HARNESS_SCALE_ROWS=100000` for a smaller rehearsal of the seed and query paths. It leaves the scanner and worker stopped. The seed changes table persistence and builds indexes, so it belongs in the disposable cluster created by the script.
 
-Keep the run directory if the benchmark fails. Compare the median and p95 in `scale.log` and record hardware, PostgreSQL version, Rust build profile, and dataset size. The benchmark measures catalog requests. Real NAS scan throughput and preview I/O need a separate measurement.
+Keep the run directory if the benchmark fails. Compare the median and p95 in `scale.log` and record hardware, PostgreSQL version, Rust build profile, and dataset size. The benchmark measures catalog requests. Real library scan throughput and preview I/O need a separate measurement.
 
 ## Docker and Compose checks
 
@@ -81,11 +81,11 @@ GALLERY_DB_PASSWORD=test-only-db-password \
 docker build --tag lichtwerk:harness .
 ```
 
-For a runtime check, create a separate Compose project and a test-only environment file based on `.env.example`. Set `GALLERY_NAS_PATH` to a generated fixture directory and `GALLERY_DB_PATH` and `GALLERY_CACHE_PATH` to empty, writable host directories. Use `GALLERY_SOURCE_ID=fixture-nas`, an unused `GALLERY_PORT`, and `GALLERY_SCAN_SECONDS=0`. Run `docker compose -p <test-project> --env-file <test-env> up -d --build` and run the same API and browser checks against that port. The template uses the image tag `lichtwerk:local` across projects. Build on a separate daemon when a production stack on that daemon uses the same tag.
+For a runtime check, create a separate Compose project and a test-only environment file based on `.env.example`. Set `GALLERY_NAS_PATH` to a generated fixture directory and `GALLERY_DB_PATH` and `GALLERY_CACHE_PATH` to empty, writable host directories. Use `GALLERY_SOURCE_ID=fixture-library`, an unused `GALLERY_PORT`, and `GALLERY_SCAN_SECONDS=0`. Run `docker compose -p <test-project> --env-file <test-env> up -d --build` and run the same API and browser checks against that port. The template uses the image tag `lichtwerk:local` across projects. Build on a separate daemon when a production stack on that daemon uses the same tag.
 
 ## Diagnose failed runs
 
 - For startup failures, check `initdb.log`, `postgres.log`, and `web.log`. Verify PostgreSQL 17, availability of `pg_trgm`, and the selected ports.
-- For an empty gallery or a scan failure, check `indexer.log`, the source path, and the marker contents. The fixture writes `fixture-nas` to the marker.
+- For an empty gallery or a scan failure, check `indexer.log`, the source path, and the marker contents. The fixture writes `fixture-library` to the marker.
 - For missing previews, check `worker.log`, the cache directory permissions, and the availability of `vipsthumbnail`, FFmpeg, and ffprobe.
 - For browser failures, check `browser.log` and confirm that the smoke test finished first. Keep each run local to the test environment.

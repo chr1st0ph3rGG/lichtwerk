@@ -2,7 +2,7 @@
 
 ## Scope
 
-Lichtwerk catalogs several million photos and videos from an existing 10–20 TB NAS library. The first release includes a gallery, person profiles, albums, a media viewer, combined filters, tags, manual person assignments, and scan and preview status. Person recognition and general video transcoding are possible future modules.
+Lichtwerk catalogs several million photos and videos from an existing media library, including collections of 10–20 TB. The first release includes a gallery, person profiles, albums, a media viewer, combined filters, tags, manual person assignments, and scan and preview status. Person recognition and general video transcoding are possible future modules.
 
 ## Architecture
 
@@ -17,7 +17,7 @@ The browser interface uses Svelte with Vite. The Rust web service serves the bui
 - Compose mounts the media root read-only and requires the host source path to exist.
 - Database storage and the reproducible preview cache are separate. A local SSD is recommended.
 - PostgreSQL backups include tags and manual assignments.
-- The scanner checks the NAS marker before a scan and before marking unseen files as missing. Only a complete scan of the same source can mark files missing. Files returning to the same path regain their existing assignments.
+- The scanner checks the source marker before a scan and before marking unseen files as missing. Only a complete scan of the same source can mark files missing. Files returning to the same path regain their existing assignments.
 
 ## Folder and catalog rules
 
@@ -46,7 +46,7 @@ Every tag can have its own thumbnail, including tags without a namespace. A pers
 - In automatic mode, randomly select an eligible photo once and keep that selection across reloads, restarts, and scans while the photo remains available and eligible. A tag draws from photos in its gallery. For a person tag, these are photos individually assigned to the person. For an album tag, these are photos in the album.
 - In the tag editor, users can select a catalog photo or upload their own image, even for a tag with an empty gallery. They can use the whole image or preview and save a crop. Save the choice and crop independently of the generated thumbnail.
 - A manual choice takes precedence over automatic selection. **Use automatic thumbnail** clears the override. If the selected image is temporarily unavailable, show an automatic thumbnail or a placeholder and retain the saved override so it can return when the image does.
-- Store saved custom thumbnails in PostgreSQL and include them in backups. Generate automatic thumbnails through the existing media pipeline. Keep those generated thumbnails in the preview cache and read catalog originals from the read-only NAS mount.
+- Store saved custom thumbnails in PostgreSQL and include them in backups. Generate automatic thumbnails through the existing media pipeline. Keep those generated thumbnails in the preview cache and read catalog originals from the read-only media directory.
 - Resolve thumbnails through bounded catalog queries. Lists use the saved selection without picking a random photo on every request.
 
 ## Scans, previews, and playback
@@ -57,7 +57,7 @@ Every tag can have its own thumbnail, including tags without a namespace. A pers
 
 ## Acceptance
 
-Verify the library hierarchy, shared albums, tag intersections, rescans, restarts, and a NAS outage with a disposable media fixture. Measure filtered API latency and cache use separately against several million synthetic catalog rows. Real import throughput and worker settings depend on the NAS, storage, and media distribution.
+Verify the library hierarchy, shared albums, tag intersections, rescans, restarts, and an unavailable media source with a disposable media fixture. Measure filtered API latency and cache use separately against several million synthetic catalog rows. Real import throughput and worker settings depend on source storage, filesystem, and media distribution.
 
 For person tags, album tags, and tags without a namespace, verify that the automatic selection survives reloads and rescans, a saved image or crop takes precedence, a missing source has a fallback, and resetting restores automatic selection. Verify that an empty tag can use an uploaded thumbnail.
 

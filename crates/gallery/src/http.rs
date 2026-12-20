@@ -60,7 +60,7 @@ fn unavailable() -> Error {
     Error(
         StatusCode::SERVICE_UNAVAILABLE,
         "source_unavailable",
-        "The NAS file is currently unavailable",
+        "The media file is currently unavailable",
     )
 }
 
@@ -373,10 +373,7 @@ async fn save_tag_cover(
     bytes: Bytes,
 ) -> Api<Json<Value>> {
     catalog::get_tag(&state, id).await?;
-    if bytes.len() > 1024 * 1024
-        || !bytes.starts_with(&[0xff, 0xd8, 0xff])
-        || !bytes.ends_with(&[0xff, 0xd9])
-    {
+    if !tag_media::valid_cover_jpeg(&bytes) {
         return Err(Error(
             StatusCode::BAD_REQUEST,
             "invalid_cover",
@@ -464,7 +461,7 @@ async fn complete_setup(AppState(state): AppState<State>) -> Api<Json<Value>> {
         Error(
             StatusCode::CONFLICT,
             "setup_source_unavailable",
-            "Check the NAS mount and its source marker before starting the first scan",
+            "Check the media directory and its source marker before starting the first scan",
         )
     })?;
     if !scan::complete_setup(&state).await? {

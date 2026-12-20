@@ -142,7 +142,7 @@ test('waits for confirmation before starting the first scan', async () => {
   expect(requests.some(entry => entry.pathname === '/api/scan')).toBe(false);
 });
 
-test('disables confirmation when the NAS is offline', async () => {
+test('disables confirmation when the media source is unavailable', async () => {
   const requests = mockGallery({ setupComplete: false, sourceOnline: false });
   const user = userEvent.setup();
   render(App);

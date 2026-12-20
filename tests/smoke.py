@@ -190,6 +190,6 @@ if fixture := os.environ.get("TEST_FIXTURE"):
     call(tag_path, {"description": "Notes for this collection"})
     print("Verified tag descriptions, uploaded and automatic thumbnails, and filename and manual order")
 
-print("Login, NAS hierarchy, album membership, AND filters, cursor, HTTP ranges and idempotent rescan passed")
+print("Login, Library hierarchy, album membership, AND filters, cursor, HTTP ranges and idempotent rescan passed")
 if fixture:
-    print("NAS outage, cached previews, file replacement, preview versioning and retained tags passed")
+    print("Source outage, cached previews, file replacement, preview versioning and retained tags passed")

@@ -1,6 +1,6 @@
 # Working on Lichtwerk
 
-Lichtwerk is a self-hosted NAS gallery. Rust owns the API, scanner, and preview worker. PostgreSQL holds the catalog and job queue. The Rust web service serves the compiled Svelte application.
+Lichtwerk is a self-hosted media gallery. Rust owns the API, scanner, and preview worker. PostgreSQL holds the catalog and job queue. The Rust web service serves the compiled Svelte application.
 
 ## Find the code
 
@@ -13,7 +13,7 @@ Lichtwerk is a self-hosted NAS gallery. Rust owns the API, scanner, and preview 
 - `crates/gallery/src/media.rs` owns preview jobs, preview versions, and the cache.
 - `crates/gallery/src/http.rs` owns authentication, API responses, and original-file streaming.
 - `web/src/` contains the Svelte interface. Put UI copy and accessibility labels in `web/src/locales/en.js`. Write documentation and operator diagnostics in English.
-- `docs/superpowers/specs/2026-12-18-nas-gallery-design.md` documents the system architecture and design decisions.
+- `docs/superpowers/specs/2026-12-18-lichtwerk-design.md` documents the system architecture and design decisions.
 
 ## Engineering rules
 
@@ -29,6 +29,8 @@ Lichtwerk is a self-hosted NAS gallery. Rust owns the API, scanner, and preview 
 - Preserve manual assignments when a file changes at the same path. Album and media assignments are independent. Combined tag filters match all selected tags.
 - Keep media queries bounded and cursor-paginated. Version previews independently from their storage location so an outdated preview cannot serve a changed file.
 - Add forward SQL migrations once a schema has been deployed to a persistent catalog. The unreleased initial schema is consolidated in `0001_init.sql`.
+
+- Use storage-neutral terms such as media library, media source, and source directory in documentation and user-facing text. Mention specific storage types when their behavior matters.
 
 ## Verification
 

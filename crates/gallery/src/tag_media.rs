@@ -7,18 +7,35 @@ pub struct Cover {
     pub selected_media_id: Option<i64>,
 }
 
+pub const COVER_MAX_BYTES: usize = 1024 * 1024;
+
+pub fn valid_cover_jpeg(bytes: &[u8]) -> bool {
+    bytes.len() <= COVER_MAX_BYTES
+        && bytes.starts_with(&[0xff, 0xd8, 0xff])
+        && bytes.ends_with(&[0xff, 0xd9])
+}
+
 pub async fn stored_cover(state: &State, tag: i64) -> sqlx::Result<Option<Cover>> {
     sqlx::query_as(
-        "SELECT image,selected_media_id FROM tag_covers c WHERE tag_id=$1 AND image IS NOT NULL
-         AND (selected_media_id IS NULL OR EXISTS (SELECT 1 FROM media WHERE id=c.selected_media_id AND available))",
+        "SELECT image,selected_media_id FROM (
+           SELECT image,selected_media_id,0 AS priority FROM tag_covers c
+           WHERE tag_id=$1 AND image IS NOT NULL AND
+             (selected_media_id IS NULL OR EXISTS (SELECT 1 FROM media WHERE id=c.selected_media_id AND available))
+           UNION ALL
+           SELECT lua_image,NULL,1 FROM tag_covers WHERE tag_id=$1 AND lua_image IS NOT NULL
+         ) covers ORDER BY priority LIMIT 1",
     ).bind(tag).fetch_optional(&state.db).await
 }
 
 pub async fn automatic_cover(state: &State, tag: i64) -> sqlx::Result<Option<(i64, i64)>> {
     let saved = sqlx::query_as(
-        "SELECT m.id,m.version FROM tag_covers c JOIN media_tags r
-           ON r.tag_id=c.tag_id AND r.media_id=c.automatic_media_id
-         JOIN media m ON m.id=r.media_id WHERE c.tag_id=$1 AND m.available AND m.kind='image'",
+        "SELECT m.id,m.version FROM tag_covers c
+         JOIN media m ON m.id IN (c.lua_media_id,c.automatic_media_id)
+         WHERE c.tag_id=$1 AND m.available AND m.kind='image'
+           AND (m.id=c.lua_media_id OR EXISTS (
+             SELECT 1 FROM media_tags r WHERE r.tag_id=c.tag_id AND r.media_id=m.id
+           ))
+         ORDER BY (m.id=c.lua_media_id) DESC NULLS LAST LIMIT 1",
     )
     .bind(tag)
     .fetch_optional(&state.db)

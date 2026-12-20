@@ -1,22 +1,24 @@
 # Lichtwerk
 
-Lichtwerk is a self-hosted gallery for photos and videos stored on a NAS. It uses Rust for the API, scanner, and preview worker, Svelte for the browser interface, and PostgreSQL for the catalog and job queue. The Rust web service serves the compiled Svelte files. Docker Compose builds the image and runs the services.
+Lichtwerk is a self-hosted gallery for photos and videos in an existing media library. It uses Rust for the API, scanner, and preview worker, Svelte for the browser interface, and PostgreSQL for the catalog and job queue. The Rust web service serves the compiled Svelte files. Docker Compose builds the image and runs the services.
 
 [GitHub repository](https://github.com/chr1st0ph3rGG/lichtwerk)
 
 ## Deploy with Docker Compose
 
 1. Place the project in the stack directory. The image build needs the Dockerfile and the source files in `crates/` and `web/`.
-2. Copy `.env.example` to `.env`. Set both passwords and configure paths from the Docker host's perspective. The admin password must contain at least 12 characters.
-3. Create the PostgreSQL data directory and preview cache directory on persistent storage, preferably an SSD. The account identified by `GALLERY_UID` and `GALLERY_GID` needs read access to the NAS and write access to the preview cache. The PostgreSQL container manages its own data directory.
+2. Copy `.env.example` to `.env`. Set both passwords and configure paths from the Docker host's perspective. Point `GALLERY_NAS_PATH` at a local directory, an attached drive, or a mounted network share. The admin password must contain at least 12 characters.
+3. Create the PostgreSQL data directory and preview cache directory on persistent storage, preferably an SSD. The account identified by `GALLERY_UID` and `GALLERY_GID` needs read access to the media directory and write access to the preview cache. The PostgreSQL container manages its own data directory.
 4. Create a file named `.gallery-source-id` in the media root. Set its contents to the value of `GALLERY_SOURCE_ID`. The scanner uses this marker to detect missing or incorrect mounts. Compose mounts the media root read-only.
 5. Run `docker compose up -d --build` from the stack directory. Open the configured port on the Docker host, normally `3000`, and sign in using `GALLERY_ADMIN_PASSWORD`.
 
 You can optionally manage the Compose stack through Dockge using the same `compose.yaml` and `.env`.
 
-After signing in to a new catalog, check the NAS connection under **Initial setup** and choose **Start first scan**. The first scan runs after confirmation, including when `GALLERY_SCAN_SECONDS=0`. After setup, start additional scans from **Import** or use the configured interval. Set the interval to zero to disable scheduled scans. Set `GALLERY_SECURE_COOKIE=true` when serving the gallery through an HTTPS reverse proxy. The default configuration is for a private network.
+After signing in to a new catalog, check the media source under **Initial setup** and choose **Start first scan**. The first scan runs after confirmation, including when `GALLERY_SCAN_SECONDS=0`. After setup, start additional scans from **Import** or use the configured interval. Set the interval to zero to disable scheduled scans. Set `GALLERY_SECURE_COOKIE=true` when serving the gallery through an HTTPS reverse proxy. The default configuration is for a private network.
 
-The catalog binds to the source ID when you complete setup. Existing catalogs that already have a source binding retain it and skip setup. Use a separate catalog for a different library. If the Docker host remounts the share after an outage, recreate the gallery containers if they still see the previous mount.
+The catalog binds to the source ID when you complete setup. Existing catalogs that already have a source binding retain it and skip setup. Use a separate catalog for a different library. If you use a network share and the host remounts it after an outage, recreate the gallery containers if they still see the previous mount.
+
+An optional Lua script can assign tags during scans. See [Lua tag scripts](docs/scan-plugins.md) for configuration and the API.
 
 ## Organize your library
 
@@ -35,9 +37,9 @@ Photos/
 
 The first directory level represents people. Each first-level subdirectory within a person's folder is an album. Media in deeper subdirectories belong to that album. Photos and videos directly within a person's folder appear on that person's profile.
 
-Open **Assignments** on an album to link people and apply tags. Individual media have independent assignments and tags. You can add someone even if they have no corresponding NAS folder.
+Open **Assignments** on an album to link people and apply tags. Individual media have independent assignments and tags. You can add someone even if they have no corresponding source folder.
 
-Manual assignments are retained when a file changes at the same path. Moving a file to a new path gives it a new catalog ID. Selecting multiple tags matches items with all of them. Catalog data and existing previews remain available during a NAS outage. Compatible videos play in the browser. Other formats can be downloaded as originals.
+Manual assignments are retained when a file changes at the same path. Moving a file to a new path gives it a new catalog ID. Selecting multiple tags matches items with all of them. Catalog data and existing previews remain available while the source is unavailable. Compatible videos play in the browser. Other formats can be downloaded as originals.
 
 ## Browse and edit tags
 
@@ -61,7 +63,7 @@ Use **Select media** to tag several photos or videos at once. Click individual c
 
 See the [development harness guide](docs/development-harness.md) for a reproducible local or CI run, browser checks, and the scale profile.
 
-Run `sh tests/fixture.sh /path/to/new-fixture` to generate three sample media files. Start an isolated instance with that source, `GALLERY_SOURCE_ID=fixture-nas`, and a fresh database. Use `TEST_URL` and `TEST_PASSWORD` to configure the base URL and password for `python tests/smoke.py`. Set `TEST_FIXTURE` to that fixture directory to also test an outage, a recovery, and a preview version update. The test renames the marker and updates a file timestamp, so use only a disposable library.
+Run `sh tests/fixture.sh /path/to/new-fixture` to generate three sample media files. Start an isolated instance with that source, `GALLERY_SOURCE_ID=fixture-library`, and a fresh database. Use `TEST_URL` and `TEST_PASSWORD` to configure the base URL and password for `python tests/smoke.py`. Set `TEST_FIXTURE` to that fixture directory to also test an outage, a recovery, and a preview version update. The test renames the marker and updates a file timestamp, so use only a disposable library.
 
 The historical baseline below used two million entries, 400 people, and 8,000 albums before the unified tag schema. Results were recorded over 24 sequential requests per filter with PostgreSQL 17 on a test environment with two CPU cores and 8 GiB of memory. The scale profile in the harness measures the current schema.
 
@@ -78,7 +80,7 @@ The historical baseline below used two million entries, 400 people, and 8,000 al
 | Path | Responsibility |
 | --- | --- |
 | `crates/gallery/src/catalog.rs` | Queries, filters, and assignments |
-| `crates/gallery/src/scan.rs` | NAS scans, recovery, and file reconciliation |
+| `crates/gallery/src/scan.rs` | Media scans, recovery, and file reconciliation |
 | `crates/gallery/src/media.rs` | Preview jobs, FFmpeg, libvips, and cache |
 | `crates/gallery/src/http.rs` | Authentication, HTTP API, and original-file streaming |
 | `web/src/` | Svelte gallery and editing interface |
