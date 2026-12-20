@@ -75,7 +75,7 @@ Photos/
     └── Video.mp4
 ```
 
-The first directory level represents people. Each first-level subdirectory within a person's folder is an album. Media in deeper subdirectories belong to that album. Photos and videos directly within a person's folder appear on that person's profile. Photos and videos directly in a media root appear in the gallery without a person assignment. This also applies to files directly inside each separate media mount.
+The first directory level represents people. Each first-level subdirectory within a person's folder is an album. Photos in deeper subdirectories belong to that album. Photos and videos directly within a person's folder appear on that person's profile. Photos and videos directly in a media root appear in the gallery without a person assignment. This also applies to files directly inside each separate media mount.
 
 Open **Assignments** on an album to link people and apply tags. Individual media have independent assignments and tags. You can add someone even if they have no corresponding source folder.
 
@@ -83,11 +83,11 @@ Manual assignments are retained when a file changes at the same path. Moving a f
 
 ## Browse and edit tags
 
-Use plain names such as `Favorites` or group them with a namespace such as `lighting::Window light`. Browse or search all groups on **Tags**, including imported people and albums, or use the dedicated **People** and **Albums** pages. Filter the People directory by the first letter of a name with the alphabet bar. Album cards show how many media items they contain. People cards show album, video, and photo counts. Videos also appear as individual cards in the Albums view, including videos stored inside folder albums. Imported albums with the same name retain separate identities, and hovering over their titles reveals the source paths.
+Use plain names such as `Favorites` or group them with a namespace such as `lighting::Window light`. Browse or search all groups on **Tags**, including imported people and albums, or use the dedicated **People** and **Albums** pages. Filter the People directory by the first letter of a name with the alphabet bar. Album cards show a photo icon and the number of available photos. Albums without photos are hidden from the Albums view. People cards show album, video, and photo counts. Videos appear as individual cards in the Albums view, including videos stored inside album folders. Imported albums with the same name retain separate identities, and hovering over their titles reveals the source paths.
 
 Open **Edit tag** to add a description or upload a thumbnail. To use a photo from the gallery, open the photo and its three-dot menu, choose **Set as tag thumbnail**, and pick an assigned tag. Both options support cropping. Automatic thumbnails prefer assigned photos whose filenames end in `cover`, then `cover-clean`, before the file extension. With no matches, Lichtwerk picks an eligible photo and keeps it while it remains eligible. Uploaded thumbnails are included in PostgreSQL backups.
 
-Imported albums sort photos by number-aware filenames. Tag filters keep that order. Use **Reorder media** on a tag gallery to move items within that gallery, then **Restore automatic order** to clear the manual order.
+Imported albums sort photos by number-aware filenames. Tag filters keep that order. Use **Reorder media** in a person or tag gallery to move items within that gallery, then **Restore automatic order** to clear the manual order.
 
 Use **Select media** to tag several photos or videos at once. Click individual cards, Shift-click to select a range, or use **Select all loaded**. The selection stays active when you load another page. With **Tag selected media**, you can add or remove multiple tags in one action. Tags inherited from the source folders stay assigned.
 

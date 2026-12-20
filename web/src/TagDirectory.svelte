@@ -1,6 +1,7 @@
 <script>
   import { Album, ArrowDown, ChevronRight, Film, Image, Plus, Search } from 'lucide-svelte';
-  import { text, countLabel, formatNumber } from './i18n.js';
+  import { text } from './i18n.js';
+  import IconCount from './IconCount.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
 
   let { api, revision, scanRevision, peopleOnly = false, onopen, oncreate } = $props();
@@ -81,11 +82,7 @@
       { icon: Film, label: text.videoTotal, count: person.video_count },
       { icon: Image, label: text.photoTotal, count: person.image_count },
     ] as stat}
-      {@const label = countLabel(stat.label, stat.count)}
-      <span class="person-count" role="img" aria-label={label} title={label}>
-        <stat.icon size={14} aria-hidden="true" />
-        <span aria-hidden="true">{formatNumber(stat.count)}</span>
-      </span>
+      <IconCount icon={stat.icon} labels={stat.label} count={stat.count} />
     {/each}
   </small>
 {/snippet}
@@ -155,7 +152,7 @@
           {#if entry.namespace === 'person'}
             {@render personCounts(entry)}
           {:else if entry.namespace === 'album'}
-            <small>{countLabel(text.mediaTotal, entry.media_count)}</small>
+            <small><IconCount icon={Image} labels={text.photoTotal} count={entry.media_count} /></small>
           {:else if entry.namespace}
             <small>{entry.namespace}</small>
           {/if}

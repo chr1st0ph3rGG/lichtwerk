@@ -1,7 +1,8 @@
 <script>
-  import { text, format, countLabel } from './i18n.js';
+  import { text, format } from './i18n.js';
   import { tick } from 'svelte';
-  import { ArrowDown, ArrowUp, Check, Film, Folder, Play } from 'lucide-svelte';
+  import { ArrowDown, ArrowUp, Check, Film, Folder, Image, Play } from 'lucide-svelte';
+  import IconCount from './IconCount.svelte';
   import Preview from './Preview.svelte';
   import VideoPreview from './VideoPreview.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
@@ -52,6 +53,8 @@
   style:--columns={columns} style:--row-height={rowHeight + 'px'}
   style:padding-top={start * rowHeight + 'px'} style:padding-bottom={(totalRows - end) * rowHeight + 'px'}>
   {#each visible as item (item.id)}
+    {@const extensionStart = !albumMode || item.video ? item.name.lastIndexOf('.') : -1}
+    {@const title = extensionStart > 0 ? item.name.slice(0, extensionStart) : item.name}
     <div class="media-tile">
       <button class="media-card" class:media-selected={select && selectedIds?.has(item.id)}
         onclick={event => select ? select(item, event.shiftKey) : open(item)}
@@ -78,10 +81,14 @@
           {/if}
         </div>
         <div class="card-copy">
-          <strong title={item.source_path ?? item.name}>{item.name}</strong>
-          <span>{#if albumMode}
-            {#if item.video}<Film size={12} />{/if}{countLabel(text.mediaTotal, item.media_count)}
-          {:else if item.kind === 'video'}<Film size={12} /> {text.video}{:else}{text.photo}{/if}</span>
+          <strong title={item.source_path ?? title}>{title}</strong>
+          {#if albumMode}
+            {#if item.video}
+              <IconCount icon={Film} labels={text.videoTotal} count={item.media_count} />
+            {:else}
+              <IconCount icon={Image} labels={text.photoTotal} count={item.media_count} />
+            {/if}
+          {/if}
         </div>
       </button>
       {#if move}

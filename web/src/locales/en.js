@@ -70,8 +70,6 @@ export default {
   "createAndAssignPerson": "Create and assign person",
   "addTag": "Add tag",
   "saveTag": "Save tag",
-  "video": "Video",
-  "photo": "Photo",
   "requestFailed": "Request failed",
   "openItem": "Open {name}",
   "removePerson": "Remove {name} assignment",
@@ -80,7 +78,6 @@ export default {
     "one": "{count} album shown",
     "other": "{count} albums shown"
   },
-  "mediaTotal": { "one": "{count} item", "other": "{count} items" },
   "albumTotal": { "one": "{count} album", "other": "{count} albums" },
   "videoTotal": { "one": "{count} video", "other": "{count} videos" },
   "photoTotal": { "one": "{count} photo", "other": "{count} photos" },

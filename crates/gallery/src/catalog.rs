@@ -146,6 +146,9 @@ pub async fn media(state: &State, filter: Filter) -> sqlx::Result<Page<Asset>> {
             .push_bind(tag.id);
     }
     builder.push(" WHERE a.available");
+    if filter.album.is_some() || anchor.as_ref().is_some_and(|tag| tag.namespace == "album") {
+        builder.push(" AND a.kind='image'");
+    }
     if let Some(kind) = filter.kind.as_deref() {
         builder.push(" AND a.kind=").push_bind(kind);
     }
@@ -209,6 +212,10 @@ pub async fn albums(state: &State, filter: Filter) -> sqlx::Result<Page<Album>> 
                    NULL::jsonb AS video
             FROM tags a LEFT JOIN tags p ON p.id=a.source_person_id WHERE a.namespace='album'",
     );
+    builder
+        .push(" AND EXISTS (SELECT 1 ")
+        .push(ALBUM_PHOTOS)
+        .push("a.id)");
     match filter.before {
         Some(id) if id < 0 => {
             builder.push(" AND false");
@@ -243,7 +250,9 @@ pub async fn albums(state: &State, filter: Filter) -> sqlx::Result<Page<Album>> 
                       a.name,a.person_name,a.source_path,a.description,a.video,
                       CASE WHEN a.is_video THEN 1 ELSE (",
         )
-        .push(MEDIA_COUNT)
+        .push("SELECT count(*) ")
+        .push(ALBUM_PHOTOS)
+        .push("a.id")
         .push(") END AS media_count FROM page a ORDER BY a.is_video,a.id DESC");
     let mut items: Vec<Album> = builder.build_query_as().fetch_all(&state.db).await?;
     let next = if items.len() > limit as usize {
@@ -255,7 +264,8 @@ pub async fn albums(state: &State, filter: Filter) -> sqlx::Result<Page<Album>> 
     Ok(Page { items, next })
 }
 
-const MEDIA_COUNT: &str = "SELECT count(*) FROM media_tags r JOIN media m ON m.id=r.media_id WHERE r.tag_id=a.id AND m.available";
+const ALBUM_PHOTOS: &str = "FROM media_tags r JOIN media m ON m.id=r.media_id
+     WHERE m.available AND m.kind='image' AND r.tag_id=";
 
 pub async fn directory(state: &State, filter: Filter) -> sqlx::Result<Page<DirectoryEntry>> {
     let limit = filter.limit.unwrap_or(72).clamp(1, 100);
@@ -312,13 +322,18 @@ pub async fn directory(state: &State, filter: Filter) -> sqlx::Result<Page<Direc
                GROUP BY r.tag_id
              ) SELECT a.*, CASE WHEN a.namespace='album' THEN (",
         )
-        .push(MEDIA_COUNT)
+        .push("SELECT count(*) ")
+        .push(ALBUM_PHOTOS)
+        .push("a.id")
         .push(
             ") END AS media_count,
              CASE WHEN a.namespace='person' THEN (
                SELECT count(*) FROM tag_links r JOIN tags t ON t.id=r.owner_tag_id
-               WHERE r.tag_id=a.id AND t.namespace='album'
-             ) END AS album_count,
+               WHERE r.tag_id=a.id AND t.namespace='album' AND EXISTS (SELECT 1 ",
+        )
+        .push(ALBUM_PHOTOS)
+        .push(
+            "t.id)) END AS album_count,
              CASE WHEN a.namespace='person' THEN COALESCE(c.videos,0) END AS video_count,
              CASE WHEN a.namespace='person' THEN COALESCE(c.images,0) END AS image_count
              FROM page a LEFT JOIN person_media_counts c ON c.tag_id=a.id ORDER BY a.name,a.id",

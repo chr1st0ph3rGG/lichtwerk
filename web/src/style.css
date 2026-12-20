@@ -114,7 +114,7 @@ select, .editor-row input, .editor-search, .login-card input { padding: 8px 10px
 .image-icon { position: absolute; right: 9px; bottom: 9px; display: grid; place-items: center; width: 27px; height: 27px; border-radius: 6px; color: white; background: #111f19b8; }
 .card-copy { display: grid; gap: 3px; padding: 8px 11px; align-content: center; min-width: 0; }
 .card-copy strong { font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.card-copy span { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); overflow: hidden; white-space: nowrap; }
+.card-copy > span { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); overflow: hidden; white-space: nowrap; }
 .empty { display: grid; justify-items: center; align-content: center; gap: 13px; padding: 32px; min-height: 240px; border: 1px dashed #cbd6cc; border-radius: 13px; color: var(--muted); background: #fbfcfa; text-align: center; }
 .empty h2 { font-size: 17px; color: var(--ink); }
 .load-more { display: flex; justify-content: center; padding-top: 6px; }
@@ -257,7 +257,7 @@ dialog.bulk-tag-dialog, dialog.thumbnail-dialog { max-width: 500px; }
 .directory-card-copy { display: grid; min-width: 0; gap: 3px; }
 .directory-card-copy > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .directory-card-copy > .person-counts { display: flex; flex-wrap: wrap; gap: 4px 10px; white-space: normal; font-size: 12px; }
-.person-count { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+.icon-count { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
 .directory-card-copy strong { font-size: 15px; }
 .directory-card-copy small, .directory-card-copy > span, .directory-card > svg { color: var(--muted); font-size: 12px; }
 

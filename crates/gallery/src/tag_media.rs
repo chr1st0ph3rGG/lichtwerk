@@ -145,22 +145,27 @@ pub async fn move_item(state: &State, tag: i64, id: i64, direction: i8) -> sqlx:
          UPDATE media_tags r SET position=p.position FROM ranks p
          WHERE r.tag_id=$1 AND r.media_id=p.media_id",
     ).bind(tag).bind(namespace=="album").execute(&mut *tx).await?;
-    let position: i64 =
-        sqlx::query_scalar("SELECT position FROM media_tags WHERE tag_id=$1 AND media_id=$2")
-            .bind(tag)
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let photos_only = namespace == "album";
+    let position: i64 = sqlx::query_scalar(
+        "SELECT r.position FROM media_tags r JOIN media m ON m.id=r.media_id
+         WHERE r.tag_id=$1 AND r.media_id=$2 AND (NOT $3 OR m.kind='image')",
+    )
+    .bind(tag)
+    .bind(id)
+    .bind(photos_only)
+    .fetch_one(&mut *tx)
+    .await?;
     let neighbour = if direction < 0 {
         "SELECT r.media_id,r.position FROM media_tags r JOIN media m ON m.id=r.media_id AND m.available
-         WHERE r.tag_id=$1 AND r.position<$2 ORDER BY r.position DESC LIMIT 1"
+         WHERE r.tag_id=$1 AND r.position<$2 AND (NOT $3 OR m.kind='image') ORDER BY r.position DESC LIMIT 1"
     } else {
         "SELECT r.media_id,r.position FROM media_tags r JOIN media m ON m.id=r.media_id AND m.available
-         WHERE r.tag_id=$1 AND r.position>$2 ORDER BY r.position LIMIT 1"
+         WHERE r.tag_id=$1 AND r.position>$2 AND (NOT $3 OR m.kind='image') ORDER BY r.position LIMIT 1"
     };
     if let Some((other, other_position)) = sqlx::query_as::<_, (i64, i64)>(neighbour)
         .bind(tag)
         .bind(position)
+        .bind(photos_only)
         .fetch_optional(&mut *tx)
         .await?
     {

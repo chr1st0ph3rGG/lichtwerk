@@ -778,10 +778,7 @@ async fn labels_on_albums_and_assets_are_independent(db: PgPool) -> Result<()> {
 #[sqlx::test]
 async fn standalone_videos_and_album_counts_use_the_catalog_memberships(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
-    fs::write(
-        g.state.settings.source.join("Ada/Trip/nested.mp4"),
-        b"fixture",
-    )?;
+    fs::write(g.state.settings.source.join("Ada/Trip/3.mp4"), b"fixture")?;
     g.rescan().await?;
 
     let ada = g.get("/api/tags?scope=person&q=Ada").await?;
@@ -795,16 +792,42 @@ async fn standalone_videos_and_album_counts_use_the_catalog_memberships(db: PgPo
     let path = format!("/api/albums?person={person_id}&limit=1");
     let first = g.get(&path).await?;
     assert_eq!(first["items"][0]["id"], album);
-    assert_eq!(first["items"][0]["media_count"], 3);
+    assert_eq!(first["items"][0]["media_count"], 2);
+    let photos = g.get(&format!("/api/media?gallery={album}")).await?;
+    assert_eq!(photos["items"].as_array().expect("photos").len(), 2);
+    assert!(
+        photos["items"]
+            .as_array()
+            .expect("photos")
+            .iter()
+            .all(|asset| asset["kind"] == "image")
+    );
+    assert_eq!(
+        g.get(&format!("/api/media?gallery={album}&kind=video"))
+            .await?["items"],
+        json!([])
+    );
+    let photo = g.id("10.jpg").await?;
+    let result = g
+        .post(
+            &format!("/api/tags/{album}/order"),
+            json!({"media_id":photo,"direction":-1}),
+        )
+        .await?;
+    assert_eq!(result.status(), 200);
+    assert_eq!(
+        g.get(&format!("/api/media?gallery={album}")).await?["items"][0]["id"],
+        photo
+    );
     let videos = g.get(&format!("{path}&before={}", first["next"])).await?;
     assert_eq!(videos["items"][0]["media_count"], 1);
-    assert_eq!(videos["items"][0]["video"]["id"], g.id("nested.mp4").await?);
+    assert_eq!(videos["items"][0]["video"]["id"], g.id("3.mp4").await?);
     assert!(videos["next"].as_i64().expect("video cursor") < 0);
     let last = g.get(&format!("{path}&before={}", videos["next"])).await?;
     assert_eq!(last["items"][0]["video"]["id"], g.id("clip.mp4").await?);
     assert!(last["next"].is_null());
 
-    fs::remove_file(g.state.settings.source.join("Ada/Trip/nested.mp4"))?;
+    fs::remove_file(g.state.settings.source.join("Ada/Trip/3.mp4"))?;
     g.rescan().await?;
     let first = g.get(&path).await?;
     assert_eq!(first["items"][0]["media_count"], 2);
@@ -812,6 +835,29 @@ async fn standalone_videos_and_album_counts_use_the_catalog_memberships(db: PgPo
         g.get("/api/tags?scope=person&q=Ada").await?["items"][0]["video_count"],
         1
     );
+    Ok(())
+}
+
+#[sqlx::test]
+async fn album_overview_omits_empty_and_video_only_folders(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let source = &g.state.settings.source;
+    fs::create_dir(source.join("Ada/Empty"))?;
+    fs::create_dir(source.join("Ada/Clips"))?;
+    fs::write(source.join("Ada/Clips/Only.mp4"), b"fixture")?;
+    fs::remove_file(source.join("Sam/Trip/50%_off.jpg"))?;
+    g.rescan().await?;
+
+    let page = g.get("/api/albums?limit=1").await?;
+    assert_eq!(page["items"][0]["source_path"], "Ada/Trip");
+    let following = g
+        .get(&format!("/api/albums?limit=1&before={}", page["next"]))
+        .await?;
+    assert_eq!(following["items"][0]["video"]["name"], "Only.mp4");
+    let folders = g.get("/api/tags?scope=album&q=Empty").await?;
+    assert_eq!(folders["items"][0]["media_count"], 0);
+    let ada = g.get("/api/tags?scope=person&q=Ada").await?;
+    assert_eq!(ada["items"][0]["album_count"], 1);
     Ok(())
 }
 

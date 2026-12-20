@@ -94,7 +94,7 @@ try {
   await page.getByRole('group', { name: 'Filter tag directory' }).getByRole('button', { name: 'Albums' }).click();
   const directoryAlbum = page.locator('.directory-card').filter({ has: page.getByText('Studio', { exact: true }) })
     .filter({ has: page.locator('[title="Person A/Studio"]') });
-  await directoryAlbum.getByText('4 items', { exact: true }).waitFor();
+  await directoryAlbum.getByRole('img', { name: '4 photos', exact: true }).waitFor();
   await directoryAlbum.click();
   await page.getByRole('heading', { name: 'Studio', exact: true }).waitFor();
   await page.route(url => url.pathname === '/api/tags' && url.searchParams.get('scope') === 'person', route => {
@@ -120,7 +120,8 @@ try {
   assert.equal(await page.getByRole('button', { name: /Guest person/ }).count(), 0);
   await personCard.click();
   const albumCard = page.getByRole('button', { name: 'Open Studio · Person A/Studio', exact: true });
-  await albumCard.getByText('4 items', { exact: true }).waitFor();
+  await albumCard.getByRole('img', { name: '4 photos', exact: true }).waitFor();
+  assert.equal((await albumCard.getByRole('img', { name: '4 photos', exact: true }).innerText()).trim(), '4');
   await albumCard.locator('.card-image img').waitFor();
   assert.deepEqual(await albumCard.evaluate(card => {
     const photo = card.querySelector('.card-image img');
@@ -137,6 +138,10 @@ try {
   await dialog.waitFor({ state: 'hidden' });
   await albumCard.click();
   await page.getByRole('heading', { name: 'Studio' }).waitFor();
+  await page.getByRole('button', { name: 'Open album.jpg', exact: true })
+    .locator('.card-copy').getByText('album', { exact: true }).waitFor();
+  assert.equal((await page.getByRole('button', { name: 'Open album.jpg', exact: true }).locator('.card-copy').innerText()).trim(), 'album');
+  assert.equal(await page.getByRole('button', { name: 'Reorder media', exact: true }).count(), 0);
   await page.getByRole('button', { name: 'Assignments' }).click();
   await dialog.getByRole('button', { name: 'Remove Person B assignment' }).waitFor();
   await dialog.getByRole('button', { name: 'Close' }).click();
@@ -145,6 +150,7 @@ try {
   await page.getByRole('navigation', { name: 'Library' }).getByRole('button', { name: 'Media', exact: true }).click();
   await page.mouse.move(2, 2);
   const videoCard = page.getByRole('button', { name: 'Open clip.mp4' });
+  assert.equal((await videoCard.locator('.card-copy').innerText()).trim(), 'clip');
   const videoThumbnail = videoCard.locator('.video-thumbnail');
   const firstFrame = videoThumbnail.locator('.video-frame.visible img[src$="/video-start"]');
   await firstFrame.waitFor();

@@ -66,6 +66,8 @@
   const mediaIndex = $derived(selected?.target === 'asset' ? viewerItems.findIndex(item => item.id === selected.id) : -1);
   const activeTag = $derived(album ?? openedTag ?? profile);
   const isGallery = $derived(page === 'media' || page === 'albums' || !!profile || !!openedTag);
+  const canReorder = $derived(activeTag && !album && !albumMode
+    && !selecting && !query && !kind && !tags.length && !personFilter);
   const title = $derived(activeTag?.name ?? ({ media: text.allMedia, albums: text.albums, people: text.people, tags: text.tags, import: text.import })[page]);
   const displayedOptions = $derived(filterOptions ?? options);
 
@@ -503,7 +505,7 @@
         </div>
       {/if}
       <div class="toolbar">
-        {#if !albumMode}
+        {#if !albumMode && !album}
           <div class="tabs" aria-label={text.mediaType}>
             <button class:active={kind === ''} onclick={() => kind = ''}>{text.all}</button>
             <button class:active={kind === 'image'} onclick={() => kind = 'image'}>{text.photos}</button>
@@ -557,7 +559,7 @@
       {/if}
       {#if items.length}
         <p class="result-count">{countLabel(albumMode ? text.albumCount : text.mediaCount, items.length)}</p>
-        {#if activeTag && !albumMode && !selecting && !query && !kind && !tags.length && !personFilter}
+        {#if canReorder}
           <div class="ordering-actions">
             <button class="secondary" onclick={() => reordering = !reordering}>{reordering ? text.doneReordering : text.reorder}</button>
             {#if reordering && activeTag.manual_order}<button class="secondary" onclick={resetOrder}>{text.resetOrder}</button>{/if}
@@ -565,7 +567,7 @@
         {/if}
         <GalleryGrid {items} {albumMode} {open} revision={coverRevision}
           select={selecting && !albumMode ? selectMedia : null} {selectedIds}
-          move={reordering && !selecting && !query && !kind && !tags.length && !personFilter ? moveItem : null} {moving} />
+          move={canReorder && reordering ? moveItem : null} {moving} />
         {#if next}
           <div class="load-more"><button class="secondary" disabled={loading} onclick={() => load(true)}><ArrowDown size={16} /> {loading ? text.loading : text.loadMore}</button></div>
         {/if}
