@@ -11,6 +11,7 @@
   --surface: #fff;
   --side: 230px;
   --top: 68px;
+  --content-pad: clamp(22px, 3.2vw, 52px);
 }
 
 * { box-sizing: border-box; }
@@ -67,12 +68,14 @@ h1, h2, h3, p { margin: 0; }
 .sidebar-source { margin-top: auto; border: 1px solid var(--line); }
 .sidebar-source span { display: grid; gap: 3px; }
 .sidebar-source small { color: var(--muted); font-weight: 450; }
-.content { margin-left: var(--side); padding: 40px clamp(22px, 3.2vw, 52px) 60px; min-height: calc(100dvh - var(--top)); }
+.content { margin-left: var(--side); padding: 40px var(--content-pad) 60px; min-height: calc(100dvh - var(--top)); }
 .heading-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 27px; }
 .heading { min-width: 0; }
 .heading h1 { font-size: clamp(31px, 4vw, 48px); line-height: 1.07; letter-spacing: -.065em; font-weight: 730; overflow-wrap: anywhere; }
 .heading p { margin-top: 9px; color: var(--muted); font-size: 14px; }
 .back {
+  position: absolute; left: calc(var(--side) + var(--content-pad));
+  top: 0; bottom: 0; max-width: calc(100% - var(--side) - var(--content-pad) - 200px);
   display: flex; align-items: center; gap: 7px; border: 0; padding: 0;
   background: none; color: var(--green); font-size: 13px; font-weight: 650;
   min-width: 0; overflow: hidden;
@@ -177,12 +180,12 @@ body:has(.media-viewer[open]) { overflow: hidden; }
 .login-card label { margin-top: 6px; font-size: 13px; font-weight: 650; }
 
 @media (max-width: 820px) {
-  :root { --side: 180px; }
-  .content { padding: 28px 20px 45px; }
+  :root { --side: 180px; --content-pad: 20px; }
+  .content { padding: 28px var(--content-pad) 45px; }
   .toolbar .search { width: auto; min-width: 150px; flex: 1; }
 }
 @media (max-width: 620px) {
-  :root { --top: 58px; --side: 220px; }
+  :root { --top: 58px; --side: 220px; --content-pad: 14px; }
   .mobile-toggle { display: inline-grid; }
   .sidebar { display: none; box-shadow: 8px 0 24px #1a2e1d22; }
   .sidebar.mobile-open { display: flex; }
@@ -190,7 +193,8 @@ body:has(.media-viewer[open]) { overflow: hidden; }
   .topbar-actions { gap: 5px; }
   .brand { gap: 7px; font-size: 18px; }
   .brand img { width: 30px; height: 30px; }
-  .content { margin-left: 0; padding: 23px 14px 40px; }
+  .content { margin-left: 0; padding: 23px var(--content-pad) 40px; }
+  .back { position: static; top: auto; bottom: auto; max-width: none; }
   .heading-row { margin-bottom: 18px; }
   .toolbar { gap: 6px; }
   .toolbar .search { order: 3; flex-basis: 100%; }
