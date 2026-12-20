@@ -19,7 +19,7 @@ x-settings: &settings
 
 x-originals: &originals
   type: bind
-  source: ${GALLERY_NAS_PATH:?Set GALLERY_NAS_PATH to the media directory}
+  source: ${GALLERY_MEDIA_PATH:?Set GALLERY_MEDIA_PATH to the media directory}
   target: /media/originals
   read_only: true
   bind:

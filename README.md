@@ -7,7 +7,7 @@ Lichtwerk is a self-hosted gallery for photos and videos in an existing media li
 ## Deploy with Docker Compose
 
 1. Place the project in the stack directory. The image build needs the Dockerfile and the source files in `crates/` and `web/`.
-2. Copy `.env.example` to `.env`. Set both passwords and configure paths from the Docker host's perspective. Point `GALLERY_NAS_PATH` at a local directory, an attached drive, or a mounted network share. The admin password must contain at least 12 characters.
+2. Copy `.env.example` to `.env`. Set both passwords and configure paths from the Docker host's perspective. Point `GALLERY_MEDIA_PATH` at a local directory, an attached drive, or a mounted network share. The admin password must contain at least 12 characters.
 3. Create the PostgreSQL data directory and preview cache directory on persistent storage, preferably an SSD. The account identified by `GALLERY_UID` and `GALLERY_GID` needs read access to the media directory and write access to the preview cache. The PostgreSQL container manages its own data directory.
 4. Create a file named `.gallery-source-id` in the media root. Set its contents to the value of `GALLERY_SOURCE_ID`. The scanner uses this marker to detect missing or incorrect mounts. Compose mounts the media root read-only.
 5. Run `docker compose up -d --build` from the stack directory. Open the configured port on the Docker host, normally `3000`, and sign in using `GALLERY_ADMIN_PASSWORD`.

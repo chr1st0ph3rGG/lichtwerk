@@ -81,7 +81,7 @@ GALLERY_DB_PASSWORD=test-only-db-password \
 docker build --tag lichtwerk:harness .
 ```
 
-For a runtime check, create a separate Compose project and a test-only environment file based on `.env.example`. Set `GALLERY_NAS_PATH` to a generated fixture directory and `GALLERY_DB_PATH` and `GALLERY_CACHE_PATH` to empty, writable host directories. Use `GALLERY_SOURCE_ID=fixture-library`, an unused `GALLERY_PORT`, and `GALLERY_SCAN_SECONDS=0`. Run `docker compose -p <test-project> --env-file <test-env> up -d --build` and run the same API and browser checks against that port. The template uses the image tag `lichtwerk:local` across projects. Build on a separate daemon when a production stack on that daemon uses the same tag.
+For a runtime check, create a separate Compose project and a test-only environment file based on `.env.example`. Set `GALLERY_MEDIA_PATH` to a generated fixture directory and `GALLERY_DB_PATH` and `GALLERY_CACHE_PATH` to empty, writable host directories. Use `GALLERY_SOURCE_ID=fixture-library`, an unused `GALLERY_PORT`, and `GALLERY_SCAN_SECONDS=0`. Run `docker compose -p <test-project> --env-file <test-env> up -d --build` and run the same API and browser checks against that port. The template uses the image tag `lichtwerk:local` across projects. Build on a separate daemon when a production stack on that daemon uses the same tag.
 
 ## Diagnose failed runs
 
