@@ -32,6 +32,8 @@ Lichtwerk is a self-hosted media gallery. Rust owns the API, scanner, and previe
 
 - Use storage-neutral terms such as media library, media source, and source directory in documentation and user-facing text. Mention specific storage types when their behavior matters.
 
+- Keep application configuration and credentials in `.env.example`. Define Docker settings such as images, published ports, container users, and host bind mount paths directly in Compose.
+
 ## Verification
 
 Verify Rust changes with `cargo fmt --all -- --check`, `cargo check --locked --workspace --all-targets`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo test --locked --workspace`. Use the change-to-check table and the isolated run instructions in [the development harness guide](docs/development-harness.md). Report the checks that ran and any environmental blockers. Run the synthetic catalog benchmark separately for changes that affect query plans or indexing.

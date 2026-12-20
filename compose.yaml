@@ -14,7 +14,7 @@ x-app: &app
 x-settings: &settings
   GALLERY_SOURCE_ID: ${GALLERY_SOURCE_ID:?Set GALLERY_SOURCE_ID}
   GALLERY_DB_PASSWORD: ${GALLERY_DB_PASSWORD:?Set GALLERY_DB_PASSWORD}
-  RUST_LOG: ${RUST_LOG:-lichtwerk=info}
+  RUST_LOG: lichtwerk=info
 
 x-originals: &originals
   type: bind

@@ -11,7 +11,7 @@ Lichtwerk is a self-hosted gallery for photos and videos in an existing media li
 Compose pulls `chr1st0ph3rgg/lichtwerk:latest` for the web service, indexer, and preview worker. The image is published for Linux AMD64 and ARM64. [Docker Hub](https://hub.docker.com/r/chr1st0ph3rgg/lichtwerk)
 
 1. Download [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example) into the same directory on the Docker host.
-2. Copy `.env.example` to `.env` and set both passwords. The admin password must contain at least 12 characters.
+2. Copy `.env.example` to `.env` and set both passwords. The admin password must contain at least 12 characters. Use `.env` for application settings and credentials. Configure Docker images, ports, users, and host paths in `compose.yaml`.
 3. Edit the host paths in `compose.yaml`. Set `x-originals.source` to your media directory, `x-cache.source` to the preview cache directory, and the database volume's `source` to the PostgreSQL data directory. Create the preview cache and database directories on persistent storage, preferably an SSD. The account specified in `x-app.user` needs read access to the media directory and write access to the preview cache. The PostgreSQL container manages its own data directory.
 4. Create a file named `.gallery-source-id` in the media root. Set its contents to the value of `GALLERY_SOURCE_ID`. The scanner uses this marker to detect missing or incorrect mounts. Compose mounts the media root read-only.
 5. Run `docker compose up -d` from that directory. Open the configured port on the Docker host, normally `3000`, and sign in using `GALLERY_ADMIN_PASSWORD`.
