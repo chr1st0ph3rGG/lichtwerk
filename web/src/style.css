@@ -184,8 +184,7 @@ body:has(.media-viewer[open]) { overflow: hidden; }
   .topbar-actions { gap: 5px; }
   .topbar.with-parent-actions { gap: 6px; }
   .topbar.with-parent-actions .parent-action { width: 32px; flex-basis: 32px; }
-  .topbar.with-parent-actions .connection { padding: 7px; }
-  .topbar.with-parent-actions .connection-label { display: none; }
+  .topbar.with-parent-actions .connection { display: none; }
   .brand { gap: 7px; font-size: 18px; }
   .brand img { width: 30px; height: 30px; }
   .content { margin-left: 0; padding: 23px 14px 40px; }
