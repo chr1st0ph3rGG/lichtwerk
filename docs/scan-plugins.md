@@ -1,21 +1,33 @@
-# Lua tag scripts
+# Lua scan plugins
 
-Lichtwerk embeds Lua 5.4. The indexer loads an optional script once per scan attempt, after initial setup has enabled scans. The first hook, `tags_for_media`, can assign tags to photos and videos in any namespace. The normal scan still imports relationships from the library's folder layout.
+Lichtwerk embeds Lua 5.4. The indexer loads scan plugins after initial setup has enabled scans. A plugin's `tags_for_media` hook assigns tags to photos and videos in any namespace. The normal scan still imports relationships from the library's folder layout.
 
-Set `GALLERY_TAG_SCRIPT` to an absolute path visible to the indexer. Keep it empty to run without a script. In Docker Compose, use an override to mount the script read-only and set `GALLERY_TAG_SCRIPT=/plugins/tags.lua` in the Compose environment file.
+## Configure plugins
+
+Place each plugin in a separate Lua file. Put their paths in the `plugins` array of a JSON configuration file in execution order.
+
+```json
+{
+  "plugins": ["01-people.lua", "02-sidecars.lua", "03-covers.lua"]
+}
+```
+
+Relative paths are resolved beside the configuration file. Absolute paths are also supported. Set `GALLERY_SCAN_PLUGINS_CONFIG` to the absolute path of this JSON file. For Docker Compose, mount the directory read-only on the indexer and set `GALLERY_SCAN_PLUGINS_CONFIG=/plugins/scan-plugins.json` in the Compose environment file.
 
 ```yaml
 services:
   indexer:
     volumes:
-      - ./tags.lua:/plugins/tags.lua:ro
+      - ./plugins:/plugins:ro
 ```
 
-Recreate the indexer after modifying the environment, then start a new scan from **Import**. The script file needs read permission for the container user.
+Recreate the indexer after modifying the environment, then start a scan from **Import**. The indexer reloads the file and scripts for each new scan. Each plugin gets its own Lua state. The configuration supports up to 16 plugins.
+
+Existing installations can keep using `GALLERY_TAG_SCRIPT` for one script. A configured JSON file takes precedence, including an empty `plugins` array, which disables scripting.
 
 ## API version 1
 
-Return a table with `api_version = 1` and a function named `tags_for_media`. The function receives a table containing `path` relative to the media library root, the filename as `name`, and `kind` as `image` or `video`.
+Return a table with `api_version = 1` and a function named `tags_for_media`. The function receives a table containing `path` relative to the media library root, the filename as `name`, `kind` as `image` or `video`, and `tags` as an array of the unique tags returned by earlier plugins for that media item. These tags are strings in the same format as the output. The scanner combines the plugins' results and assigns each tag once.
 
 ```lua
 return {
@@ -52,7 +64,7 @@ return {
 }
 ```
 
-An indexed photo supplies its generated preview. For a separate cover file outside the catalog, supply a JPEG of at most 1 MiB. The same image can be used for multiple tags. If a scan declares different images for one tag, Lichtwerk chooses the first path in byte order.
+An indexed photo supplies its generated preview. For a separate cover file outside the catalog, supply a JPEG of at most 1 MiB. The same image can be used for multiple tags. If several plugins declare images for the same tag, the last plugin that supplies an image wins. If that plugin declares multiple paths, Lichtwerk chooses the first path in byte order.
 
 Lichtwerk applies cover changes when the scan completes successfully. A manual cover takes precedence and resetting it reveals the scripted cover. When a later scan omits a cover, the previous scripted cover stays available. A missing or invalid cover file fails the scan and preserves the existing covers.
 
@@ -79,4 +91,4 @@ return {
 }
 ```
 
-The indexer limits script size, interpreter memory, and instructions. A script error fails the scan before missing-file reconciliation. Completed batches remain in the catalog. Keep rules deterministic and start a fresh scan after changing a script so all files use the same rules.
+The indexer limits script size, interpreter memory, and instructions. A script error fails the scan before missing-file reconciliation. Completed batches remain in the catalog. Keep rules deterministic. If plugin contents or order change before an interrupted scan resumes, it fails with a message to start a new scan.

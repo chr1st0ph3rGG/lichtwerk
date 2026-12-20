@@ -3,13 +3,31 @@ mod library;
 use anyhow::{Context, Result, ensure};
 use library::Library;
 use mlua::{ChunkMode, Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value};
-use std::path::Path;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 use tokio::{fs::File, io::AsyncReadExt};
 
 const SCRIPT_LIMIT: u64 = 256 * 1024;
 const MAX_TAGS: usize = 32;
 
-pub(super) struct TagScript {
+const CONFIG_LIMIT: u64 = 64 * 1024;
+const MAX_PLUGINS: usize = 16;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PluginConfig {
+    plugins: Vec<PathBuf>,
+}
+
+pub(super) struct TagScripts {
+    scripts: Vec<(PathBuf, TagScript)>,
+    pub revision: Vec<u8>,
+}
+
+struct TagScript {
     lua: Lua,
     hook: Function,
     library: Library,
@@ -21,31 +39,127 @@ pub(super) struct Tag {
     pub name: String,
     pub key: String,
     pub image: Option<String>,
+    pub plugin_priority: i32,
+}
+
+impl TagScripts {
+    pub(super) async fn load(
+        config: Option<&Path>,
+        legacy: Option<&Path>,
+        root: &Path,
+    ) -> Result<Self> {
+        let paths = match config {
+            Some(path) => config_paths(path).await?,
+            None => legacy.into_iter().map(Path::to_owned).collect(),
+        };
+        let mut scripts = Vec::with_capacity(paths.len());
+        let mut digest = Sha256::new();
+        for path in paths {
+            let source = read_script(&path).await?;
+            digest.update((source.len() as u64).to_le_bytes());
+            digest.update(&source);
+            let library = Library::open(root)
+                .await
+                .context("Could not open the media library for Lua")?;
+            let script = TagScript::compile(&source, library)
+                .await
+                .with_context(|| format!("Could not initialize scan plugin {}", path.display()))?;
+            scripts.push((path, script));
+        }
+        Ok(Self {
+            scripts,
+            revision: digest.finalize().to_vec(),
+        })
+    }
+
+    pub(super) fn active(&self) -> bool {
+        !self.scripts.is_empty()
+    }
+
+    pub(super) async fn cover_image(&self, path: String) -> Result<Vec<u8>> {
+        let (_, script) = self.scripts.first().context("No active Lua scan plugins")?;
+        script.cover_image(path).await
+    }
+
+    pub(super) async fn tags(&self, path: &str, name: &str, kind: &str) -> Result<Vec<Tag>> {
+        let mut tags = Vec::new();
+        for (index, (file, script)) in self.scripts.iter().enumerate() {
+            let mut additional = script
+                .tags(path, name, kind, &tags)
+                .await
+                .with_context(|| format!("Scan plugin {}", file.display()))?;
+            for tag in &mut additional {
+                tag.plugin_priority = index as i32;
+            }
+            tags.extend(additional);
+        }
+        Ok(tags)
+    }
+}
+
+async fn config_paths(path: &Path) -> Result<Vec<PathBuf>> {
+    ensure!(
+        path.is_absolute(),
+        "GALLERY_SCAN_PLUGINS_CONFIG must be an absolute path"
+    );
+    let dir = path
+        .parent()
+        .context("Scan plugin configuration has no parent directory")?;
+    let mut bytes = Vec::new();
+    File::open(path)
+        .await
+        .with_context(|| {
+            format!(
+                "Could not open scan plugin configuration {}",
+                path.display()
+            )
+        })?
+        .take(CONFIG_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    ensure!(
+        bytes.len() as u64 <= CONFIG_LIMIT,
+        "Scan plugin configuration exceeds 64 KiB"
+    );
+    let config: PluginConfig =
+        serde_json::from_slice(&bytes).context("Invalid scan plugin configuration JSON")?;
+    ensure!(
+        config.plugins.len() <= MAX_PLUGINS,
+        "Configure at most 16 scan plugins"
+    );
+    config
+        .plugins
+        .into_iter()
+        .map(|file| {
+            ensure!(
+                !file.as_os_str().is_empty(),
+                "Scan plugin paths must not be empty"
+            );
+            Ok(dir.join(file))
+        })
+        .collect()
+}
+
+async fn read_script(path: &Path) -> Result<Vec<u8>> {
+    ensure!(
+        path.is_absolute(),
+        "GALLERY_TAG_SCRIPT must be an absolute path"
+    );
+    let mut source = Vec::new();
+    File::open(path)
+        .await
+        .with_context(|| format!("Could not open Lua tag script {}", path.display()))?
+        .take(SCRIPT_LIMIT + 1)
+        .read_to_end(&mut source)
+        .await?;
+    ensure!(
+        source.len() as u64 <= SCRIPT_LIMIT,
+        "Lua tag script exceeds 256 KiB"
+    );
+    Ok(source)
 }
 
 impl TagScript {
-    pub(super) async fn load(path: &Path, root: &Path) -> Result<Self> {
-        ensure!(
-            path.is_absolute(),
-            "GALLERY_TAG_SCRIPT must be an absolute path"
-        );
-        let mut source = Vec::new();
-        File::open(path)
-            .await
-            .with_context(|| format!("Could not open Lua tag script {}", path.display()))?
-            .take(SCRIPT_LIMIT + 1)
-            .read_to_end(&mut source)
-            .await?;
-        ensure!(
-            source.len() as u64 <= SCRIPT_LIMIT,
-            "Lua tag script exceeds 256 KiB"
-        );
-        let library = Library::open(root)
-            .await
-            .context("Could not open the media library for Lua")?;
-        Self::compile(&source, library).await
-    }
-
     async fn compile(source: &[u8], library: Library) -> Result<Self> {
         let lua = Lua::new_with(
             StdLib::STRING | StdLib::TABLE | StdLib::MATH | StdLib::UTF8,
@@ -103,11 +217,27 @@ impl TagScript {
         )
     }
 
-    pub(super) async fn tags(&self, path: &str, name: &str, kind: &str) -> Result<Vec<Tag>> {
+    async fn tags(&self, path: &str, name: &str, kind: &str, previous: &[Tag]) -> Result<Vec<Tag>> {
         let media = self.lua.create_table()?;
         media.set("path", path)?;
         media.set("name", name)?;
         media.set("kind", kind)?;
+        let mut seen = HashSet::new();
+        media.set(
+            "tags",
+            self.lua.create_sequence_from(
+                previous
+                    .iter()
+                    .filter(|tag| seen.insert((tag.namespace.as_str(), tag.key.as_str())))
+                    .map(|tag| {
+                        if tag.namespace.is_empty() {
+                            tag.name.clone()
+                        } else {
+                            format!("{}::{}", tag.namespace, tag.name)
+                        }
+                    }),
+            )?,
+        )?;
         self.library.reset_budget();
         Self::limit_instructions(&self.lua)?;
         let values = self
@@ -151,6 +281,7 @@ impl TagScript {
                 name: name.into(),
                 key: format!("name:{}", name.to_lowercase()),
                 image,
+                plugin_priority: 0,
             });
         }
         ensure!(tags.len() == length, "Lua tags must be a dense array");

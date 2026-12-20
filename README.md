@@ -18,7 +18,7 @@ After signing in to a new catalog, check the media source under **Initial setup*
 
 The catalog binds to the source ID when you complete setup. Existing catalogs that already have a source binding retain it and skip setup. Use a separate catalog for a different library. If you use a network share and the host remounts it after an outage, recreate the gallery containers if they still see the previous mount.
 
-An optional Lua script can assign tags during scans. See [Lua tag scripts](docs/scan-plugins.md) for configuration and the API.
+Optional Lua plugins can assign tags during scans. See [Lua scan plugins](docs/scan-plugins.md) for configuration and the API.
 
 ## Organize your library
 

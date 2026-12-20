@@ -29,6 +29,7 @@ struct Settings {
     secure_cookie: bool,
     scan_interval: Duration,
     tag_script: Option<PathBuf>,
+    scan_plugins_config: Option<PathBuf>,
     workers: usize,
 }
 
@@ -94,6 +95,10 @@ async fn start(role: &str, read: impl Fn(&str) -> Result<String, env::VarError>)
             secure_cookie: setting("GALLERY_SECURE_COOKIE", "false").parse()?,
             scan_interval: Duration::from_secs(setting("GALLERY_SCAN_SECONDS", "21600").parse()?),
             tag_script: read("GALLERY_TAG_SCRIPT")
+                .ok()
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from),
+            scan_plugins_config: read("GALLERY_SCAN_PLUGINS_CONFIG")
                 .ok()
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from),

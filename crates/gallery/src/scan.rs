@@ -2,7 +2,7 @@ mod plugin;
 
 use crate::State;
 use anyhow::{Context, Result, ensure};
-use plugin::{Tag, TagScript};
+use plugin::{Tag, TagScripts};
 use sqlx::{Connection, PgConnection, Row};
 use std::{
     path::{Component, Path},
@@ -138,10 +138,25 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
          INSERT INTO scan_dirs (scan_id,path) SELECT id,'' FROM started",
     ).bind(id).execute(&mut *connection).await?;
 
-    let script = match state.settings.tag_script.as_deref() {
-        Some(path) => Some(TagScript::load(path, &state.settings.source).await?),
-        None => None,
-    };
+    let scripts = TagScripts::load(
+        state.settings.scan_plugins_config.as_deref(),
+        state.settings.tag_script.as_deref(),
+        &state.settings.source,
+    )
+    .await?;
+    let pinned = sqlx::query(
+        "UPDATE scans SET lua_revision=COALESCE(lua_revision,$2)
+         WHERE id=$1 AND (lua_revision IS NULL OR lua_revision=$2)",
+    )
+    .bind(id)
+    .bind(&scripts.revision)
+    .execute(&mut *connection)
+    .await?;
+    ensure!(
+        pinned.rows_affected() == 1,
+        "Scan plugins changed during an interrupted scan. Start a new scan."
+    );
+    let script = scripts.active().then_some(&scripts);
     while let Some(path) = sqlx::query_scalar::<_, String>(
         "SELECT path FROM scan_dirs WHERE scan_id=$1 ORDER BY path LIMIT 1",
     )
@@ -150,13 +165,13 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
     .await?
     {
         check_source(state).await?;
-        visit(state, connection, id, &path, script.as_ref())
+        visit(state, connection, id, &path, script)
             .await
             .with_context(|| format!("Could not finish scanning directory {path}"))?;
     }
     check_source(state).await?;
     let mut tx = connection.begin().await?;
-    if let Some(script) = script.as_ref() {
+    if let Some(script) = script {
         publish_lua_covers(&mut tx, id, script).await?;
         check_source(state).await?;
     }
@@ -175,7 +190,7 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
 async fn publish_lua_covers(
     connection: &mut PgConnection,
     scan: i64,
-    script: &TagScript,
+    script: &TagScripts,
 ) -> Result<()> {
     let mut after = 0i64;
     loop {
@@ -239,7 +254,7 @@ async fn visit(
     connection: &mut PgConnection,
     id: i64,
     path: &str,
-    script: Option<&TagScript>,
+    script: Option<&TagScripts>,
 ) -> Result<()> {
     let (person_id, album_id) = classify(connection, path).await?;
     let mut entries = if path.is_empty() {
@@ -421,7 +436,7 @@ async fn apply_lua_tags(
         .collect();
     sqlx::query(
         "WITH input AS (
-           SELECT * FROM jsonb_to_recordset($2::jsonb) AS a(path text,namespace text,name text,key text,image text)
+           SELECT * FROM jsonb_to_recordset($2::jsonb) AS a(path text,namespace text,name text,key text,image text,plugin_priority integer)
          ), tags_written AS (
            INSERT INTO tags(namespace,name,tag_key)
            SELECT DISTINCT ON (namespace,key) namespace,name,key FROM input
@@ -432,11 +447,14 @@ async fn apply_lua_tags(
            SELECT DISTINCT m.id AS media_id,t.id AS tag_id FROM input a
            JOIN media m ON m.path=a.path JOIN tags_written t ON (t.namespace,t.tag_key)=(a.namespace,a.key)
          ), covers AS (
-           INSERT INTO scan_lua_covers(scan_id,tag_id,path)
-           SELECT $3,t.id,min(a.image COLLATE \"C\") FROM input a
+           INSERT INTO scan_lua_covers(scan_id,tag_id,path,plugin_priority)
+           SELECT DISTINCT ON (t.id) $3,t.id,a.image,a.plugin_priority FROM input a
            JOIN tags_written t ON (t.namespace,t.tag_key)=(a.namespace,a.key)
-           WHERE a.image IS NOT NULL GROUP BY t.id
-           ON CONFLICT(scan_id,tag_id) DO UPDATE SET path=least(scan_lua_covers.path COLLATE \"C\",excluded.path COLLATE \"C\")
+           WHERE a.image IS NOT NULL ORDER BY t.id,a.plugin_priority DESC,a.image COLLATE \"C\"
+           ON CONFLICT(scan_id,tag_id) DO UPDATE SET path=excluded.path, plugin_priority=excluded.plugin_priority
+             WHERE excluded.plugin_priority>scan_lua_covers.plugin_priority OR
+               (excluded.plugin_priority=scan_lua_covers.plugin_priority AND
+                excluded.path COLLATE \"C\"<scan_lua_covers.path COLLATE \"C\")
          ), stale AS (
            DELETE FROM media_tags mt USING media m
            WHERE mt.media_id=m.id AND m.path=ANY($1) AND mt.lua_managed
