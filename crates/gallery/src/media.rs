@@ -96,7 +96,14 @@ pub async fn preview(state: &State, id: i64, version: i64, variant: &str) -> Res
 }
 
 pub async fn run(state: State) -> Result<()> {
-    fs::create_dir_all(&state.settings.cache).await?;
+    fs::create_dir_all(&state.settings.cache)
+        .await
+        .with_context(|| {
+            format!(
+                "Could not create preview cache {}",
+                state.settings.cache.display()
+            )
+        })?;
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..state.settings.workers {
         // Clone the cheap Arc/PgPool-backed State handle so each spawned
@@ -176,8 +183,15 @@ async fn next(state: &State) -> Result<bool> {
         let _ = fs::remove_file(&temporary).await;
         return Ok(true);
     }
-    let bytes = i64::try_from(fs::metadata(&temporary).await?.len())?;
-    fs::rename(&temporary, &output).await?;
+    let bytes = i64::try_from(
+        fs::metadata(&temporary)
+            .await
+            .with_context(|| format!("Could not read temporary preview {}", temporary.display()))?
+            .len(),
+    )?;
+    fs::rename(&temporary, &output)
+        .await
+        .with_context(|| format!("Could not publish preview {}", output.display()))?;
     sqlx::query(
         "INSERT INTO cached_previews(media_id,version,variant,bytes) VALUES($1,$2,$3,$4)
          ON CONFLICT(media_id,version,variant) DO UPDATE SET bytes=excluded.bytes,touched=now()",
@@ -207,9 +221,16 @@ async fn next(state: &State) -> Result<bool> {
 }
 
 async fn render(state: &State, job: &Job, output: &Path) -> Result<Option<serde_json::Value>> {
-    let input = scan::safe_path(state, &job.path).await?;
+    let input = scan::safe_path(state, &job.path)
+        .await
+        .with_context(|| format!("Could not access original {}", job.path))?;
     let parent = output.parent().context("Preview directory is missing")?;
-    fs::create_dir_all(parent).await?;
+    fs::create_dir_all(parent).await.with_context(|| {
+        format!(
+            "Could not create preview cache directory {}",
+            parent.display()
+        )
+    })?;
     let pixels = if job.variant == "large" {
         "1600"
     } else {
@@ -223,7 +244,8 @@ async fn render(state: &State, job: &Job, output: &Path) -> Result<Option<serde_
                 .arg(output)
                 .arg(&input),
         )
-        .await?;
+        .await
+        .context("Could not render image preview")?;
         return Ok(None);
     }
     let scale = format!("scale={pixels}:{pixels}:force_original_aspect_ratio=decrease");
@@ -244,7 +266,8 @@ async fn render(state: &State, job: &Job, output: &Path) -> Result<Option<serde_
             ])
             .arg(output),
     )
-    .await?;
+    .await
+    .context("Could not render video preview")?;
     if job.variant != "grid" {
         return Ok(None);
     }

@@ -12,10 +12,10 @@ Compose pulls `chr1st0ph3rgg/lichtwerk:latest` for the web service, indexer, and
 
 1. Download [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example) into the same directory on the Docker host.
 2. Copy `.env.example` to `.env` and set `GALLERY_DB_PASSWORD`. Set `GALLERY_ADMIN_PASSWORD` if you want a login. Leave it empty for direct access on your private network. Use `.env` for application settings and credentials. Configure Docker images, ports, users, and host paths in `compose.yaml`.
-3. Edit the host paths in `compose.yaml`. Set `x-originals.source` to your media directory, `x-cache.source` to the preview cache directory, and the database volume's `source` to the PostgreSQL data directory. Put the preview cache and database on persistent storage, preferably an SSD. Compose creates these directories if they are missing. PostgreSQL manages its data directory permissions. The account in `x-app.user` needs read access to the media directory and write access to the preview cache. If Docker creates the cache with root ownership, grant that account write access once.
+3. Set `x-originals.source` to your media directory and the database volume's `source` to your PostgreSQL data directory. The account in `x-app.user` needs read access to the media directory. Docker creates and initializes the `previews` volume, and PostgreSQL manages its data directory permissions.
 4. Run `docker compose up -d` from that directory. Open the configured port on the Docker host, normally `3000`, and sign in if you set an admin password.
 
-Compose mounts the media directory read-only at `/media/originals` and the preview cache at `/var/cache/gallery`. Change the host port under `services.web.ports` if needed.
+Compose mounts the media directory read-only at `/media/originals` and the `previews` volume at `/var/cache/gallery`. Change the host port under `services.web.ports` if needed.
 
 You can optionally manage the Compose stack through Dockge using the same `compose.yaml` and `.env`.
 
@@ -50,10 +50,14 @@ Add `- *originals-m2` after `- *originals` for each of the three services. Licht
 
 ### Update
 
+When adopting a newer example Compose file for an existing installation, carry over the media and PostgreSQL bind mount sources from your current file. PostgreSQL uses the directory specified by the database mount for its catalog.
+
 ```bash
 docker compose pull
 docker compose up -d
 ```
+
+If your Compose file still bind-mounts the preview cache, copy the `x-cache` and top-level `volumes` sections from the current example to switch to the Docker-managed cache. Lichtwerk regenerates previews as needed. If jobs already failed, use **Import → Preview failures → Retry** once after recreating the containers.
 
 Set `x-app.image` in `compose.yaml` to an exact version or digest to control which image Compose pulls. GitHub Actions publishes `latest` after CI passes on `main`. Version tags such as `v0.1.0` publish images tagged `0.1.0`.
 

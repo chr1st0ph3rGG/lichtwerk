@@ -126,6 +126,33 @@ async fn worker_extracts_video_poster_and_metadata(db: PgPool) -> Result<()> {
 }
 
 #[sqlx::test]
+async fn preview_failure_identifies_the_cache_directory(db: PgPool) -> Result<()> {
+    let g = gallery_with_empty_queue(db).await?;
+    let id = g.id("2.jpg").await?;
+    let output = preview_path(&g.state, id, 1, "grid");
+    let bucket = output.parent().expect("cache bucket");
+    fs::create_dir_all(&g.state.settings.cache)?;
+    // A file at the bucket path prevents directory creation for any test user.
+    fs::write(bucket, b"")?;
+
+    preview(&g.state, id, 1, "grid").await?;
+    assert!(next(&g.state).await?);
+    let error: String = sqlx::query_scalar("SELECT error FROM previews WHERE media_id=$1")
+        .bind(id)
+        .fetch_one(&g.state.db)
+        .await?;
+    assert!(
+        error.starts_with("Could not create preview cache directory"),
+        "{error}"
+    );
+    assert!(
+        error.contains(bucket.to_str().expect("UTF-8 test path")),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[sqlx::test]
 async fn corrupt_media_retries_then_stops(db: PgPool) -> Result<()> {
     let g = gallery_with_empty_queue(db).await?;
     let id = g.id("2.jpg").await?;

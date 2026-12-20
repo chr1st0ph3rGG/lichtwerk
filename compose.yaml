@@ -17,18 +17,16 @@ x-settings: &settings
 
 x-originals: &originals
   type: bind
-  source: /srv/gallery/media
+  source: /srv/lichtwerk/media
   target: /media/originals
   read_only: true
   bind:
     create_host_path: false
 
 x-cache: &cache
-  type: bind
-  source: /srv/gallery/previews
+  type: volume
+  source: previews
   target: /var/cache/gallery
-  bind:
-    create_host_path: true
 
 services:
   db:
@@ -40,7 +38,7 @@ services:
       POSTGRES_PASSWORD: ${GALLERY_DB_PASSWORD:?Set GALLERY_DB_PASSWORD}
     volumes:
       - type: bind
-        source: /srv/gallery/postgres
+        source: /srv/lichtwerk/postgres
         target: /var/lib/postgresql/data
         bind:
           create_host_path: true
@@ -85,3 +83,6 @@ services:
     volumes:
       - *originals
       - *cache
+
+volumes:
+  previews:
