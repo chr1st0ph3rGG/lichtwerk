@@ -35,7 +35,13 @@ except urllib.error.HTTPError as error:
     assert json.load(error)["code"] == "sign_in_required"
 
 call("/api/login", {"password": os.environ.get("TEST_PASSWORD", "test-only-gallery-password")})
-call("/api/scan", {})
+assert call("/api/status")["setup_complete"] is False
+try:
+    call("/api/scan", {})
+    raise AssertionError("Scan accepted before initial setup")
+except urllib.error.HTTPError as error:
+    assert error.code == 409, error.code
+assert call("/api/setup", {})["setup_complete"] is True
 page = until("/api/media", lambda data: len(data["items"]) == 3)
 ids = {item["name"]: item["id"] for item in page["items"]}
 assert len(ids) == 3

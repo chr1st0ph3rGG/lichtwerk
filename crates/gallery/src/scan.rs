@@ -36,15 +36,40 @@ async fn check_marker(state: &State) -> Result<()> {
     Ok(())
 }
 
-pub async fn queue(state: &State) -> Result<i64> {
-    let id = sqlx::query_scalar(
+pub async fn is_configured<'e>(state: &State, db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_identity WHERE identifier=$1)")
+        .bind(&state.settings.source_id)
+        .fetch_one(db)
+        .await
+}
+
+pub async fn complete_setup(state: &State) -> sqlx::Result<bool> {
+    let mut tx = state.db.begin().await?;
+    let inserted = sqlx::query(
+        "INSERT INTO source_identity(identifier) VALUES ($1) ON CONFLICT(singleton) DO NOTHING",
+    )
+    .bind(&state.settings.source_id)
+    .execute(&mut *tx)
+    .await?;
+
+    if inserted.rows_affected() == 0 {
+        return is_configured(state, &mut *tx).await;
+    }
+
+    // Publish the source binding and first job together, even in manual scan mode.
+    queue(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+pub async fn queue<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
         "INSERT INTO scans DEFAULT VALUES
          ON CONFLICT ((1)) WHERE state IN ('queued','running')
          DO UPDATE SET state = scans.state RETURNING id",
     )
-    .fetch_one(&state.db)
-    .await?;
-    Ok(id)
+    .fetch_one(db)
+    .await
 }
 
 pub async fn run(state: State) -> Result<()> {
@@ -57,6 +82,9 @@ pub async fn run(state: State) -> Result<()> {
 }
 
 async fn tick(state: &State) -> Result<()> {
+    if !is_configured(state, &state.db).await? {
+        return Ok(());
+    }
     let mut connection = state.db.acquire().await?.detach();
     let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
         .bind(SCAN_LOCK)
@@ -76,7 +104,7 @@ async fn tick(state: &State) -> Result<()> {
         .fetch_one(&mut connection)
         .await?;
         if age.is_none_or(|value| value >= state.settings.scan_interval.as_secs_f64()) {
-            active = Some(queue(state).await?);
+            active = Some(queue(&mut connection).await?);
         }
     }
     if let Some(id) = active
@@ -100,17 +128,6 @@ async fn tick(state: &State) -> Result<()> {
 
 async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<()> {
     check_source(state).await?;
-    let identifier: String = sqlx::query_scalar(
-        "INSERT INTO source_identity(identifier) VALUES ($1) ON CONFLICT(singleton)
-         DO UPDATE SET identifier=source_identity.identifier RETURNING identifier",
-    )
-    .bind(&state.settings.source_id)
-    .fetch_one(&mut *connection)
-    .await?;
-    ensure!(
-        identifier == state.settings.source_id,
-        "The catalog belongs to another media source"
-    );
     // The initial directory and running state are committed together.
     sqlx::query(
         "WITH started AS (UPDATE scans SET state='running' WHERE id=$1 AND state='queued' RETURNING id)
@@ -335,6 +352,7 @@ pub async fn status(state: &State) -> Result<serde_json::Value> {
             })
         },
     );
+    status["setup_complete"] = is_configured(state, &state.db).await?.into();
     status["source_online"] = check_source(state).await.is_ok().into();
     Ok(status)
 }

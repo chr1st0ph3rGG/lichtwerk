@@ -26,6 +26,13 @@ impl Drop for Gallery {
 
 impl Gallery {
     pub(crate) async fn new(db: PgPool) -> Result<Self> {
+        let gallery = Self::unconfigured(db).await?;
+        assert_eq!(gallery.post("/api/setup", json!({})).await?.status(), 200);
+        tick(&gallery.state).await?;
+        Ok(gallery)
+    }
+
+    async fn unconfigured(db: PgPool) -> Result<Self> {
         let root = std::env::temp_dir().join(format!("lichtwerk-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
         let state = State {
@@ -61,7 +68,6 @@ impl Gallery {
         ] {
             fs::write(source.join(file), b"0123456789")?;
         }
-        gallery.rescan().await?;
         let login = gallery
             .post("/api/login", json!({"password":"test-password"}))
             .await?;
@@ -76,7 +82,7 @@ impl Gallery {
     }
 
     async fn rescan(&self) -> Result<()> {
-        queue(&self.state).await?;
+        queue(&self.state.db).await?;
         tick(&self.state).await
     }
 
@@ -303,10 +309,10 @@ async fn replaced_file_keeps_tags_but_invalidates_preview(db: PgPool) -> Result<
 #[sqlx::test]
 async fn repeated_scan_requests_share_one_job(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
-    let (a, b) = tokio::try_join!(queue(&g.state), queue(&g.state))?;
+    let (a, b) = tokio::try_join!(queue(&g.state.db), queue(&g.state.db))?;
     assert_eq!(a, b);
     tick(&g.state).await?;
-    assert_ne!(queue(&g.state).await?, a);
+    assert_ne!(queue(&g.state.db).await?, a);
     Ok(())
 }
 
@@ -763,5 +769,59 @@ async fn retry_endpoint_restores_exhausted_preview_jobs(db: PgPool) -> Result<()
     );
     assert_eq!(g.get("/api/failures").await?, json!([]));
     assert_eq!(g.request(request()?).await?.status(), 202);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn fresh_catalog_waits_for_confirmed_setup(db: PgPool) -> Result<()> {
+    let mut g = Gallery::unconfigured(db).await?;
+    Arc::get_mut(&mut g.state.settings)
+        .expect("fixture owns settings")
+        .scan_interval = Duration::from_secs(60);
+    tick(&g.state).await?;
+    let status = g.get("/api/status").await?;
+    assert_eq!(status["setup_complete"], false);
+    assert_eq!(status["source_online"], true);
+    assert_eq!(status["state"], "idle");
+    assert_eq!(g.post("/api/scan", json!({})).await?.status(), 409);
+    assert_eq!(g.get("/api/media").await?["items"], json!([]));
+
+    let (a, b) = tokio::try_join!(
+        g.post("/api/setup", json!({})),
+        g.post("/api/setup", json!({})),
+    )?;
+    assert_eq!(a.status(), 200);
+    assert_eq!(b.status(), 200);
+    assert_eq!(g.get("/api/status").await?["state"], "queued");
+    // A fresh worker state observes the persisted approval and queued job.
+    let restarted = g.state.clone();
+    tick(&restarted).await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    assert_eq!(g.post("/api/setup", json!({})).await?.status(), 200);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM scans")
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!(count, 1);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn setup_rejects_unavailable_or_conflicting_source(db: PgPool) -> Result<()> {
+    let g = Gallery::unconfigured(db).await?;
+    let marker = g.state.settings.source.join(".gallery-source-id");
+    fs::write(&marker, "wrong-marker")?;
+    let response = g.post("/api/setup", json!({})).await?;
+    assert_eq!(response.status(), 409);
+    assert_eq!(decode(response).await?["code"], "setup_source_unavailable");
+    assert_eq!(g.get("/api/status").await?["setup_complete"], false);
+
+    fs::write(&marker, "fixture")?;
+    sqlx::query("INSERT INTO source_identity(identifier) VALUES ('old-nas')")
+        .execute(&g.state.db)
+        .await?;
+    let response = g.post("/api/setup", json!({})).await?;
+    assert_eq!(response.status(), 409);
+    assert_eq!(decode(response).await?["code"], "source_mismatch");
+    assert_eq!(g.get("/api/status").await?["state"], "idle");
     Ok(())
 }

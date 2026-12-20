@@ -12,7 +12,7 @@ const options = {
   albums: [],
 };
 
-function mockGallery({ signedIn = true } = {}) {
+function mockGallery({ signedIn = true, setupComplete = true, sourceOnline = true } = {}) {
   const requests = [];
   const fetch = vi.fn(async (path, init) => {
     const { pathname, searchParams } = new URL(path, 'http://localhost');
@@ -27,7 +27,10 @@ function mockGallery({ signedIn = true } = {}) {
       case '/api/options':
         return Response.json(options);
       case '/api/status':
-        return Response.json({ state: 'done' });
+        return Response.json({ state: 'done', setup_complete: setupComplete, source_online: sourceOnline });
+      case '/api/setup':
+        setupComplete = true;
+        return Response.json({ setup_complete: true });
       case '/api/media':
         if (searchParams.has('before')) return Response.json({ items: [last], next: null });
         if (searchParams.get('kind') === 'video') return Response.json({ items: [last], next: null });
@@ -122,4 +125,30 @@ test('shows a rejected login and enters the gallery after a successful retry', a
   await user.type(password, 'valid-password');
   await user.click(button('Sign in'));
   expect(await screen.findByRole('heading', { name: 'All media' })).toBeTruthy();
+});
+
+test('waits for confirmation before starting the first scan', async () => {
+  const requests = mockGallery({ setupComplete: false });
+  const user = userEvent.setup();
+  render(App);
+
+  await screen.findByRole('heading', { name: 'Initial setup' });
+  expect(requests.some(entry => ['/api/setup', '/api/scan', '/api/media'].includes(entry.pathname))).toBe(false);
+  await user.click(await screen.findByRole('button', { name: 'Start first scan' }));
+  await screen.findByRole('heading', { name: 'All media' });
+  const starts = requests.filter(entry => entry.pathname === '/api/setup');
+  expect(starts).toHaveLength(1);
+  expect(starts[0].init.method).toBe('POST');
+  expect(requests.some(entry => entry.pathname === '/api/scan')).toBe(false);
+});
+
+test('disables confirmation when the NAS is offline', async () => {
+  const requests = mockGallery({ setupComplete: false, sourceOnline: false });
+  const user = userEvent.setup();
+  render(App);
+
+  const start = await screen.findByRole('button', { name: 'Start first scan' });
+  expect(start.disabled).toBe(true);
+  await user.click(start);
+  expect(requests.some(entry => entry.pathname === '/api/setup')).toBe(false);
 });

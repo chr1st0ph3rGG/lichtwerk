@@ -57,6 +57,7 @@
   let mobileMenu = $state(false);
   let controller;
 
+  const setupComplete = $derived(scan?.setup_complete === true);
   const albumMode = $derived((page === 'albums' && !album) || (page === 'people' && profile && !album && profileMode === 'albums'));
   const activeTag = $derived(album ?? openedTag ?? profile);
   const isGallery = $derived(page === 'media' || page === 'albums' || !!profile || !!openedTag);
@@ -107,6 +108,7 @@
     try {
       await api('/logout', { body: {} });
       auth = 'signed-out';
+      scan = null;
       selected = null;
       stopSelecting();
     } catch (cause) { error = cause.message; }
@@ -168,7 +170,7 @@
   }
 
   $effect(() => {
-    if (auth !== 'active' || !isGallery) return;
+    if (auth !== 'active' || !setupComplete || !isGallery) return;
     const path = (albumMode ? '/albums?' : '/media?') + searchParams(false);
     clearSelection();
     const timer = setTimeout(() => load(false, path), query ? 220 : 0);
@@ -345,6 +347,16 @@
     } else if (tags.length < 12) { tags = [...tags, tag]; }
   }
 
+  async function completeSetup() {
+    scanBusy = true;
+    error = '';
+    try {
+      await api('/setup', { body: {} });
+      await refreshStatus();
+    } catch (cause) { error = cause.message; }
+    finally { scanBusy = false; }
+  }
+
   async function scanNow() {
     scanBusy = true;
     try {
@@ -377,6 +389,24 @@
       {#if loginError}<p class="error" role="alert">{loginError}</p>{/if}
       <button class="primary" disabled={loginBusy}>{loginBusy ? text.signingIn : text.signIn}</button>
     </form>
+  </main>
+{:else if !setupComplete}
+  <main class="login-layout">
+    <section class="login-card" aria-labelledby="setup-title">
+      <img src="/mark.svg" alt="" width="50" height="50" />
+      <h1 id="setup-title">{scan ? text.initialSetup : text.loadingApp}</h1>
+      {#if scan}
+        <p>{text.setupHelp}</p>
+        <p role="status">{scan.source_online ? text.nasConnected : text.setupMountHelp}</p>
+        <button class="primary" disabled={scanBusy || !scan.source_online} onclick={completeSetup}>
+          {scanBusy ? text.loading : text.completeSetup}
+        </button>
+      {:else}
+        <p role="status">{text.checkStatus}</p>
+      {/if}
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
+      <button class="secondary" onclick={logout}>{text.signOut}</button>
+    </section>
   </main>
 {:else}
   <header class="topbar">

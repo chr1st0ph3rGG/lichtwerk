@@ -84,6 +84,7 @@ pub(crate) fn router(state: State) -> Router {
         .route("/tags/{id}/order", post(order_tag))
         .route("/status", get(status))
         .route("/scan", post(start_scan))
+        .route("/setup", post(complete_setup))
         .route("/failures", get(failures))
         .route("/retry-previews", post(retry_previews))
         .route("/{target}/{id}/label", get(labels).post(label))
@@ -458,10 +459,33 @@ async fn status(AppState(state): AppState<State>) -> Api<Json<Value>> {
     Ok(Json(scan::status(&state).await.map_err(internal)?))
 }
 
+async fn complete_setup(AppState(state): AppState<State>) -> Api<Json<Value>> {
+    scan::check_source(&state).await.map_err(|_| {
+        Error(
+            StatusCode::CONFLICT,
+            "setup_source_unavailable",
+            "Check the NAS mount and its source marker before starting the first scan",
+        )
+    })?;
+    if !scan::complete_setup(&state).await? {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "source_mismatch",
+            "The catalog belongs to another media source",
+        ));
+    }
+    Ok(Json(json!({"setup_complete": true})))
+}
+
 async fn start_scan(AppState(state): AppState<State>) -> Api<Json<Value>> {
-    Ok(Json(
-        json!({"id":scan::queue(&state).await.map_err(internal)?}),
-    ))
+    if !scan::is_configured(&state, &state.db).await? {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "setup_required",
+            "Complete initial setup before scanning",
+        ));
+    }
+    Ok(Json(json!({"id":scan::queue(&state.db).await?})))
 }
 
 async fn failures(AppState(state): AppState<State>) -> Api<Json<Value>> {

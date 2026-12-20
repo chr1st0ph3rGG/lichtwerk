@@ -14,9 +14,9 @@ Lichtwerk is a self-hosted gallery for photos and videos stored on a NAS. It use
 
 You can optionally manage the Compose stack through Dockge using the same `compose.yaml` and `.env`.
 
-The first scan starts automatically with the default interval. Start additional scans from **Import**. Set `GALLERY_SCAN_SECONDS=0` for manual scans. Set `GALLERY_SECURE_COOKIE=true` when serving the gallery through an HTTPS reverse proxy. The default configuration is for a private network.
+After signing in to a new catalog, check the NAS connection under **Initial setup** and choose **Start first scan**. The first scan runs after confirmation, including when `GALLERY_SCAN_SECONDS=0`. After setup, start additional scans from **Import** or use the configured interval. Set the interval to zero to disable scheduled scans. Set `GALLERY_SECURE_COOKIE=true` when serving the gallery through an HTTPS reverse proxy. The default configuration is for a private network.
 
-The catalog binds to the source ID on its first import. Use a separate catalog for a different library. If the Docker host remounts the share after an outage, recreate the gallery containers if they still see the previous mount.
+The catalog binds to the source ID when you complete setup. Existing catalogs that already have a source binding retain it and skip setup. Use a separate catalog for a different library. If the Docker host remounts the share after an outage, recreate the gallery containers if they still see the previous mount.
 
 ## Organize your library
 
