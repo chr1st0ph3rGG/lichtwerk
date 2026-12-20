@@ -21,7 +21,7 @@ The harness runs against a generated three-file library and a fresh PostgreSQL 1
 
 ## Run locally or in CI
 
-GitHub Actions runs [CI](../.github/workflows/ci.yml) for pull requests, pushes to main, and manual runs. The test job checks Rust formatting and unit tests, then runs the functional harness with PostgreSQL 17 and Chrome. A separate job validates Compose and builds the Docker image locally. Both jobs use disposable inputs. The Docker job keeps its build output local.
+GitHub Actions runs [CI](../.github/workflows/ci.yml) for pull requests, pushes to main, release tags, and manual runs. The test job checks Rust formatting and unit tests, then runs the functional harness with PostgreSQL 17 and Chrome. A separate job validates Compose and builds a local Docker image. These checks use disposable inputs. Eligible runs publish to Docker Hub after all checks pass.
 
 From the repository root, run the following commands as a non-root user. The harness stops its processes on exit and keeps logs in the printed directory. Set `HARNESS_WORK_ROOT` to an existing writable directory to collect artifacts. Use separate checkouts and ports for parallel runs.
 
@@ -81,7 +81,17 @@ GALLERY_DB_PASSWORD=test-only-db-password \
 docker build --tag lichtwerk:harness .
 ```
 
-For a runtime check, create a separate Compose project and a test-only environment file based on `.env.example`. Set `GALLERY_MEDIA_PATH` to a generated fixture directory and `GALLERY_DB_PATH` and `GALLERY_CACHE_PATH` to empty, writable host directories. Use `GALLERY_SOURCE_ID=fixture-library`, an unused `GALLERY_PORT`, and `GALLERY_SCAN_SECONDS=0`. Run `docker compose -p <test-project> --env-file <test-env> up -d --build` and run the same API and browser checks against that port. The template uses the image tag `lichtwerk:local` across projects. Build on a separate daemon when a production stack on that daemon uses the same tag.
+For a runtime check, create a separate Compose project and a test-only environment file based on `.env.example`. Set `GALLERY_MEDIA_PATH` to a generated fixture directory and `GALLERY_DB_PATH` and `GALLERY_CACHE_PATH` to empty, writable host directories. Use `GALLERY_SOURCE_ID=fixture-library`, an unused `GALLERY_PORT`, and `GALLERY_SCAN_SECONDS=0`. Use the locally built image and run the same API and browser checks against the test port.
+
+```bash
+GALLERY_IMAGE=lichtwerk:harness docker compose -p <test-project> --env-file <test-env> up -d --pull missing
+```
+
+## Docker Hub publishing
+
+The CI workflow publishes to `chr1st0ph3rgg/lichtwerk` after the API, frontend, and Docker checks pass on a push to `main` or a version tag such as `v0.1.0`. Maintain a GitHub Actions repository secret named `DOCKERHUB_TOKEN` with write access to that Docker Hub repository. A manual CI run on `main` also publishes, which allows bootstrapping after setting the secret.
+
+The workflow publishes both Linux AMD64 and ARM64 in one image reference. A successful `main` run updates `latest` and publishes a commit SHA tag. Version tags publish the version without the leading `v`. Pull request workflows run the checks with local build output.
 
 ## Diagnose failed runs
 

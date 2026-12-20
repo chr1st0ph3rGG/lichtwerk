@@ -2,25 +2,38 @@
 
 ![Lichtwerk gallery showing the media grid, filters, and tag navigation](docs/images/gallery.png)
 
-Lichtwerk is a self-hosted gallery for photos and videos in an existing media library. It uses Rust for the API, scanner, and preview worker, Svelte for the browser interface, and PostgreSQL for the catalog and job queue. The Rust web service serves the compiled Svelte files. Docker Compose builds the image and runs the services.
+Lichtwerk is a self-hosted gallery for photos and videos in an existing media library. It uses Rust for the API, scanner, and preview worker, Svelte for the browser interface, and PostgreSQL for the catalog and job queue. The Rust web service serves the compiled Svelte files. Docker Compose runs the services using the published Docker image.
 
 [GitHub repository](https://github.com/chr1st0ph3rGG/lichtwerk)
 
 ## Deploy with Docker Compose
 
-1. Place the project in the stack directory. The image build needs the Dockerfile and the source files in `crates/` and `web/`.
+Compose pulls `chr1st0ph3rgg/lichtwerk:latest` for the web service, indexer, and preview worker. The image is published for Linux AMD64 and ARM64. [Docker Hub](https://hub.docker.com/r/chr1st0ph3rgg/lichtwerk)
+
+1. Download [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example) into the same directory on the Docker host.
 2. Copy `.env.example` to `.env`. Set both passwords and configure paths from the Docker host's perspective. Point `GALLERY_MEDIA_PATH` at a local directory, an attached drive, or a mounted network share. The admin password must contain at least 12 characters.
 3. Create the PostgreSQL data directory and preview cache directory on persistent storage, preferably an SSD. The account identified by `GALLERY_UID` and `GALLERY_GID` needs read access to the media directory and write access to the preview cache. The PostgreSQL container manages its own data directory.
 4. Create a file named `.gallery-source-id` in the media root. Set its contents to the value of `GALLERY_SOURCE_ID`. The scanner uses this marker to detect missing or incorrect mounts. Compose mounts the media root read-only.
-5. Run `docker compose up -d --build` from the stack directory. Open the configured port on the Docker host, normally `3000`, and sign in using `GALLERY_ADMIN_PASSWORD`.
+5. Run `docker compose up -d` from that directory. Open the configured port on the Docker host, normally `3000`, and sign in using `GALLERY_ADMIN_PASSWORD`.
 
 You can optionally manage the Compose stack through Dockge using the same `compose.yaml` and `.env`.
+
+If access to the Docker Hub repository requires authentication, run `docker login` on the Docker host before pulling.
 
 After signing in to a new catalog, check the media source under **Initial setup** and choose **Start first scan**. The first scan runs after confirmation, including when `GALLERY_SCAN_SECONDS=0`. After setup, start additional scans from **Import** or use the configured interval. Set the interval to zero to disable scheduled scans. Set `GALLERY_SECURE_COOKIE=true` when serving the gallery through an HTTPS reverse proxy. The default configuration is for a private network.
 
 The catalog binds to the source ID when you complete setup. Existing catalogs that already have a source binding retain it and skip setup. Use a separate catalog for a different library. If you use a network share and the host remounts it after an outage, recreate the gallery containers if they still see the previous mount.
 
 Optional Lua plugins can assign tags during scans. See [Lua scan plugins](docs/scan-plugins.md) for configuration and the API.
+
+### Update
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+Set `GALLERY_IMAGE` in `.env` to an exact version or digest to control which image Compose pulls. GitHub Actions publishes `latest` after CI passes on `main`. Version tags such as `v0.1.0` publish images tagged `0.1.0`.
 
 ## Organize your library
 

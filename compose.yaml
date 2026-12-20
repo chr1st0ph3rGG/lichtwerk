@@ -1,8 +1,7 @@
 name: lichtwerk
 
 x-app: &app
-  image: lichtwerk:local
-  pull_policy: never
+  image: ${GALLERY_IMAGE:-chr1st0ph3rgg/lichtwerk:latest}
   restart: unless-stopped
   init: true
   user: "${GALLERY_UID:-1000}:${GALLERY_GID:-1000}"
@@ -54,7 +53,6 @@ services:
 
   web:
     <<: *app
-    build: .
     command: ["web"]
     ports:
       - "${GALLERY_PORT:-3000}:3000"
