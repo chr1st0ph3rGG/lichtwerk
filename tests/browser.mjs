@@ -58,7 +58,8 @@ try {
       if (route.request().method() === 'GET') await pendingDescription;
       await route.continue();
     };
-    await page.route(tagDetails, delayDescription);
+    // Intercept only the initial GET. Let Playwright remove the handler after it is handled.
+    await page.route(tagDetails, delayDescription, { times: 1 });
     const requested = page.waitForRequest(request => request.method() === 'GET' && tagDetails(new URL(request.url())));
     const description = dialog.getByLabel('Description', { exact: true });
     const saveDescription = dialog.getByRole('button', { name: 'Save description' });
@@ -70,7 +71,6 @@ try {
       assert.equal(await saveDescription.isDisabled(), true);
     } finally {
       releaseDescription();
-      await page.unroute(tagDetails, delayDescription);
     }
     await page.waitForFunction(() => document.getElementById('tag-description')?.value === 'Notes for this collection');
     await description.fill('Updated from Chromium');
