@@ -32,12 +32,13 @@ h1, h2, h3, p { margin: 0; }
   display: inline-flex; gap: 11px; align-items: center; background: none;
   border: 0; padding: 0; font-size: 20px; font-weight: 720; letter-spacing: -.06em;
 }
-.topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 15px; }
+.topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 15px; min-width: 0; }
 .connection {
   border: 1px solid var(--line); border-radius: 999px; background: #f8faf8;
-  padding: 6px 12px; display: flex; align-items: center; gap: 7px;
+  padding: 6px 12px; display: flex; align-items: center; gap: 7px; min-width: 0;
   color: #43574a; font-size: 12px; font-weight: 650;
 }
+.connection-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .connection-dot { width: 7px; height: 7px; border-radius: 50%; background: #5a916d; }
 .connection.offline .connection-dot { background: #b96332; }
 .icon-button {
