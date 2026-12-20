@@ -612,16 +612,15 @@ async fn preview(
     Path((id, version, variant)): Path<(i64, i64, String)>,
     request: Request,
 ) -> Api<Response> {
-    if !matches!(variant.as_str(), "grid" | "large" | "animated") {
+    let video_frame = media::video_frame_index(&variant).is_some();
+    if !video_frame && !matches!(variant.as_str(), "grid" | "large") {
         return Err(missing());
     }
     let source = media::source(&state, id)
         .await?
         .filter(|source| source.version == version)
         .ok_or_else(missing)?;
-    if (source.kind == "video" && variant == "large")
-        || (source.kind != "video" && variant == "animated")
-    {
+    if (source.kind == "video" && variant == "large") || (source.kind != "video" && video_frame) {
         return Err(missing());
     }
     let path = match media::preview(&state, id, version, &variant)

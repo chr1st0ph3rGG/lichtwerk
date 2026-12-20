@@ -579,7 +579,7 @@ async fn flush(
            DELETE FROM previews p USING imported i WHERE p.media_id=i.id AND p.version<>i.version
          )
          INSERT INTO previews (media_id,version,variant)
-         SELECT id,version,CASE WHEN kind='video' THEN 'animated' ELSE 'grid' END FROM imported i
+         SELECT id,version,CASE WHEN kind='video' THEN 'video-start' ELSE 'grid' END FROM imported i
          WHERE NOT EXISTS (SELECT 1 FROM media m WHERE m.id=i.id AND m.version=i.version)
          ON CONFLICT DO NOTHING",
     ).bind(paths).bind(names).bind(kinds).bind(sizes).bind(times).bind(keys)

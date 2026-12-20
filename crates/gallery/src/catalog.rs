@@ -55,6 +55,7 @@ pub struct DirectoryEntry {
     media_count: Option<i64>,
     album_count: Option<i64>,
     video_count: Option<i64>,
+    image_count: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -301,11 +302,13 @@ pub async fn directory(state: &State, filter: Filter) -> sqlx::Result<Page<Direc
         .push_bind(i64::from(limit + 1));
     builder
         .push(
-            "), video_counts AS (
-               SELECT r.tag_id,count(*) AS total
+            "), person_media_counts AS (
+               SELECT r.tag_id,
+                      count(*) FILTER (WHERE m.kind='video') AS videos,
+                      count(*) FILTER (WHERE m.kind='image') AS images
                FROM page p JOIN media_tags r ON r.tag_id=p.id
                JOIN media m ON m.id=r.media_id
-               WHERE p.namespace='person' AND m.available AND m.kind='video'
+               WHERE p.namespace='person' AND m.available
                GROUP BY r.tag_id
              ) SELECT a.*, CASE WHEN a.namespace='album' THEN (",
         )
@@ -316,8 +319,9 @@ pub async fn directory(state: &State, filter: Filter) -> sqlx::Result<Page<Direc
                SELECT count(*) FROM tag_links r JOIN tags t ON t.id=r.owner_tag_id
                WHERE r.tag_id=a.id AND t.namespace='album'
              ) END AS album_count,
-             CASE WHEN a.namespace='person' THEN COALESCE(v.total,0) END AS video_count
-             FROM page a LEFT JOIN video_counts v ON v.tag_id=a.id ORDER BY a.name,a.id",
+             CASE WHEN a.namespace='person' THEN COALESCE(c.videos,0) END AS video_count,
+             CASE WHEN a.namespace='person' THEN COALESCE(c.images,0) END AS image_count
+             FROM page a LEFT JOIN person_media_counts c ON c.tag_id=a.id ORDER BY a.name,a.id",
         );
     let mut items: Vec<DirectoryEntry> = builder.build_query_as().fetch_all(&state.db).await?;
     let next = if items.len() > limit as usize {

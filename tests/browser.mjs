@@ -106,7 +106,11 @@ try {
   await page.getByRole('button', { name: 'Person A', exact: false }).first().waitFor();
   await page.getByRole('button', { name: 'Load more', exact: true }).click();
   const personCard = page.getByRole('button', { name: /Person B/ });
-  await personCard.getByText('2 albums · 1 video', { exact: true }).waitFor();
+  for (const [label, count] of [['2 albums', '2'], ['1 video', '1'], ['1 photo', '1']]) {
+    const stat = personCard.getByRole('img', { name: label, exact: true });
+    assert.equal((await stat.innerText()).trim(), count);
+    assert.equal(await stat.locator('svg').count(), 1);
+  }
   const initials = page.getByRole('group', { name: 'Filter people by first letter' });
   await initials.getByRole('button', { name: 'G', exact: true }).click();
   await page.getByRole('button', { name: /Guest person/ }).waitFor();
@@ -139,12 +143,19 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Open menu' }).click();
   await page.getByRole('navigation', { name: 'Library' }).getByRole('button', { name: 'Media', exact: true }).click();
+  await page.mouse.move(2, 2);
   const videoCard = page.getByRole('button', { name: 'Open clip.mp4' });
-  const animated = videoCard.locator('img[src$="/animated"]');
-  await animated.waitFor();
-  const videoPreview = await page.request.get(new URL(await animated.getAttribute('src'), page.url()).href);
-  assert.equal(videoPreview.status(), 200);
-  assert.match(videoPreview.headers()['content-type'], /^image\/webp/);
+  const videoThumbnail = videoCard.locator('.video-thumbnail');
+  const firstFrame = videoThumbnail.locator('.video-frame.visible img[src$="/video-start"]');
+  await firstFrame.waitFor();
+  assert.equal(await videoThumbnail.locator('img[src$="/video-middle"], img[src$="/video-end"]').count(), 0);
+  await videoThumbnail.hover();
+  await videoThumbnail.locator('.video-frame.visible img[src$="/video-middle"]').waitFor();
+  await videoThumbnail.locator('.video-frame.visible img[src$="/video-end"]').waitFor();
+  await firstFrame.waitFor();
+  await videoThumbnail.locator('.video-frame.visible img[src$="/video-middle"]').waitFor();
+  await page.mouse.move(2, 2);
+  await firstFrame.waitFor();
   await page.getByRole('button', { name: 'Open clip.mp4' }).click();
   await dialog.locator('video').waitFor();
   assert.equal(await dialog.locator('video').evaluate(video => Boolean(video.currentSrc) || Boolean(video.src)), true);

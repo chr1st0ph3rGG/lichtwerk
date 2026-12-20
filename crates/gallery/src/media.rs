@@ -44,7 +44,17 @@ pub async fn source(state: &State, id: i64) -> sqlx::Result<Option<Source>> {
         .await
 }
 
+pub fn video_frame_index(variant: &str) -> Option<usize> {
+    match variant {
+        "video-start" => Some(0),
+        "video-middle" => Some(1),
+        "video-end" => Some(2),
+        _ => None,
+    }
+}
+
 fn preview_extension(variant: &str) -> &str {
+    // The cache can still contain WebP files from the previous release.
     if variant == "animated" { "webp" } else { "jpg" }
 }
 
@@ -257,19 +267,24 @@ async fn render(state: &State, job: &Job, output: &Path) -> Result<Option<serde_
         return Ok(None);
     }
     let metadata = video_metadata(&input).await;
-    if job.variant == "animated"
-        && let Some(duration) = metadata.as_ref().and_then(video_duration)
-    {
-        render_animation(&input, output, video_sample_times(duration)).await?;
-        if fs::metadata(output).await.is_ok_and(|file| file.len() > 0) {
-            return Ok(metadata);
-        }
+    let seconds = video_frame_index(&job.variant)
+        .zip(metadata.as_ref().and_then(video_duration))
+        .map_or(0.0, |(frame, duration)| video_sample_times(duration)[frame]);
+    render_video_frame(&input, output, seconds).await?;
+    if seconds > 0.0 && !fs::metadata(output).await.is_ok_and(|file| file.len() > 0) {
+        // Some containers report a longer duration than the video track.
+        render_video_frame(&input, output, 0.0).await?;
     }
+    Ok(metadata)
+}
 
+async fn render_video_frame(input: &Path, output: &Path, seconds: f64) -> Result<()> {
     run_tool(
         Command::new("ffmpeg")
-            .args(["-nostdin", "-v", "error", "-threads", "1", "-i"])
-            .arg(&input)
+            .args(["-nostdin", "-v", "error", "-ss"])
+            .arg(format!("{seconds:.6}"))
+            .args(["-threads", "1", "-i"])
+            .arg(input)
             .args([
                 "-map",
                 "0:v:0",
@@ -285,7 +300,7 @@ async fn render(state: &State, job: &Job, output: &Path) -> Result<Option<serde_
     )
     .await
     .context("Could not render video preview")?;
-    Ok(metadata)
+    Ok(())
 }
 
 async fn video_metadata(input: &Path) -> Option<serde_json::Value> {
@@ -324,52 +339,6 @@ fn video_sample_times(duration: f64) -> [f64; 3] {
     } else {
         [duration / 4.0, duration / 2.0, duration * 0.75]
     }
-}
-
-async fn render_animation(input: &Path, output: &Path, sample_times: [f64; 3]) -> Result<()> {
-    let mut command = Command::new("ffmpeg");
-    command.args(["-nostdin", "-v", "error", "-filter_complex_threads", "1"]);
-    for seconds in sample_times {
-        command
-            .arg("-ss")
-            .arg(format!("{seconds:.6}"))
-            .args(["-threads", "1", "-i"])
-            .arg(input);
-    }
-    // Read one frame after each seek, then assign two seconds to each still.
-    let filters = concat!(
-        "[0:v:0]trim=end_frame=1,setpts=PTS-STARTPTS[first];",
-        "[1:v:0]trim=end_frame=1,setpts=PTS-STARTPTS[middle];",
-        "[2:v:0]trim=end_frame=1,setpts=PTS-STARTPTS[last];",
-        "[first][middle][last]concat=n=3:v=1:a=0,settb=1/1000,setpts=N*2000,",
-        "scale=480:480:force_original_aspect_ratio=decrease[out]"
-    );
-    run_tool(
-        command
-            .args([
-                "-filter_complex",
-                filters,
-                "-map",
-                "[out]",
-                "-fps_mode",
-                "passthrough",
-            ])
-            .args([
-                "-c:v",
-                "libwebp_anim",
-                "-q:v",
-                "74",
-                "-loop",
-                "0",
-                "-threads",
-                "1",
-                "-y",
-            ])
-            .arg(output),
-    )
-    .await
-    .context("Could not render animated video preview")?;
-    Ok(())
 }
 
 async fn run_tool(command: &mut Command) -> Result<Vec<u8>> {

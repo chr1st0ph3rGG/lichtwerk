@@ -83,6 +83,7 @@ export default {
   "mediaTotal": { "one": "{count} item", "other": "{count} items" },
   "albumTotal": { "one": "{count} album", "other": "{count} albums" },
   "videoTotal": { "one": "{count} video", "other": "{count} videos" },
+  "photoTotal": { "one": "{count} photo", "other": "{count} photos" },
   "mediaCount": {
     "one": "{count} item shown",
     "other": "{count} items shown"

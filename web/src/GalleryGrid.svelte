@@ -3,6 +3,7 @@
   import { tick } from 'svelte';
   import { ArrowDown, ArrowUp, Check, Film, Folder, Play } from 'lucide-svelte';
   import Preview from './Preview.svelte';
+  import VideoPreview from './VideoPreview.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
 
   let { items, albumMode, open, revision = 0, select = null, selectedIds = null, move = null, moving = false } = $props();
@@ -61,17 +62,19 @@
               {#if selectedIds?.has(item.id)}<Check size={16} />{/if}
             </span>
           {/if}
-          {#if item.video}
-            <Preview id={item.video.id} version={item.video.version} kind="video" variant="animated" />
+          {#if item.video || item.kind === 'video'}
+            {@const video = item.video ?? item}
+            {#key video.id + '-' + video.version}
+              <VideoPreview id={video.id} version={video.version} />
+            {/key}
             <span class="image-icon"><Play size={14} fill="currentColor" /></span>
           {:else if albumMode}
             <TagThumbnail id={item.id} {revision} />
             <span class="image-icon"><Folder size={15} /></span>
           {:else}
             {#key item.id + '-' + item.version}
-              <Preview id={item.id} version={item.version} kind={item.kind} variant={item.kind === 'video' ? 'animated' : 'grid'} />
+              <Preview id={item.id} version={item.version} kind={item.kind} />
             {/key}
-            {#if item.kind === 'video'}<span class="image-icon"><Play size={14} fill="currentColor" /></span>{/if}
           {/if}
         </div>
         <div class="card-copy">

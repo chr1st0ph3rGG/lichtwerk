@@ -1,6 +1,6 @@
 <script>
   import { Image, Film } from 'lucide-svelte';
-  let { id, version, kind = 'image', variant = 'grid', alt = '' } = $props();
+  let { id, version, kind = 'image', variant = 'grid', alt = '', onready } = $props();
   let active = $state(false);
   let loaded = $state('');
   let failed = $state(false);
@@ -39,7 +39,7 @@
         if (!controller.signal.aborted) failed = true;
       }
     }
-    check(url, variant === 'animated' ? '/api/preview/' + id + '/' + version + '/grid' : null);
+    check(url, variant === 'video-start' ? '/api/preview/' + id + '/' + version + '/grid' : null);
     return () => {
       clearTimeout(timer);
       controller.abort();
@@ -49,7 +49,7 @@
 
 <span class="preview" bind:this={element} aria-hidden={alt ? undefined : true}>
   {#if loaded}
-    <img src={loaded} {alt} draggable="false" />
+    <img src={loaded} {alt} draggable="false" onload={onready} />
   {:else}
     {#if kind === 'video'}<Film size={26} strokeWidth={1.4} />{:else}<Image size={26} strokeWidth={1.4} />{/if}
   {/if}

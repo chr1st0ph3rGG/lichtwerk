@@ -788,6 +788,7 @@ async fn standalone_videos_and_album_counts_use_the_catalog_memberships(db: PgPo
     let person = &ada["items"][0];
     assert_eq!(person["album_count"], 1);
     assert_eq!(person["video_count"], 2);
+    assert_eq!(person["image_count"], 2);
 
     let album = g.album().await?;
     let person_id = person["id"].as_i64().expect("person ID");

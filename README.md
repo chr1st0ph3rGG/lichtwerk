@@ -83,7 +83,7 @@ Manual assignments are retained when a file changes at the same path. Moving a f
 
 ## Browse and edit tags
 
-Use plain names such as `Favorites` or group them with a namespace such as `lighting::Window light`. Browse or search all groups on **Tags**, including imported people and albums, or use the dedicated **People** and **Albums** pages. Filter the People directory by the first letter of a name with the alphabet bar. Album cards show how many media items they contain. People cards show their album and video counts. Videos also appear as individual cards in the Albums view, including videos stored inside folder albums. Imported albums with the same name retain separate identities, and hovering over their titles reveals the source paths.
+Use plain names such as `Favorites` or group them with a namespace such as `lighting::Window light`. Browse or search all groups on **Tags**, including imported people and albums, or use the dedicated **People** and **Albums** pages. Filter the People directory by the first letter of a name with the alphabet bar. Album cards show how many media items they contain. People cards show album, video, and photo counts. Videos also appear as individual cards in the Albums view, including videos stored inside folder albums. Imported albums with the same name retain separate identities, and hovering over their titles reveals the source paths.
 
 Open **Edit tag** to add a description or upload a thumbnail. To use a photo from the gallery, open the photo and its three-dot menu, choose **Set as tag thumbnail**, and pick an assigned tag. Both options support cropping. Automatic thumbnails prefer assigned photos whose filenames end in `cover`, then `cover-clean`, before the file extension. With no matches, Lichtwerk picks an eligible photo and keeps it while it remains eligible. Uploaded thumbnails are included in PostgreSQL backups.
 
@@ -94,7 +94,7 @@ Use **Select media** to tag several photos or videos at once. Click individual c
 ## Operate the stack
 
 - `GALLERY_WORKERS` controls concurrent preview jobs. The default is two CPU workers.
-- Video cards cycle through three stills for two seconds each. Lichtwerk samples at 30 seconds, halfway through, and 30 seconds from the end. Videos up to a minute long use the 25%, 50%, and 75% points.
+- Video cards show the first still by default. Hover over the thumbnail to cycle through three stills for two seconds each. Move the pointer away to reset to the first still. Lichtwerk samples at 30 seconds, halfway through, and 30 seconds from the end. Videos up to a minute long use the 25%, 50%, and 75% points.
 - `GALLERY_CACHE_MIB` controls the preview cache budget in MiB. The worker periodically evicts the least recently used previews. Requested previews can be regenerated from the originals.
 - Back up PostgreSQL regularly, for example with `docker compose exec -T db pg_dump -U gallery -Fc gallery > gallery.dump`. This backup includes manually maintained tags and person assignments.
 - The Compose stack uses PostgreSQL 17 on Alpine. When moving a catalog initialized with the Debian-based image, dump it and restore it into a fresh Alpine database directory to account for locale differences.

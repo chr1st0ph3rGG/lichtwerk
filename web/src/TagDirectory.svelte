@@ -1,6 +1,6 @@
 <script>
-  import { ArrowDown, ChevronRight, Plus, Search } from 'lucide-svelte';
-  import { text, countLabel } from './i18n.js';
+  import { Album, ArrowDown, ChevronRight, Film, Image, Plus, Search } from 'lucide-svelte';
+  import { text, countLabel, formatNumber } from './i18n.js';
   import TagThumbnail from './TagThumbnail.svelte';
 
   let { api, revision, scanRevision, peopleOnly = false, onopen, oncreate } = $props();
@@ -75,7 +75,19 @@
 </script>
 
 {#snippet personCounts(person)}
-  {countLabel(text.albumTotal, person.album_count)} · {countLabel(text.videoTotal, person.video_count)}
+  <small class="person-counts">
+    {#each [
+      { icon: Album, label: text.albumTotal, count: person.album_count },
+      { icon: Film, label: text.videoTotal, count: person.video_count },
+      { icon: Image, label: text.photoTotal, count: person.image_count },
+    ] as stat}
+      {@const label = countLabel(stat.label, stat.count)}
+      <span class="person-count" role="img" aria-label={label} title={label}>
+        <stat.icon size={14} aria-hidden="true" />
+        <span aria-hidden="true">{formatNumber(stat.count)}</span>
+      </span>
+    {/each}
+  </small>
 {/snippet}
 
 <div class="directory-toolbar">
@@ -126,7 +138,7 @@
         <span class="avatar"><TagThumbnail id={person.id} {revision} initials={person.name.slice(0, 2).toUpperCase()} /></span>
         <span class="directory-card-copy">
           <strong>{person.name}</strong>
-          <small>{@render personCounts(person)}</small>
+          {@render personCounts(person)}
         </span>
         <ChevronRight size={17} />
       </button>
@@ -141,7 +153,7 @@
         <span class="directory-card-copy">
           <strong title={entry.source_path ?? entry.name}>{entry.name}</strong>
           {#if entry.namespace === 'person'}
-            <small>{@render personCounts(entry)}</small>
+            {@render personCounts(entry)}
           {:else if entry.namespace === 'album'}
             <small>{countLabel(text.mediaTotal, entry.media_count)}</small>
           {:else if entry.namespace}

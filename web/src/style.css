@@ -121,7 +121,7 @@ select, .editor-row input, .editor-search, .login-card input { padding: 8px 10px
 .person-grid, .status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
 .person-grid button { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 10px; background: white; padding: 11px; text-align: left; }
 .person-grid button:hover { border-color: #a4bca9; }
-.person-grid button svg { margin-left: auto; }
+.person-grid button > svg { margin-left: auto; }
 .avatar { display: grid; place-items: center; width: 37px; height: 37px; flex: 0 0 37px; border-radius: 9px; background: var(--pale); color: var(--green); font-weight: 700; font-size: 12px; }
 .status-grid section, .failures { border: 1px solid var(--line); border-radius: 11px; background: white; padding: 17px; }
 .status-grid h2, .failures h2 { font-size: 14px; margin: 0 0 9px; }
@@ -256,5 +256,13 @@ dialog.bulk-tag-dialog, dialog.thumbnail-dialog { max-width: 500px; }
 .directory-thumbnail { display: block; width: 58px; height: 58px; overflow: hidden; border-radius: 7px; }
 .directory-card-copy { display: grid; min-width: 0; gap: 3px; }
 .directory-card-copy > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.directory-card-copy > .person-counts { display: flex; flex-wrap: wrap; gap: 4px 10px; white-space: normal; font-size: 12px; }
+.person-count { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
 .directory-card-copy strong { font-size: 15px; }
 .directory-card-copy small, .directory-card-copy > span, .directory-card > svg { color: var(--muted); font-size: 12px; }
+
+.video-thumbnail, .video-frame { position: absolute; inset: 0; }
+.video-frame { opacity: 0; pointer-events: none; }
+.video-frame.visible { opacity: 1; }
+.video-frame .preview { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.card-image > .image-icon { pointer-events: none; }
