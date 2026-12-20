@@ -38,8 +38,8 @@ h1, h2, h3, p { margin: 0; }
   padding: 6px 12px; display: flex; align-items: center; gap: 7px;
   color: #43574a; font-size: 12px; font-weight: 650;
 }
-.connection span { width: 7px; height: 7px; border-radius: 50%; background: #5a916d; }
-.connection.offline span { background: #b96332; }
+.connection-dot { width: 7px; height: 7px; border-radius: 50%; background: #5a916d; }
+.connection.offline .connection-dot { background: #b96332; }
 .icon-button {
   display: inline-grid; place-items: center; width: 37px; height: 37px; flex: 0 0 37px;
   border: 1px solid var(--line); background: white; border-radius: 9px;
@@ -182,6 +182,10 @@ body:has(.media-viewer[open]) { overflow: hidden; }
   .sidebar.mobile-open { display: flex; }
   .topbar { padding: 0 12px; }
   .topbar-actions { gap: 5px; }
+  .topbar.with-parent-actions { gap: 6px; }
+  .topbar.with-parent-actions .parent-action { width: 32px; flex-basis: 32px; }
+  .topbar.with-parent-actions .connection { padding: 7px; }
+  .topbar.with-parent-actions .connection-label { display: none; }
   .brand { gap: 7px; font-size: 18px; }
   .brand img { width: 30px; height: 30px; }
   .content { margin-left: 0; padding: 23px 14px 40px; }

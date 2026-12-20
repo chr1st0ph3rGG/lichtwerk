@@ -5,6 +5,7 @@ export default {
   "people": "People",
   "import": "Import",
   "allMedia": "All media",
+  "scrollToTop": "Scroll to top",
   "allAlbums": "All albums",
   "allPeople": "All people",
   "loadingApp": "Loading Lichtwerk…",
