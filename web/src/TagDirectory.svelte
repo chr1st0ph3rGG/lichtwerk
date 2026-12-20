@@ -2,6 +2,7 @@
   import { Album, ArrowDown, ChevronRight, CirclePlay, Images, Plus, Search } from 'lucide-svelte';
   import { text } from './i18n.js';
   import IconCount from './IconCount.svelte';
+  import SortSelect from './SortSelect.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
 
   let { api, revision, scanRevision, peopleOnly = false, onopen, oncreate } = $props();
@@ -15,6 +16,7 @@
   let query = $state('');
   let scope = $state('');
   let initial = $state('');
+  let sort = $state('');
   let entries = $state([]);
   let next = $state(null);
   let loading = $state(true);
@@ -27,7 +29,7 @@
   let request;
   const searchLabel = $derived(peopleOnly ? text.searchPeople : text.searchDirectory);
 
-  async function load(search, namespace, letter, cursor, signal) {
+  async function load(search, namespace, letter, order, cursor, signal) {
     loading = true;
     error = '';
     try {
@@ -35,6 +37,7 @@
       if (search) params.set('q', search);
       if (namespace) params.set('scope', namespace);
       if (letter) params.set('initial', letter);
+      if (order) params.set('sort', order);
       if (cursor) params.set('before', cursor);
       const result = await api('/tags?' + params, { signal });
       if (signal.aborted) return;
@@ -49,6 +52,7 @@
     const search = query.trim();
     const namespace = peopleOnly ? 'person' : scope;
     const letter = peopleOnly ? initial : '';
+    const order = sort;
     const current = new AbortController();
     request = current;
     // Refresh the directory after a scan imports new entries.
@@ -56,7 +60,7 @@
     entries = [];
     next = null;
     loading = true;
-    const timer = setTimeout(() => load(search, namespace, letter, null, current.signal), search ? 220 : 0);
+    const timer = setTimeout(() => load(search, namespace, letter, order, null, current.signal), search ? 220 : 0);
     return () => { clearTimeout(timer); current.abort(); };
   });
 
@@ -92,6 +96,7 @@
     <Search size={18} />
     <input type="search" placeholder={searchLabel} aria-label={searchLabel} bind:value={query} />
   </label>
+  <SortSelect value={sort} dateAdded onchange={value => sort = value} />
   {#if !peopleOnly}
     <button class="primary" aria-expanded={creating} onclick={() => { creating = !creating; createError = ''; }}>
       <Plus size={18} /> {text.addNewTag}
@@ -169,7 +174,7 @@
 {/if}
 {#if next}
   <div class="load-more">
-    <button class="secondary" disabled={loading} onclick={() => load(query.trim(), peopleOnly ? 'person' : scope, peopleOnly ? initial : '', next, request.signal)}>
+    <button class="secondary" disabled={loading} onclick={() => load(query.trim(), peopleOnly ? 'person' : scope, peopleOnly ? initial : '', sort, next, request.signal)}>
       <ArrowDown size={16} /> {loading ? text.loading : text.loadMore}
     </button>
   </div>

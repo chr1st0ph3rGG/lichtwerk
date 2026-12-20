@@ -87,7 +87,7 @@ Use plain names such as `Favorites` or group them with a namespace such as `ligh
 
 Open **Edit tag** to add a description or upload a thumbnail. To use a photo from the gallery, open the photo and its three-dot menu, choose **Set as tag thumbnail**, and pick an assigned tag. Both options support cropping. Automatic thumbnails prefer assigned photos whose filenames end in `cover`, then `cover-clean`, before the file extension. With no matches, Lichtwerk picks an eligible photo and keeps it while it remains eligible. Uploaded thumbnails are included in PostgreSQL backups.
 
-Imported albums sort photos by number-aware filenames. Tag filters keep that order. Use **Reorder media** in a person or tag gallery to move items within that gallery, then **Restore automatic order** to clear the manual order.
+Use **Sort by** to browse by name or date in either direction. Media dates are file modification times. An album uses its most recently modified available photo. People and tags sort by the order they were added to the catalog. Imported albums use number-aware filename order by default. Tag filters keep that order. Use **Reorder media** in a person or tag gallery to move items within that gallery, then **Restore automatic order** to clear the manual order.
 
 Use **Select media** to tag several photos or videos at once. Click individual cards, Shift-click to select a range, or use **Select all loaded**. The selection stays active when you load another page. With **Tag selected media**, you can add or remove multiple tags in one action. Tags inherited from the source folders stay assigned.
 

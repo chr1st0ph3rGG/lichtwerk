@@ -839,6 +839,77 @@ async fn standalone_videos_and_album_counts_use_the_catalog_memberships(db: PgPo
 }
 
 #[sqlx::test]
+async fn explicit_sort_orders_are_stable_across_all_catalog_pages(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    sqlx::query(
+        "UPDATE media SET modified_ns=CASE name
+           WHEN '50%_off.jpg' THEN 20 WHEN 'clip.mp4' THEN 150 WHEN '10.jpg' THEN 190 ELSE 200 END",
+    )
+    .execute(&g.state.db)
+    .await?;
+    let album = g.album().await?;
+    let cases: [(&str, &[&str]); 9] = [
+        (
+            "/api/media?sort=name_asc",
+            &["2.jpg", "10.jpg", "50%_off.jpg", "clip.mp4"],
+        ),
+        (
+            "/api/media?sort=name_desc",
+            &["clip.mp4", "50%_off.jpg", "10.jpg", "2.jpg"],
+        ),
+        (
+            "/api/media?sort=date_asc",
+            &["50%_off.jpg", "clip.mp4", "10.jpg", "2.jpg"],
+        ),
+        (
+            "/api/albums?sort=date_asc",
+            &["Sam/Trip", "clip.mp4", "Ada/Trip"],
+        ),
+        (
+            "/api/albums?sort=date_desc",
+            &["Ada/Trip", "clip.mp4", "Sam/Trip"],
+        ),
+        (
+            "/api/albums?sort=name_asc",
+            &["clip.mp4", "Ada/Trip", "Sam/Trip"],
+        ),
+        (
+            "/api/albums?sort=name_desc",
+            &["Sam/Trip", "Ada/Trip", "clip.mp4"],
+        ),
+        ("/api/tags?scope=person&sort=date_desc", &["Sam", "Ada"]),
+        ("/api/tags?scope=person&sort=name_desc", &["Sam", "Ada"]),
+    ];
+    for (url, expected) in cases {
+        let mut path = format!("{url}&limit=1");
+        for (index, label) in expected.iter().enumerate() {
+            let page = g.get(&path).await?;
+            let entry = &page["items"][0];
+            assert_eq!(
+                entry["source_path"]
+                    .as_str()
+                    .or_else(|| entry["name"].as_str()),
+                Some(*label),
+                "{path}"
+            );
+            if index == expected.len() - 1 {
+                assert!(page["next"].is_null(), "{path}");
+            } else {
+                path = format!(
+                    "{url}&limit=1&before={}",
+                    page["next"].as_i64().expect("next page")
+                );
+            }
+        }
+    }
+    let photos = g
+        .get(&format!("/api/media?gallery={album}&sort=name_desc"))
+        .await?;
+    assert_eq!(photos["items"][0]["name"], "10.jpg");
+    Ok(())
+}
+
+#[sqlx::test]
 async fn album_overview_omits_empty_and_video_only_folders(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     let source = &g.state.settings.source;

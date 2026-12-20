@@ -2,9 +2,46 @@ use crate::State;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Json};
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sort {
+    NameAsc,
+    NameDesc,
+    DateAsc,
+    DateDesc,
+}
+
+impl Sort {
+    fn by_name(self) -> bool {
+        matches!(self, Self::NameAsc | Self::NameDesc)
+    }
+
+    fn direction(self) -> &'static str {
+        match self {
+            Self::NameAsc | Self::DateAsc => " ASC",
+            Self::NameDesc | Self::DateDesc => " DESC",
+        }
+    }
+
+    fn after(self) -> &'static str {
+        match self {
+            Self::NameAsc | Self::DateAsc => ">",
+            Self::NameDesc | Self::DateDesc => "<",
+        }
+    }
+
+    fn order(self, builder: &mut QueryBuilder<'_, Postgres>, columns: &[&str]) {
+        let mut separated = builder.push(" ORDER BY ").separated(",");
+        for column in columns {
+            separated.push(*column).push_unseparated(self.direction());
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Default)]
 pub struct Filter {
     pub before: Option<i64>,
+    pub sort: Option<Sort>,
     pub person: Option<i64>,
     pub album: Option<i64>,
     pub gallery: Option<i64>,
@@ -161,34 +198,57 @@ pub async fn media(state: &State, filter: Filter) -> sqlx::Result<Page<Asset>> {
             .push(")");
     }
     add_filters(&mut builder, &filter, Target::Asset);
-    match anchor {
-        Some(tag) if tag.manual_order => {
-            if let Some(before) = filter.before {
-                builder.push(" AND (COALESCE(g.position,9223372036854775807),a.filename_order,a.path COLLATE \"C\",a.id) >
+    if let Some(sort) = filter.sort {
+        let key = if sort.by_name() {
+            "filename_order"
+        } else {
+            "modified_ns"
+        };
+        if let Some(before) = filter.before {
+            builder
+                .push(" AND (a.")
+                .push(key)
+                .push(",a.id) ")
+                .push(sort.after())
+                .push(" (SELECT ")
+                .push(key)
+                .push(",id FROM media WHERE id=")
+                .push_bind(before)
+                .push(")");
+        }
+        let column = format!("a.{key}");
+        sort.order(&mut builder, &[&column, "a.id"]);
+    } else {
+        match anchor {
+            Some(tag) if tag.manual_order => {
+                if let Some(before) = filter.before {
+                    builder.push(" AND (COALESCE(g.position,9223372036854775807),a.filename_order,a.path COLLATE \"C\",a.id) >
                     (SELECT COALESCE(c.position,9223372036854775807),b.filename_order,b.path COLLATE \"C\",b.id
                      FROM media b JOIN media_tags c ON c.media_id=b.id WHERE c.tag_id=")
                     .push_bind(tag.id).push(" AND b.id=").push_bind(before).push(")");
+                }
+                builder.push(
+                    " ORDER BY g.position NULLS LAST,a.filename_order,a.path COLLATE \"C\",a.id",
+                );
             }
-            builder
-                .push(" ORDER BY g.position NULLS LAST,a.filename_order,a.path COLLATE \"C\",a.id");
-        }
-        Some(tag) if tag.namespace == "album" => {
-            if let Some(before) = filter.before {
-                builder
-                    .push(
-                        " AND (a.filename_order,a.path COLLATE \"C\",a.id) >
+            Some(tag) if tag.namespace == "album" => {
+                if let Some(before) = filter.before {
+                    builder
+                        .push(
+                            " AND (a.filename_order,a.path COLLATE \"C\",a.id) >
                     (SELECT filename_order,path COLLATE \"C\",id FROM media WHERE id=",
-                    )
-                    .push_bind(before)
-                    .push(")");
+                        )
+                        .push_bind(before)
+                        .push(")");
+                }
+                builder.push(" ORDER BY a.filename_order,a.path COLLATE \"C\",a.id");
             }
-            builder.push(" ORDER BY a.filename_order,a.path COLLATE \"C\",a.id");
-        }
-        _ => {
-            if let Some(before) = filter.before {
-                builder.push(" AND a.id<").push_bind(before);
+            _ => {
+                if let Some(before) = filter.before {
+                    builder.push(" AND a.id<").push_bind(before);
+                }
+                builder.push(" ORDER BY a.id DESC");
             }
-            builder.push(" ORDER BY a.id DESC");
         }
     }
     builder.push(" LIMIT ").push_bind(i64::from(limit + 1));
@@ -205,45 +265,116 @@ pub async fn media(state: &State, filter: Filter) -> sqlx::Result<Page<Asset>> {
 pub async fn albums(state: &State, filter: Filter) -> sqlx::Result<Page<Album>> {
     let limit = i64::from(filter.limit.unwrap_or(72).clamp(1, 100));
     // Positive cursors are tag IDs. Negative cursors identify standalone video cards.
-    let mut builder = QueryBuilder::new(
-        "WITH page AS (
-           (SELECT a.id,false AS is_video,a.name,p.name AS person_name,a.source_path,
-                   COALESCE(a.description,a.lua_description) AS description,
-                   NULL::jsonb AS video
-            FROM tags a LEFT JOIN tags p ON p.id=a.source_person_id WHERE a.namespace='album'",
-    );
-    builder
-        .push(" AND EXISTS (SELECT 1 ")
-        .push(ALBUM_PHOTOS)
-        .push("a.id)");
-    match filter.before {
-        Some(id) if id < 0 => {
-            builder.push(" AND false");
-        }
-        Some(id) => {
-            builder.push(" AND a.id<").push_bind(id);
-        }
-        None => {}
+    let mut builder = QueryBuilder::new("WITH ");
+    let sort = filter.sort;
+    let by_date = sort.is_some_and(|sort| !sort.by_name());
+    let (album_key, video_key) = match sort {
+        Some(sort) if sort.by_name() => ("lower(a.name)", "lower(a.name)"),
+        Some(_) => ("d.latest", "a.modified_ns"),
+        None => ("a.id", "a.id"),
+    };
+    if by_date {
+        builder.push(
+            "folder_dates AS MATERIALIZED (
+               SELECT a.id, max(m.modified_ns) AS latest FROM tags a
+               JOIN media_tags r ON r.tag_id=a.id JOIN media m ON m.id=r.media_id
+               WHERE a.namespace='album' AND m.available AND m.kind='image'",
+        );
+        add_filters(&mut builder, &filter, Target::Album);
+        builder.push(" GROUP BY a.id), ");
     }
-    add_filters(&mut builder, &filter, Target::Album);
+    if let (Some(_), Some(before)) = (sort, filter.before) {
+        let (table, key, is_video) = if before < 0 {
+            ("media", video_key, "true")
+        } else {
+            ("tags", album_key, "false")
+        };
+        builder
+            .push("cursor AS (SELECT ")
+            .push(key)
+            .push(" AS sort_key,")
+            .push(is_video)
+            .push(" AS is_video,a.id FROM ")
+            .push(table)
+            .push(" a");
+        if by_date && before >= 0 {
+            builder.push(" JOIN folder_dates d ON d.id=a.id");
+        }
+        builder
+            .push(" WHERE a.id=")
+            .push_bind(before.saturating_abs())
+            .push("), ");
+    }
     builder
-        .push(" ORDER BY a.id DESC LIMIT ")
-        .push_bind(limit + 1);
-    builder.push(
-        ") UNION ALL (
+        .push(
+            "page AS ((SELECT a.id,false AS is_video,a.name,p.name AS person_name,a.source_path,
+                   COALESCE(a.description,a.lua_description) AS description,
+                   NULL::jsonb AS video, ",
+        )
+        .push(album_key)
+        .push(" AS sort_key FROM tags a LEFT JOIN tags p ON p.id=a.source_person_id");
+    if by_date {
+        builder.push(" JOIN folder_dates d ON d.id=a.id WHERE true");
+    } else {
+        builder
+            .push(" WHERE a.namespace='album' AND EXISTS (SELECT 1 ")
+            .push(ALBUM_PHOTOS)
+            .push("a.id)");
+    }
+    if let Some(sort) = sort {
+        if filter.before.is_some() {
+            album_cursor(&mut builder, sort, album_key, "false");
+        }
+    } else {
+        match filter.before {
+            Some(id) if id < 0 => {
+                builder.push(" AND false");
+            }
+            Some(id) => {
+                builder.push(" AND a.id<").push_bind(id);
+            }
+            None => {}
+        }
+    }
+    if !by_date {
+        add_filters(&mut builder, &filter, Target::Album);
+    }
+    if let Some(sort) = sort {
+        sort.order(&mut builder, &["sort_key", "id"]);
+    } else {
+        builder.push(" ORDER BY a.id DESC");
+    }
+    builder.push(" LIMIT ").push_bind(limit + 1);
+    builder
+        .push(
+            ") UNION ALL (
            SELECT a.id,true AS is_video,a.name,NULL,NULL,NULL,
                   jsonb_build_object('id',a.id,'name',a.name,'kind',a.kind,'version',a.version,
-                                     'person_id',a.person_id,'album_id',a.album_id)
-           FROM media a WHERE a.available AND a.kind='video'",
-    );
-    if let Some(id) = filter.before.filter(|id| *id < 0) {
+                                     'person_id',a.person_id,'album_id',a.album_id), ",
+        )
+        .push(video_key)
+        .push(" AS sort_key FROM media a WHERE a.available AND a.kind='video'");
+    if let Some(sort) = sort {
+        if filter.before.is_some() {
+            album_cursor(&mut builder, sort, video_key, "true");
+        }
+    } else if let Some(id) = filter.before.filter(|id| *id < 0) {
         builder.push(" AND a.id<").push_bind(id.saturating_neg());
     }
     add_filters(&mut builder, &filter, Target::Asset);
+    if let Some(sort) = sort {
+        sort.order(&mut builder, &["sort_key", "id"]);
+    } else {
+        builder.push(" ORDER BY a.id DESC");
+    }
+    builder.push(" LIMIT ").push_bind(limit + 1).push(")");
+    if let Some(sort) = sort {
+        sort.order(&mut builder, &["sort_key", "is_video", "id"]);
+    } else {
+        builder.push(" ORDER BY is_video,id DESC");
+    }
     builder
-        .push(" ORDER BY a.id DESC LIMIT ")
-        .push_bind(limit + 1)
-        .push(") ORDER BY is_video,id DESC LIMIT ")
+        .push(" LIMIT ")
         .push_bind(limit + 1)
         .push(
             ") SELECT CASE WHEN a.is_video THEN -a.id ELSE a.id END AS id,
@@ -252,8 +383,12 @@ pub async fn albums(state: &State, filter: Filter) -> sqlx::Result<Page<Album>> 
         )
         .push("SELECT count(*) ")
         .push(ALBUM_PHOTOS)
-        .push("a.id")
-        .push(") END AS media_count FROM page a ORDER BY a.is_video,a.id DESC");
+        .push("a.id) END AS media_count FROM page a");
+    if let Some(sort) = sort {
+        sort.order(&mut builder, &["a.sort_key", "a.is_video", "a.id"]);
+    } else {
+        builder.push(" ORDER BY a.is_video,a.id DESC");
+    }
     let mut items: Vec<Album> = builder.build_query_as().fetch_all(&state.db).await?;
     let next = if items.len() > limit as usize {
         items.pop();
@@ -262,6 +397,17 @@ pub async fn albums(state: &State, filter: Filter) -> sqlx::Result<Page<Album>> 
         None
     };
     Ok(Page { items, next })
+}
+
+fn album_cursor(builder: &mut QueryBuilder<'_, Postgres>, sort: Sort, key: &str, is_video: &str) {
+    builder
+        .push(" AND (")
+        .push(key)
+        .push(",")
+        .push(is_video)
+        .push(",a.id) ")
+        .push(sort.after())
+        .push(" (SELECT sort_key,is_video,id FROM cursor)");
 }
 
 const ALBUM_PHOTOS: &str = "FROM media_tags r JOIN media m ON m.id=r.media_id
@@ -301,15 +447,37 @@ pub async fn directory(state: &State, filter: Filter) -> sqlx::Result<Page<Direc
             .push_bind(needle)
             .push(")");
     }
+    let sort = filter.sort.unwrap_or(Sort::NameAsc);
+    let name_order = match filter.sort {
+        None => "name",
+        Some(_) => "lower(name)",
+    };
     if let Some(before) = filter.before {
-        builder
-            .push(" AND (name,id) > (SELECT name,id FROM tags WHERE id=")
-            .push_bind(before)
-            .push(")");
+        if sort.by_name() {
+            builder
+                .push(" AND (")
+                .push(name_order)
+                .push(",id) ")
+                .push(sort.after())
+                .push(" (SELECT ")
+                .push(name_order)
+                .push(",id FROM tags WHERE id=")
+                .push_bind(before)
+                .push(")");
+        } else {
+            builder
+                .push(" AND id ")
+                .push(sort.after())
+                .push(" ")
+                .push_bind(before);
+        }
     }
-    builder
-        .push(" ORDER BY name,id LIMIT ")
-        .push_bind(i64::from(limit + 1));
+    if sort.by_name() {
+        sort.order(&mut builder, &[name_order, "id"]);
+    } else {
+        sort.order(&mut builder, &["id"]);
+    }
+    builder.push(" LIMIT ").push_bind(i64::from(limit + 1));
     builder
         .push(
             "), person_media_counts AS (
@@ -336,8 +504,18 @@ pub async fn directory(state: &State, filter: Filter) -> sqlx::Result<Page<Direc
             "t.id)) END AS album_count,
              CASE WHEN a.namespace='person' THEN COALESCE(c.videos,0) END AS video_count,
              CASE WHEN a.namespace='person' THEN COALESCE(c.images,0) END AS image_count
-             FROM page a LEFT JOIN person_media_counts c ON c.tag_id=a.id ORDER BY a.name,a.id",
+             FROM page a LEFT JOIN person_media_counts c ON c.tag_id=a.id",
         );
+    if sort.by_name() {
+        let name_order = if filter.sort.is_none() {
+            "a.name"
+        } else {
+            "lower(a.name)"
+        };
+        sort.order(&mut builder, &[name_order, "a.id"]);
+    } else {
+        sort.order(&mut builder, &["a.id"]);
+    }
     let mut items: Vec<DirectoryEntry> = builder.build_query_as().fetch_all(&state.db).await?;
     let next = if items.len() > limit as usize {
         items.pop();

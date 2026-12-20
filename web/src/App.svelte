@@ -3,6 +3,8 @@
   import { onMount, tick } from 'svelte';
   import { Album, ArrowDown, ArrowLeft, ChevronRight, CircleAlert, Database, FolderOpen, Grid2X2, Images, LogOut, Menu, RefreshCw, Search, Settings2, Tag, Users, X } from 'lucide-svelte';
   import GalleryGrid from './GalleryGrid.svelte';
+  import SortSelect from './SortSelect.svelte';
+  import IconCount from './IconCount.svelte';
   import BulkTagEditor from './BulkTagEditor.svelte';
   import LabelEditor from './LabelEditor.svelte';
   import AssignThumbnail from './AssignThumbnail.svelte';
@@ -39,6 +41,7 @@
   let bulkEditorIds = $state(null);
   let bulkMessage = $state('');
   let profileMode = $state('albums');
+  let gallerySorts = $state({ albums: '', album: '', media: '' });
   let kind = $state('');
   let query = $state('');
   let tags = $state([]);
@@ -66,8 +69,10 @@
   const mediaIndex = $derived(selected?.target === 'asset' ? viewerItems.findIndex(item => item.id === selected.id) : -1);
   const activeTag = $derived(album ?? openedTag ?? profile);
   const isGallery = $derived(page === 'media' || page === 'albums' || !!profile || !!openedTag);
+  const sortScope = $derived(albumMode ? 'albums' : album ? 'album' : 'media');
+  const currentSort = $derived(gallerySorts[sortScope]);
   const canReorder = $derived(activeTag && !album && !albumMode
-    && !selecting && !query && !kind && !tags.length && !personFilter);
+    && !currentSort && !selecting && !query && !kind && !tags.length && !personFilter);
   const title = $derived(activeTag?.name ?? ({ media: text.allMedia, albums: text.albums, people: text.people, tags: text.tags, import: text.import })[page]);
   const displayedOptions = $derived(filterOptions ?? options);
 
@@ -153,6 +158,7 @@
     if (kind && !albumMode) params.set('kind', kind);
     if (query.trim()) params.set('q', query.trim());
     if (tags.length) params.set('tags', tags.map(tag => tag.id).join(','));
+    if (currentSort) params.set('sort', currentSort);
     if (append && next) params.set('before', next);
     return params;
   }
@@ -477,6 +483,9 @@
       <div class="heading">
         {#if activeTag}<div class="heading-thumbnail"><TagThumbnail id={activeTag.id} revision={coverRevision} /></div>{/if}
         <h1>{title}</h1>
+        {#if album?.media_count != null}
+          <p><IconCount icon={Images} labels={text.photoTotal} count={album.media_count} /></p>
+        {/if}
         {#if activeTag?.description}<p class="tag-description">{activeTag.description}</p>{/if}
         {#if page === 'media' && !album}<p>{text.mediaDescription}</p>{/if}
         {#if profile && !album}
@@ -513,6 +522,10 @@
           </div>
         {/if}
         <label class="search"><Search size={18} /><input type="search" placeholder={albumMode ? text.searchAlbums : text.searchMedia} aria-label={albumMode ? text.searchAlbums : text.searchMedia} bind:value={query} /></label>
+        <SortSelect value={currentSort} onchange={value => {
+          gallerySorts[sortScope] = value;
+          reordering = false;
+        }} />
         {#if !albumMode && (items.length || selecting)}
           <button class="secondary" aria-pressed={selecting} onclick={toggleSelectionMode}>{selecting ? text.doneSelecting : text.selectMedia}</button>
         {/if}

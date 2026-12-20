@@ -101,8 +101,25 @@ try {
   const directoryAlbum = page.locator('.directory-card').filter({ has: page.getByText('Studio', { exact: true }) })
     .filter({ has: page.locator('[title="Person A/Studio"]') });
   await directoryAlbum.getByRole('img', { name: '4 photos', exact: true }).waitFor();
+  await page.route(url => url.pathname === '/api/media' && url.searchParams.has('gallery'), route => {
+    const url = new URL(route.request().url());
+    url.searchParams.set('limit', '2');
+    return route.continue({ url: url.href });
+  }, { times: 1 });
   await directoryAlbum.click();
   await page.getByRole('heading', { name: 'Studio', exact: true }).waitFor();
+  await waitForCards(2);
+  const albumPhotoCount = page.locator('.heading').getByRole('img', { name: '4 photos', exact: true });
+  assert.equal((await albumPhotoCount.innerText()).trim(), '4');
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await waitForCards(4);
+  assert.equal((await albumPhotoCount.innerText()).trim(), '4');
+  const sortBy = page.getByRole('combobox', { name: 'Sort by', exact: true });
+  await sortBy.selectOption('name_asc');
+  await page.waitForFunction(() => document.querySelector('.media-card strong')?.textContent === '001');
+  await library.getByRole('button', { name: 'Albums', exact: true }).click();
+  await sortBy.selectOption('name_asc');
+  await page.waitForFunction(() => document.querySelector('.media-card strong')?.textContent === 'clip');
   await page.route(url => url.pathname === '/api/tags' && url.searchParams.get('scope') === 'person', route => {
     const url = new URL(route.request().url());
     url.searchParams.set('limit', '2');
@@ -110,6 +127,11 @@ try {
   });
   await page.getByRole('navigation', { name: 'Library' }).getByRole('button', { name: 'People' }).click();
   await page.getByRole('button', { name: 'Person A', exact: false }).first().waitFor();
+  const firstPerson = await page.locator('.person-grid strong').first().textContent();
+  await sortBy.selectOption('name_desc');
+  await page.waitForFunction(() => document.querySelector('.person-grid strong')?.textContent === 'Person B');
+  await sortBy.selectOption('default');
+  await page.waitForFunction(name => document.querySelector('.person-grid strong')?.textContent === name, firstPerson);
   await page.getByRole('button', { name: 'Load more', exact: true }).click();
   const personCard = page.getByRole('button', { name: /Person B/ });
   for (const [label, count] of [['2 albums', '2'], ['1 video', '1'], ['1 photo', '1']]) {
@@ -154,6 +176,7 @@ try {
   await dialog.waitFor({ state: 'hidden' });
   await albumCard.click();
   await page.getByRole('heading', { name: 'Studio' }).waitFor();
+  await albumPhotoCount.waitFor();
   await page.getByRole('button', { name: 'Open album.jpg', exact: true })
     .locator('.card-copy').getByText('album', { exact: true }).waitFor();
   assert.equal((await page.getByRole('button', { name: 'Open album.jpg', exact: true }).locator('.card-copy').innerText()).trim(), 'album');
@@ -248,6 +271,7 @@ try {
   });
   await page.getByRole('navigation', { name: 'Library' }).getByRole('button', { name: 'Media', exact: true }).click();
   await page.getByRole('heading', { name: 'All media', exact: true }).waitFor();
+  await sortBy.selectOption('name_desc');
   await waitForCards(2);
   await page.getByRole('button', { name: 'Select media', exact: true }).click();
   const cards = page.locator('.media-card');

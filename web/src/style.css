@@ -265,3 +265,6 @@ dialog.bulk-tag-dialog, dialog.thumbnail-dialog { max-width: 500px; }
 .video-frame.visible { opacity: 1; }
 .video-frame .preview { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 .card-image > .image-icon { pointer-events: none; }
+
+.sort-select { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; font-weight: 650; }
+.sort-select select { background: white; }
