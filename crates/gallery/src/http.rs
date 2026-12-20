@@ -326,20 +326,15 @@ async fn describe_tag(
     Path(id): Path<i64>,
     Json(input): Json<Description>,
 ) -> Api<Json<catalog::Term>> {
-    let description = input
-        .description
-        .map(|text| text.trim().to_owned())
-        .filter(|text| !text.is_empty());
-    if description
-        .as_ref()
-        .is_some_and(|text| text.chars().count() > 4000)
-    {
-        return Err(Error(
-            StatusCode::BAD_REQUEST,
-            "invalid_description",
-            "Descriptions may contain up to 4,000 characters",
-        ));
-    }
+    let description = catalog::normalize_description(
+        input.description.as_deref().unwrap_or_default(),
+    )
+    .ok_or(Error(
+        StatusCode::BAD_REQUEST,
+        "invalid_description",
+        "Descriptions may contain up to 4,000 characters and cannot contain null bytes",
+    ))?;
+    let description = (!description.is_empty()).then_some(description);
     Ok(Json(catalog::describe(&state, id, description).await?))
 }
 
@@ -617,14 +612,16 @@ async fn preview(
     Path((id, version, variant)): Path<(i64, i64, String)>,
     request: Request,
 ) -> Api<Response> {
-    if !matches!(variant.as_str(), "grid" | "large") {
+    if !matches!(variant.as_str(), "grid" | "large" | "animated") {
         return Err(missing());
     }
     let source = media::source(&state, id)
         .await?
         .filter(|source| source.version == version)
         .ok_or_else(missing)?;
-    if source.kind == "video" && variant == "large" {
+    if (source.kind == "video" && variant == "large")
+        || (source.kind != "video" && variant == "animated")
+    {
         return Err(missing());
     }
     let path = match media::preview(&state, id, version, &variant)

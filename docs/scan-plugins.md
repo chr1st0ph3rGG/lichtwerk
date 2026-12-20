@@ -48,6 +48,29 @@ Return a dense array of up to 32 tag entries. A plain name creates a general tag
 
 While a script is enabled, each rescan updates the Lua-owned assignments for each file. An empty list clears those assignments. Existing manual tags and imported person and album relationships are preserved. Assigning a Lua tag manually takes ownership of that assignment from the script. Disabling the script preserves the tags already assigned.
 
+### Tag descriptions
+
+Return a table with `name` and `description` to set a tag's description. You can include `image` in the same table.
+
+```lua
+return {
+    api_version = 1,
+    tags_for_media = function(media)
+        if media.path:match("^Ada/Trip/") then
+            return {{
+                name = "theme::Travel",
+                description = "Photos and videos from trips.",
+            }}
+        end
+        return {}
+    end,
+}
+```
+
+Descriptions can contain up to 4,000 characters, including line breaks. Lichtwerk trims surrounding whitespace. An empty string clears the scripted description. If a scan omits a description, the previous scripted description stays available.
+
+The last plugin that supplies a description for a tag wins. If that plugin supplies multiple descriptions across the scan, Lichtwerk chooses the first in byte order. The description becomes visible after a successful scan. A description entered in **Edit tag** takes precedence. Clearing it reveals the scripted description.
+
 ### Tag covers
 
 An entry can also be a table with `name` and an optional `image` path. The path is relative to the media library root. Strings still work for tags without a cover.

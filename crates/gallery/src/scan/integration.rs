@@ -64,7 +64,7 @@ impl Gallery {
             "Ada/Trip/2.jpg",
             "Ada/clip.mp4",
             "Sam/Trip/50%_off.jpg",
-            "ignored.jpg",
+            "ignored.txt",
             "Ada/notes.txt",
         ] {
             fs::write(source.join(file), b"0123456789")?;
@@ -137,13 +137,70 @@ async fn decode(response: Response) -> Result<Value> {
 }
 
 #[sqlx::test]
-async fn imports_only_media_under_people(db: PgPool) -> Result<()> {
+async fn imports_person_media_and_skips_sidecars(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     let page = g.get("/api/media").await?;
     assert_eq!(page["items"].as_array().expect("items").len(), 4);
     let videos = g.get("/api/media?kind=video").await?;
     assert_eq!(videos["items"][0]["name"], "clip.mp4");
     assert!(videos["items"][0]["album_id"].is_null());
+    Ok(())
+}
+
+#[sqlx::test]
+async fn flat_library_works_without_a_person_tag(db: PgPool) -> Result<()> {
+    let g = Gallery::unconfigured(db).await?;
+    let source = &g.state.settings.source;
+    fs::remove_dir_all(source.join("Ada"))?;
+    fs::remove_dir_all(source.join("Sam"))?;
+    fs::write(source.join("Still.jpg"), b"still")?;
+    fs::write(source.join("Clip.mp4"), b"clip")?;
+    assert_eq!(g.post("/api/setup", json!({})).await?.status(), 200);
+    tick(&g.state).await?;
+
+    assert_eq!(g.get("/api/tags?scope=person").await?["items"], json!([]));
+    let photos = g.get("/api/media?kind=image").await?;
+    let image_id = photos["items"][0]["id"].as_i64().expect("photo ID");
+    assert_eq!(photos["items"][0]["name"], "Still.jpg");
+    assert!(photos["items"][0]["person_id"].is_null());
+    let albums = g.get("/api/albums").await?;
+    assert_eq!(albums["items"][0]["video"]["name"], "Clip.mp4");
+    assert!(albums["items"][0]["video"]["person_id"].is_null());
+
+    let label = format!("/api/asset/{image_id}/label");
+    let assignments = g.get(&label).await?;
+    assert!(assignments["inferred_person"].is_null());
+    assert_eq!(assignments["people"], json!([]));
+    let person = catalog::create_person(&g.state, "Ada").await?.id;
+    assert_eq!(
+        g.post(&label, json!({"person_id":person})).await?.status(),
+        200
+    );
+    assert_eq!(
+        g.get(&format!("/api/media?person={person}")).await?["items"][0]["id"],
+        image_id
+    );
+
+    g.rescan().await?;
+    assert_eq!(g.get(&label).await?["people"][0]["id"], person);
+    assert_eq!(
+        g.post(&label, json!({"person_id":person,"remove":true}))
+            .await?
+            .status(),
+        200
+    );
+    assert_eq!(
+        g.get(&format!("/api/media?person={person}")).await?["items"],
+        json!([])
+    );
+    let response = g
+        .request(
+            Request::get(format!("/api/original/{image_id}"))
+                .header("cookie", &g.cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(to_bytes(response.into_body(), 32).await?, "still");
     Ok(())
 }
 
@@ -537,6 +594,13 @@ async fn people_directory_paginates_beyond_the_options_limit_and_searches_all_na
     assert_eq!(albums["items"].as_array().expect("albums").len(), 2);
     let general = g.get("/api/tags?scope=general&q=trip").await?;
     assert_eq!(general["items"], json!([]));
+    let filtered = g.get("/api/tags?scope=person&initial=p&q=p105").await?;
+    assert_eq!(filtered["items"][0]["name"], "P105");
+    let wrong_initial = g.get("/api/tags?scope=person&initial=a&q=p105").await?;
+    assert_eq!(wrong_initial["items"], json!([]));
+    catalog::create_person(&g.state, "2K").await?;
+    let other = g.get("/api/tags?scope=person&initial=%23").await?;
+    assert_eq!(other["items"][0]["name"], "2K");
     Ok(())
 }
 
@@ -957,6 +1021,7 @@ async fn imports_multiple_mounts_and_rejects_missing_or_replaced_directories(
     fs::rename(source.join("Ada"), source.join("m1/Ada"))?;
     fs::create_dir_all(source.join("m2/Ada/Trip"))?;
     fs::write(source.join("m2/Ada/Trip/2.jpg"), b"second library")?;
+    fs::write(source.join("m2/Loose.jpg"), b"unassigned")?;
     let mount = |name| {
         format!(
             "1 0 0:1 /{name} {}/{name} ro - ext4 /dev/example ro\n",
@@ -978,7 +1043,8 @@ async fn imports_multiple_mounts_and_rejects_missing_or_replaced_directories(
             "m1/Ada/Trip/10.jpg",
             "m1/Ada/Trip/2.jpg",
             "m1/Ada/clip.mp4",
-            "m2/Ada/Trip/2.jpg"
+            "m2/Ada/Trip/2.jpg",
+            "m2/Loose.jpg"
         ]
     );
     let albums = g.get("/api/albums").await?;
@@ -1025,7 +1091,7 @@ async fn imports_multiple_mounts_and_rejects_missing_or_replaced_directories(
             .as_array()
             .expect("media")
             .len(),
-        4
+        5
     );
 
     fs::rename(source.join("m2"), g.root.join("offline"))?;
@@ -1047,7 +1113,7 @@ async fn imports_multiple_mounts_and_rejects_missing_or_replaced_directories(
             .as_array()
             .expect("media")
             .len(),
-        4
+        5
     );
 
     fs::rename(source.join("m2"), g.root.join("replacement"))?;
@@ -1296,6 +1362,101 @@ async fn lua_filesystem_rejects_escape_paths_and_limits_io(db: PgPool) -> Result
 }
 
 #[sqlx::test]
+async fn lua_descriptions_update_tags_and_manual_descriptions_take_precedence(
+    db: PgPool,
+) -> Result<()> {
+    let mut g = Gallery::new(db).await?;
+    install_tag_script(
+        &mut g,
+        "return {api_version=1,tags_for_media=function() return {{name='theme::Trip',description='  From Lua  '},{name='person::Ada',description='Person biography'}} end}",
+    )?;
+    g.rescan().await?;
+    let tags = g.get("/api/tags?q=theme%3A%3ATrip").await?;
+    let tag = tags["items"][0]["id"].as_i64().expect("tag ID");
+    let url = format!("/api/tags/{tag}");
+    assert_eq!(tags["items"][0]["description"], "From Lua");
+    assert_eq!(g.get(&url).await?["description"], "From Lua");
+    let media_id = g.id("2.jpg").await?;
+    let labels = g.get(&format!("/api/asset/{media_id}/label")).await?;
+    assert_eq!(labels["inferred_person"]["description"], "Person biography");
+
+    assert_eq!(
+        g.post(&url, json!({"description":"Manual"}))
+            .await?
+            .status(),
+        200
+    );
+    install_tag_script(
+        &mut g,
+        "return {api_version=1,tags_for_media=function() return {{name='theme::Trip',description='Updated from Lua'}} end}",
+    )?;
+    g.rescan().await?;
+    assert_eq!(g.get(&url).await?["description"], "Manual");
+    assert_eq!(
+        decode(g.post(&url, json!({"description":""})).await?).await?["description"],
+        "Updated from Lua"
+    );
+
+    install_tag_script(
+        &mut g,
+        "return {api_version=1,tags_for_media=function() return {'theme::Trip'} end}",
+    )?;
+    g.rescan().await?;
+    assert_eq!(g.get(&url).await?["description"], "Updated from Lua");
+
+    install_tag_script(
+        &mut g,
+        "return {api_version=1,tags_for_media=function() return {{name='theme::Trip',description=''}} end}",
+    )?;
+    g.rescan().await?;
+    assert!(g.get(&url).await?["description"].is_null());
+    Ok(())
+}
+
+#[sqlx::test]
+async fn lua_description_priority_is_deterministic_and_failed_scans_keep_the_previous_text(
+    db: PgPool,
+) -> Result<()> {
+    let mut g = Gallery::new(db).await?;
+    fs::write(
+        g.root.join("first.lua"),
+        "return {api_version=1,tags_for_media=function() return {{name='Featured',description='0 from first plugin'}} end}",
+    )?;
+    let last = g.root.join("last.lua");
+    fs::write(
+        &last,
+        "return {api_version=1,tags_for_media=function(media) return {{name='Featured',description=media.name=='2.jpg' and 'Z from last plugin' or 'A from last plugin'}} end}",
+    )?;
+    install_plugin_config(&mut g, &["first.lua", "last.lua"])?;
+    g.rescan().await?;
+    let options = g.get("/api/options?q=Featured").await?;
+    assert_eq!(options["tags"][0]["description"], "A from last plugin");
+    let tag = options["tags"][0]["id"].as_i64().expect("tag ID");
+
+    fs::write(
+        last,
+        "return {api_version=1,tags_for_media=function(media) return {{name='Featured',description=media.name=='50%_off.jpg' and string.rep('x', 4001) or 'Pending change'}} end}",
+    )?;
+    g.rescan().await?;
+    let status = g.get("/api/status").await?;
+    assert_eq!(status["state"], "failed");
+    assert!(
+        status["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("4,000 characters"))
+    );
+    assert_eq!(
+        g.get(&format!("/api/tags/{tag}")).await?["description"],
+        "A from last plugin"
+    );
+    let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM scan_lua_descriptions")
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!(pending, 0);
+    Ok(())
+}
+
+#[sqlx::test]
 async fn lua_cover_uses_catalog_preview_and_keeps_manual_cover(db: PgPool) -> Result<()> {
     let mut g = Gallery::new(db).await?;
     install_tag_script(
@@ -1361,10 +1522,10 @@ async fn lua_cover_accepts_an_unindexed_jpeg_and_keeps_previous_cover_on_failure
 ) -> Result<()> {
     let mut g = Gallery::new(db).await?;
     let image = [255, 216, 255, 1, 255, 217];
-    fs::write(g.state.settings.source.join("cover.jpg"), image)?;
+    fs::write(g.state.settings.source.join(".cover.jpg"), image)?;
     install_tag_script(
         &mut g,
-        "return {api_version=1,tags_for_media=function() return {{name='Featured',image='cover.jpg'}} end}",
+        "return {api_version=1,tags_for_media=function() return {{name='Featured',image='.cover.jpg'}} end}",
     )?;
     g.rescan().await?;
     let status = g.get("/api/status").await?;
@@ -1377,7 +1538,7 @@ async fn lua_cover_accepts_an_unindexed_jpeg_and_keeps_previous_cover_on_failure
         .expect("Lua JPEG");
     assert_eq!(cover.image.as_deref(), Some(image.as_slice()));
 
-    fs::write(g.state.settings.source.join("cover.jpg"), b"broken JPEG")?;
+    fs::write(g.state.settings.source.join(".cover.jpg"), b"broken JPEG")?;
     fs::remove_file(g.state.settings.source.join("Ada/clip.mp4"))?;
     g.rescan().await?;
     let status = g.get("/api/status").await?;

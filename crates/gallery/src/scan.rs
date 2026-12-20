@@ -239,7 +239,8 @@ async fn tick(state: &State) -> Result<()> {
         tracing::warn!(id, %error, "Media scan failed");
         sqlx::query(
             "WITH discarded AS (DELETE FROM scan_dirs WHERE scan_id=$1),
-                  discarded_covers AS (DELETE FROM scan_lua_covers WHERE scan_id=$1)
+                  discarded_covers AS (DELETE FROM scan_lua_covers WHERE scan_id=$1),
+                  discarded_descriptions AS (DELETE FROM scan_lua_descriptions WHERE scan_id=$1)
              UPDATE scans SET state='failed', error=$2, finished_at=now() WHERE id=$1",
         )
         .bind(id)
@@ -334,6 +335,12 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
     sqlx::query(
         "WITH missing AS (UPDATE media SET available=false WHERE available AND last_scan<>$1),
               clear_covers AS (DELETE FROM scan_lua_covers WHERE scan_id=$1),
+              descriptions AS (
+                DELETE FROM scan_lua_descriptions WHERE scan_id=$1 RETURNING tag_id,description
+              ),
+              publish_descriptions AS (
+                UPDATE tags t SET lua_description=NULLIF(d.description,'') FROM descriptions d WHERE t.id=d.tag_id
+              ),
               remember_mounts AS (UPDATE gallery_setup SET mounts=$2)
          UPDATE scans SET state='done', finished_at=now() WHERE id=$1",
     )
@@ -427,7 +434,7 @@ async fn visit(
 
     while let Some(entry) = entries.next_entry().await? {
         let entry_type = entry.file_type().await?;
-        if !entry_type.is_dir() && (!entry_type.is_file() || person_id.is_none()) {
+        if !entry_type.is_dir() && !entry_type.is_file() {
             continue;
         }
         let Ok(name) = entry.file_name().into_string() else {
@@ -454,7 +461,11 @@ async fn visit(
                 Ok(value) => value.as_nanos() as i128,
                 Err(error) => -(error.duration().as_nanos() as i128),
             };
-            let relative = format!("{path}/{name}");
+            let relative = if path.is_empty() {
+                name.clone()
+            } else {
+                format!("{path}/{name}")
+            };
             let lua_tags = match script {
                 Some(script) => Some(
                     script
@@ -465,8 +476,6 @@ async fn visit(
                 None => None,
             };
             files.push(FileEntry {
-                // Root-level files are skipped above when `person_id` is `None`,
-                // so `path` is always non-empty here.
                 path: relative,
                 name,
                 kind,
@@ -541,9 +550,9 @@ async fn flush(
             .execute(&mut *connection)
             .await?;
     }
-    let Some(person) = person.filter(|_| !files.is_empty()) else {
+    if files.is_empty() {
         return Ok(());
-    };
+    }
     let paths: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
     let names: Vec<_> = files.iter().map(|file| file.name.as_str()).collect();
     let kinds: Vec<_> = files.iter().map(|file| file.kind).collect();
@@ -561,7 +570,7 @@ async fn flush(
            ON CONFLICT(path) DO UPDATE SET
              version=media.version+CASE WHEN (media.size,media.modified_ns)<>(excluded.size,excluded.modified_ns) THEN 1 ELSE 0 END,
              size=excluded.size, modified_ns=excluded.modified_ns, last_scan=excluded.last_scan, available=true
-           RETURNING id,version
+           RETURNING id,version,kind
          ), memberships AS (
            INSERT INTO media_tags(media_id,tag_id,imported)
            SELECT id,t.tag,true FROM imported CROSS JOIN (VALUES ($7::bigint),($8::bigint)) t(tag)
@@ -570,7 +579,7 @@ async fn flush(
            DELETE FROM previews p USING imported i WHERE p.media_id=i.id AND p.version<>i.version
          )
          INSERT INTO previews (media_id,version,variant)
-         SELECT id,version,'grid' FROM imported i
+         SELECT id,version,CASE WHEN kind='video' THEN 'animated' ELSE 'grid' END FROM imported i
          WHERE NOT EXISTS (SELECT 1 FROM media m WHERE m.id=i.id AND m.version=i.version)
          ON CONFLICT DO NOTHING",
     ).bind(paths).bind(names).bind(kinds).bind(sizes).bind(times).bind(keys)
@@ -605,7 +614,7 @@ async fn apply_lua_tags(
         .collect();
     sqlx::query(
         "WITH input AS (
-           SELECT * FROM jsonb_to_recordset($2::jsonb) AS a(path text,namespace text,name text,key text,image text,plugin_priority integer)
+           SELECT * FROM jsonb_to_recordset($2::jsonb) AS a(path text,namespace text,name text,key text,image text,description text,plugin_priority integer)
          ), tags_written AS (
            INSERT INTO tags(namespace,name,tag_key)
            SELECT DISTINCT ON (namespace,key) namespace,name,key FROM input
@@ -624,6 +633,17 @@ async fn apply_lua_tags(
              WHERE excluded.plugin_priority>scan_lua_covers.plugin_priority OR
                (excluded.plugin_priority=scan_lua_covers.plugin_priority AND
                 excluded.path COLLATE \"C\"<scan_lua_covers.path COLLATE \"C\")
+         ), descriptions AS (
+           INSERT INTO scan_lua_descriptions(scan_id,tag_id,description,plugin_priority)
+           SELECT DISTINCT ON (t.id) $3,t.id,a.description,a.plugin_priority FROM input a
+           JOIN tags_written t ON (t.namespace,t.tag_key)=(a.namespace,a.key)
+           WHERE a.description IS NOT NULL
+           ORDER BY t.id,a.plugin_priority DESC,a.description COLLATE \"C\"
+           ON CONFLICT(scan_id,tag_id) DO UPDATE SET
+             description=excluded.description, plugin_priority=excluded.plugin_priority
+             WHERE excluded.plugin_priority>scan_lua_descriptions.plugin_priority OR
+               (excluded.plugin_priority=scan_lua_descriptions.plugin_priority AND
+                excluded.description COLLATE \"C\"<scan_lua_descriptions.description COLLATE \"C\")
          ), stale AS (
            DELETE FROM media_tags mt USING media m
            WHERE mt.media_id=m.id AND m.path=ANY($1) AND mt.lua_managed

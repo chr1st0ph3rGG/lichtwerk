@@ -126,6 +126,67 @@ async fn worker_extracts_video_poster_and_metadata(db: PgPool) -> Result<()> {
 }
 
 #[sqlx::test]
+async fn video_grid_preview_contains_three_frames_and_loops(db: PgPool) -> Result<()> {
+    let g = gallery_with_empty_queue(db).await?;
+    let input = g.state.settings.source.join("Ada/clip.mp4");
+    run_tool(
+        Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=128x96:rate=5",
+                "-t",
+                "2",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1",
+                "-y",
+            ])
+            .arg(input),
+    )
+    .await?;
+    let id = g.id("clip.mp4").await?;
+    assert!(matches!(
+        preview(&g.state, id, 1, "animated").await?,
+        Preview::Pending
+    ));
+    assert!(next(&g.state).await?);
+    let path = preview_path(&g.state, id, 1, "animated");
+    assert!(matches!(
+        preview(&g.state, id, 1, "animated").await?,
+        Preview::Ready(found) if found == path
+    ));
+    let bytes = fs::read(path)?;
+    assert_eq!(&bytes[..4], b"RIFF");
+    assert_eq!(&bytes[8..12], b"WEBP");
+    let mut chunks = &bytes[12..];
+    let mut durations = Vec::new();
+    let mut loops = None;
+    while !chunks.is_empty() {
+        let size = u32::from_le_bytes(chunks[4..8].try_into()?) as usize;
+        let payload = &chunks[8..8 + size];
+        match &chunks[..4] {
+            b"ANIM" => loops = Some(u16::from_le_bytes(payload[4..6].try_into()?)),
+            b"ANMF" => durations.push(u32::from_le_bytes([
+                payload[12],
+                payload[13],
+                payload[14],
+                0,
+            ])),
+            _ => {}
+        }
+        chunks = &chunks[8 + size + size % 2..];
+    }
+    assert_eq!(loops, Some(0));
+    assert_eq!(durations, [2000, 2000, 2000]);
+    Ok(())
+}
+
+#[sqlx::test]
 async fn preview_failure_identifies_the_cache_directory(db: PgPool) -> Result<()> {
     let g = gallery_with_empty_queue(db).await?;
     let id = g.id("2.jpg").await?;

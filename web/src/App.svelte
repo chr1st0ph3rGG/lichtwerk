@@ -295,7 +295,7 @@
   }
 
   async function stepMedia(direction) {
-    if (mediaIndex < 0 || thumbnailAsset) return;
+    if (mediaIndex < 0) return;
     const current = selected;
     const index = mediaIndex + direction;
     if (index === viewerItems.length && next) {
@@ -563,7 +563,7 @@
             {#if reordering && activeTag.manual_order}<button class="secondary" onclick={resetOrder}>{text.resetOrder}</button>{/if}
           </div>
         {/if}
-        <GalleryGrid {items} {albumMode} {open} revision={coverRevision} onthumbnail={item => thumbnailAsset = item}
+        <GalleryGrid {items} {albumMode} {open} revision={coverRevision}
           select={selecting && !albumMode ? selectMedia : null} {selectedIds}
           move={reordering && !selecting && !query && !kind && !tags.length && !personFilter ? moveItem : null} {moving} />
         {#if next}

@@ -49,6 +49,8 @@ export default {
   "resetFilters": "Reset filters",
   "goToImport": "Go to import",
   "searchPeople": "Search people",
+  "peopleInitialFilter": "Filter people by first letter",
+  "otherInitials": "Other first characters",
   "noPeople": "No people found.",
   "mediaSource": "Media source",
   "sourceUnavailable": "Source unavailable",

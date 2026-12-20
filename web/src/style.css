@@ -149,10 +149,9 @@ body:has(.media-viewer[open]) { overflow: hidden; }
 .viewer-previous, .viewer-next { top: 50%; transform: translateY(-50%); }
 .viewer-previous { left: 12px; }
 .viewer-next { right: 12px; }
-.photo-actions { position: absolute; top: 8px; right: 8px; z-index: 1; }
+.photo-actions { position: absolute; top: 12px; right: 12px; z-index: 1; }
 .photo-actions:focus-within { z-index: 2; }
 .photo-actions > button { background: white; }
-.viewer .photo-actions { top: 12px; right: 12px; }
 .photo-actions-menu { position: absolute; top: calc(100% + 4px); right: 0; background: white; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 5px 16px #13251b30; padding: 4px; white-space: nowrap; }
 .photo-actions-menu button { padding: 7px 10px; background: transparent; border: 0; border-radius: 4px; font-size: 13px; }
 .photo-actions-menu button:hover { background: #e7ece6; }
@@ -244,6 +243,10 @@ dialog.bulk-tag-dialog, dialog.thumbnail-dialog { max-width: 500px; }
 
 .directory-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
 .directory-search { flex: 1 1 240px; max-width: 460px; }
+.people-initials { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 14px; }
+.people-initials button { min-width: 32px; min-height: 34px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: white; font-size: 13px; font-weight: 650; }
+.people-initials button:hover { background: var(--pale); }
+.people-initials button.active { background: var(--green); color: white; border-color: var(--green); }
 .directory-scopes { flex-wrap: wrap; margin-bottom: 14px; }
 .directory-create { display: grid; width: min(100%, 460px); gap: 10px; padding: 14px; margin-bottom: 14px; border: 1px solid var(--line); background: white; border-radius: 10px; }
 .directory-create input { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }

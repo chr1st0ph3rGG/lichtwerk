@@ -44,12 +44,19 @@ pub async fn source(state: &State, id: i64) -> sqlx::Result<Option<Source>> {
         .await
 }
 
+fn preview_extension(variant: &str) -> &str {
+    if variant == "animated" { "webp" } else { "jpg" }
+}
+
 pub fn preview_path(state: &State, id: i64, version: i64, variant: &str) -> PathBuf {
     state
         .settings
         .cache
         .join((id / 1000).to_string())
-        .join(format!("{id}-{version}-{variant}.jpg"))
+        .join(format!(
+            "{id}-{version}-{variant}.{}",
+            preview_extension(variant)
+        ))
 }
 
 pub enum Preview {
@@ -153,7 +160,8 @@ async fn next(state: &State) -> Result<bool> {
     .await?;
     let Some(job) = job else { return Ok(false) };
     let output = preview_path(state, job.media_id, job.version, &job.variant);
-    let temporary = output.with_extension(format!("{lease}.part.jpg"));
+    let temporary =
+        output.with_extension(format!("{lease}.part.{}", preview_extension(&job.variant)));
     let result = async {
         scan::check_media_source(state, &job.path).await?;
         let metadata = render(state, &job, &temporary).await?;
@@ -248,7 +256,16 @@ async fn render(state: &State, job: &Job, output: &Path) -> Result<Option<serde_
         .context("Could not render image preview")?;
         return Ok(None);
     }
-    let scale = format!("scale={pixels}:{pixels}:force_original_aspect_ratio=decrease");
+    let metadata = video_metadata(&input).await;
+    if job.variant == "animated"
+        && let Some(duration) = metadata.as_ref().and_then(video_duration)
+    {
+        render_animation(&input, output, video_sample_times(duration)).await?;
+        if fs::metadata(output).await.is_ok_and(|file| file.len() > 0) {
+            return Ok(metadata);
+        }
+    }
+
     run_tool(
         Command::new("ffmpeg")
             .args(["-nostdin", "-v", "error", "-threads", "1", "-i"])
@@ -259,7 +276,7 @@ async fn render(state: &State, job: &Job, output: &Path) -> Result<Option<serde_
                 "-frames:v",
                 "1",
                 "-vf",
-                &scale,
+                "scale=480:480:force_original_aspect_ratio=decrease",
                 "-threads",
                 "1",
                 "-y",
@@ -268,10 +285,11 @@ async fn render(state: &State, job: &Job, output: &Path) -> Result<Option<serde_
     )
     .await
     .context("Could not render video preview")?;
-    if job.variant != "grid" {
-        return Ok(None);
-    }
-    let metadata = run_tool(
+    Ok(metadata)
+}
+
+async fn video_metadata(input: &Path) -> Option<serde_json::Value> {
+    run_tool(
         Command::new("ffprobe")
             .args([
                 "-v",
@@ -279,7 +297,7 @@ async fn render(state: &State, job: &Job, output: &Path) -> Result<Option<serde_
                 "-select_streams",
                 "v:0",
                 "-show_entries",
-                "stream=codec_name,width,height:format=duration",
+                "stream=codec_name,width,height,duration:format=duration",
                 "-of",
                 "json",
             ])
@@ -287,8 +305,71 @@ async fn render(state: &State, job: &Job, output: &Path) -> Result<Option<serde_
     )
     .await
     .ok()
-    .and_then(|output| serde_json::from_slice(&output).ok());
-    Ok(metadata)
+    .and_then(|output| serde_json::from_slice(&output).ok())
+}
+
+fn video_duration(metadata: &serde_json::Value) -> Option<f64> {
+    [
+        &metadata["streams"][0]["duration"],
+        &metadata["format"]["duration"],
+    ]
+    .into_iter()
+    .filter_map(|value| value.as_str()?.parse::<f64>().ok())
+    .find(|duration| duration.is_finite() && *duration > 0.0)
+}
+
+fn video_sample_times(duration: f64) -> [f64; 3] {
+    if duration > 60.0 {
+        [30.0, duration / 2.0, duration - 30.0]
+    } else {
+        [duration / 4.0, duration / 2.0, duration * 0.75]
+    }
+}
+
+async fn render_animation(input: &Path, output: &Path, sample_times: [f64; 3]) -> Result<()> {
+    let mut command = Command::new("ffmpeg");
+    command.args(["-nostdin", "-v", "error", "-filter_complex_threads", "1"]);
+    for seconds in sample_times {
+        command
+            .arg("-ss")
+            .arg(format!("{seconds:.6}"))
+            .args(["-threads", "1", "-i"])
+            .arg(input);
+    }
+    // Read one frame after each seek, then assign two seconds to each still.
+    let filters = concat!(
+        "[0:v:0]trim=end_frame=1,setpts=PTS-STARTPTS[first];",
+        "[1:v:0]trim=end_frame=1,setpts=PTS-STARTPTS[middle];",
+        "[2:v:0]trim=end_frame=1,setpts=PTS-STARTPTS[last];",
+        "[first][middle][last]concat=n=3:v=1:a=0,settb=1/1000,setpts=N*2000,",
+        "scale=480:480:force_original_aspect_ratio=decrease[out]"
+    );
+    run_tool(
+        command
+            .args([
+                "-filter_complex",
+                filters,
+                "-map",
+                "[out]",
+                "-fps_mode",
+                "passthrough",
+            ])
+            .args([
+                "-c:v",
+                "libwebp_anim",
+                "-q:v",
+                "74",
+                "-loop",
+                "0",
+                "-threads",
+                "1",
+                "-y",
+            ])
+            .arg(output),
+    )
+    .await
+    .context("Could not render animated video preview")?;
+    Ok(())
 }
 
 async fn run_tool(command: &mut Command) -> Result<Vec<u8>> {
@@ -329,7 +410,9 @@ async fn remove_expired_parts(state: &State) -> Result<()> {
         }
         let mut files = fs::read_dir(bucket.path()).await?;
         while let Some(file) = files.next_entry().await? {
-            if file.file_name().to_string_lossy().ends_with(".part.jpg")
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            if (name.ends_with(".part.jpg") || name.ends_with(".part.webp"))
                 && file
                     .metadata()
                     .await
@@ -390,6 +473,36 @@ async fn evict(state: &State) -> Result<()> {
     }
     transaction.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{video_duration, video_sample_times};
+
+    #[test]
+    fn samples_long_videos_thirty_seconds_from_each_end_and_at_the_midpoint() {
+        assert_eq!(video_sample_times(150.0), [30.0, 75.0, 120.0]);
+    }
+
+    #[test]
+    fn spreads_out_samples_when_thirty_second_offsets_would_overlap() {
+        assert_eq!(video_sample_times(12.0), [3.0, 6.0, 9.0]);
+        assert_eq!(video_sample_times(60.0), [15.0, 30.0, 45.0]);
+    }
+
+    #[test]
+    fn uses_video_stream_duration_before_falling_back_to_container_duration() {
+        let mut metadata = serde_json::json!({
+            "streams": [{"duration": "90.5"}], "format": {"duration": "120.0"}
+        });
+        assert_eq!(video_duration(&metadata), Some(90.5));
+        metadata["streams"][0]["duration"] = "N/A".into();
+        assert_eq!(video_duration(&metadata), Some(120.0));
+        assert_eq!(
+            video_duration(&serde_json::json!({"format": {"duration": "NaN"}})),
+            None
+        );
+    }
 }
 
 #[cfg(all(test, feature = "postgres-tests"))]

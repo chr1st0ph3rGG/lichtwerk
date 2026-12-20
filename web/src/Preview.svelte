@@ -2,7 +2,7 @@
   import { Image, Film } from 'lucide-svelte';
   let { id, version, kind = 'image', variant = 'grid', alt = '' } = $props();
   let active = $state(false);
-  let loaded = $state(false);
+  let loaded = $state('');
   let failed = $state(false);
   let element = $state();
   let url = $derived(`/api/preview/${id}/${version}/${variant}`);
@@ -21,14 +21,17 @@
     const controller = new AbortController();
     let timer;
     let attempts = 0;
-    async function check() {
+    async function check(previewUrl, fallback) {
       try {
-        const response = await fetch(url, { signal: controller.signal });
+        const response = await fetch(previewUrl, { signal: controller.signal });
         if (response.status === 200) {
           await response.blob();
-          loaded = true;
+          loaded = previewUrl;
         } else if (response.status === 202 && ++attempts < 30) {
-          timer = setTimeout(check, Math.min(12000, attempts * 1400));
+          timer = setTimeout(() => check(previewUrl, fallback), Math.min(12000, attempts * 1400));
+        } else if (fallback) {
+          attempts = 0;
+          check(fallback);
         } else {
           failed = true;
         }
@@ -36,7 +39,7 @@
         if (!controller.signal.aborted) failed = true;
       }
     }
-    check();
+    check(url, variant === 'animated' ? '/api/preview/' + id + '/' + version + '/grid' : null);
     return () => {
       clearTimeout(timer);
       controller.abort();
@@ -46,7 +49,7 @@
 
 <span class="preview" bind:this={element} aria-hidden={alt ? undefined : true}>
   {#if loaded}
-    <img src={url} {alt} draggable="false" />
+    <img src={loaded} {alt} draggable="false" />
   {:else}
     {#if kind === 'video'}<Film size={26} strokeWidth={1.4} />{:else}<Image size={26} strokeWidth={1.4} />{/if}
   {/if}

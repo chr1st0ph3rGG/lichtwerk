@@ -10,8 +10,10 @@
     { id: 'person', label: text.people },
     { id: 'album', label: text.albums },
   ];
+  const initials = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ', '#'];
   let query = $state('');
   let scope = $state('');
+  let initial = $state('');
   let entries = $state([]);
   let next = $state(null);
   let loading = $state(true);
@@ -24,13 +26,14 @@
   let request;
   const searchLabel = $derived(peopleOnly ? text.searchPeople : text.searchDirectory);
 
-  async function load(search, namespace, cursor, signal) {
+  async function load(search, namespace, letter, cursor, signal) {
     loading = true;
     error = '';
     try {
       const params = new URLSearchParams();
       if (search) params.set('q', search);
       if (namespace) params.set('scope', namespace);
+      if (letter) params.set('initial', letter);
       if (cursor) params.set('before', cursor);
       const result = await api('/tags?' + params, { signal });
       if (signal.aborted) return;
@@ -44,6 +47,7 @@
   $effect(() => {
     const search = query.trim();
     const namespace = peopleOnly ? 'person' : scope;
+    const letter = peopleOnly ? initial : '';
     const current = new AbortController();
     request = current;
     // Refresh the directory after a scan imports new entries.
@@ -51,7 +55,7 @@
     entries = [];
     next = null;
     loading = true;
-    const timer = setTimeout(() => load(search, namespace, null, current.signal), search ? 220 : 0);
+    const timer = setTimeout(() => load(search, namespace, letter, null, current.signal), search ? 220 : 0);
     return () => { clearTimeout(timer); current.abort(); };
   });
 
@@ -96,6 +100,16 @@
     </div>
     {#if createError}<p class="error" role="alert">{createError}</p>{/if}
   </form>
+{/if}
+{#if peopleOnly}
+  <div class="people-initials" role="group" aria-label={text.peopleInitialFilter}>
+    <button type="button" class:active={!initial} aria-pressed={!initial} onclick={() => initial = ''}>{text.all}</button>
+    {#each initials as letter (letter)}
+      <button type="button" class:active={initial === letter} aria-pressed={initial === letter}
+        aria-label={letter === '#' ? text.otherInitials : undefined}
+        onclick={() => initial = letter}>{letter}</button>
+    {/each}
+  </div>
 {/if}
 {#if !peopleOnly}
   <div class="tabs directory-scopes" role="group" aria-label={text.directoryScope}>
@@ -142,11 +156,11 @@
 {/if}
 {#if !entries.length}
   {#if loading}<p class="muted" role="status">{text.loading}</p>
-  {:else if !error}<p class="muted">{query.trim() ? text.noSearchResults : peopleOnly ? text.noPeople : text.noTags}</p>{/if}
+  {:else if !error}<p class="muted">{(query.trim() || initial) ? text.noSearchResults : peopleOnly ? text.noPeople : text.noTags}</p>{/if}
 {/if}
 {#if next}
   <div class="load-more">
-    <button class="secondary" disabled={loading} onclick={() => load(query.trim(), peopleOnly ? 'person' : scope, next, request.signal)}>
+    <button class="secondary" disabled={loading} onclick={() => load(query.trim(), peopleOnly ? 'person' : scope, peopleOnly ? initial : '', next, request.signal)}>
       <ArrowDown size={16} /> {loading ? text.loading : text.loadMore}
     </button>
   </div>

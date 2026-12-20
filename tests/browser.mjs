@@ -44,7 +44,7 @@ try {
     && new URL(response.url()).searchParams.has('media_id') && response.url().includes('/cover?'));
   await assignment.getByRole('button', { name: 'Save thumbnail' }).click();
   assert.equal((await coverResponse).status(), 200);
-  await assignment.waitFor({ state: 'hidden' });
+  await page.locator('.thumbnail-dialog').waitFor({ state: 'detached' });
   await viewer.waitFor();
 
   await page.keyboard.press(direction === 1 ? 'ArrowRight' : 'ArrowLeft');
@@ -74,12 +74,7 @@ try {
   await page.mouse.click(2, 2);
   await viewer.waitFor({ state: 'hidden' });
   await page.setViewportSize({ width: 1280, height: 900 });
-  const photoTile = page.locator('.media-tile').filter({ has: page.getByRole('button', { name: 'Open direct.jpg' }) });
-  await photoTile.getByRole('button', { name: 'Photo actions' }).click();
-  await photoTile.getByRole('button', { name: 'Set as tag thumbnail' }).click();
-  await assignment.waitFor();
-  await page.keyboard.press('Escape');
-  await assignment.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('.gallery-grid').getByRole('button', { name: 'Photo actions' }).count(), 0);
   await page.getByRole('navigation', { name: 'Tags' }).getByRole('button', { name: 'Browser-Test' }).click();
   await page.getByText('1 item shown').waitFor();
   const library = page.getByRole('navigation', { name: 'Library' });
@@ -112,6 +107,13 @@ try {
   await page.getByRole('button', { name: 'Load more', exact: true }).click();
   const personCard = page.getByRole('button', { name: /Person B/ });
   await personCard.getByText('2 albums · 1 video', { exact: true }).waitFor();
+  const initials = page.getByRole('group', { name: 'Filter people by first letter' });
+  await initials.getByRole('button', { name: 'G', exact: true }).click();
+  await page.getByRole('button', { name: /Guest person/ }).waitFor();
+  assert.equal(await personCard.count(), 0);
+  await initials.getByRole('button', { name: 'P', exact: true }).click();
+  await personCard.waitFor();
+  assert.equal(await page.getByRole('button', { name: /Guest person/ }).count(), 0);
   await personCard.click();
   const albumCard = page.getByRole('button', { name: 'Open Studio · Person A/Studio', exact: true });
   await albumCard.getByText('4 items', { exact: true }).waitFor();
@@ -137,6 +139,12 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Open menu' }).click();
   await page.getByRole('navigation', { name: 'Library' }).getByRole('button', { name: 'Media', exact: true }).click();
+  const videoCard = page.getByRole('button', { name: 'Open clip.mp4' });
+  const animated = videoCard.locator('img[src$="/animated"]');
+  await animated.waitFor();
+  const videoPreview = await page.request.get(new URL(await animated.getAttribute('src'), page.url()).href);
+  assert.equal(videoPreview.status(), 200);
+  assert.match(videoPreview.headers()['content-type'], /^image\/webp/);
   await page.getByRole('button', { name: 'Open clip.mp4' }).click();
   await dialog.locator('video').waitFor();
   assert.equal(await dialog.locator('video').evaluate(video => Boolean(video.currentSrc) || Boolean(video.src)), true);

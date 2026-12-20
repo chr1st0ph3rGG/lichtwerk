@@ -12,6 +12,7 @@ pub struct Filter {
     pub tags: Option<String>,
     pub q: Option<String>,
     pub scope: Option<String>,
+    pub initial: Option<char>,
     pub limit: Option<u32>,
 }
 
@@ -21,7 +22,7 @@ pub struct Asset {
     name: String,
     kind: String,
     version: i64,
-    person_id: i64,
+    person_id: Option<i64>,
     album_id: Option<i64>,
 }
 
@@ -202,7 +203,8 @@ pub async fn albums(state: &State, filter: Filter) -> sqlx::Result<Page<Album>> 
     // Positive cursors are tag IDs. Negative cursors identify standalone video cards.
     let mut builder = QueryBuilder::new(
         "WITH page AS (
-           (SELECT a.id,false AS is_video,a.name,p.name AS person_name,a.source_path,a.description,
+           (SELECT a.id,false AS is_video,a.name,p.name AS person_name,a.source_path,
+                   COALESCE(a.description,a.lua_description) AS description,
                    NULL::jsonb AS video
             FROM tags a LEFT JOIN tags p ON p.id=a.source_person_id WHERE a.namespace='album'",
     );
@@ -258,7 +260,7 @@ pub async fn directory(state: &State, filter: Filter) -> sqlx::Result<Page<Direc
     let limit = filter.limit.unwrap_or(72).clamp(1, 100);
     let mut builder = QueryBuilder::new(
         "WITH page AS (
-           SELECT id,name,namespace,description,source_path,manual_order FROM tags WHERE true",
+           SELECT id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order FROM tags WHERE true",
     );
     match filter.scope.as_deref() {
         Some("person") => builder.push(" AND namespace='person'"),
@@ -266,6 +268,19 @@ pub async fn directory(state: &State, filter: Filter) -> sqlx::Result<Page<Direc
         Some("general") => builder.push(" AND namespace NOT IN ('person','album')"),
         _ => &mut builder,
     };
+    if filter.scope.as_deref() == Some("person") {
+        match filter.initial {
+            Some('#') => {
+                builder.push(" AND name COLLATE \"C\" !~ '^[A-Za-z]'");
+            }
+            Some(letter) if letter.is_ascii_alphabetic() => {
+                builder
+                    .push(" AND name COLLATE \"C\" ILIKE ")
+                    .push_bind(format!("{letter}%"));
+            }
+            _ => {}
+        }
+    }
     if let Some(query) = filter.q.as_deref().filter(|query| !query.trim().is_empty()) {
         let needle = pattern(query);
         builder
@@ -317,7 +332,7 @@ pub async fn directory(state: &State, filter: Filter) -> sqlx::Result<Page<Direc
 pub async fn options(state: &State, filter: Filter) -> sqlx::Result<Options> {
     async fn group(state: &State, needle: &str, namespace: &str) -> sqlx::Result<Vec<Term>> {
         sqlx::query_as(
-            "SELECT id,name,namespace,description,source_path,manual_order FROM tags
+            "SELECT id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order FROM tags
              WHERE (($2 = '*' AND namespace NOT IN ('person','album')) OR namespace=$2)
                AND (name ILIKE $1 OR namespace||'::'||name ILIKE $1)
              ORDER BY name,id LIMIT 100",
@@ -342,7 +357,7 @@ pub async fn options(state: &State, filter: Filter) -> sqlx::Result<Options> {
 
 pub async fn get_tag(state: &State, id: i64) -> sqlx::Result<Term> {
     sqlx::query_as(
-        "SELECT id,name,namespace,description,source_path,manual_order FROM tags WHERE id=$1",
+        "SELECT id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order FROM tags WHERE id=$1",
     )
     .bind(id)
     .fetch_one(&state.db)
@@ -374,7 +389,7 @@ async fn upsert_tag(
     sqlx::query_as(
         "INSERT INTO tags(namespace,name,tag_key) VALUES($1,$2,$3)
          ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key
-         RETURNING id,name,namespace,description,source_path,manual_order",
+         RETURNING id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order",
     )
     .bind(namespace)
     .bind(name)
@@ -391,10 +406,15 @@ pub async fn create_tag(state: &State, namespace: &str, name: &str) -> sqlx::Res
     upsert_tag(&mut *state.db.acquire().await?, namespace, name).await
 }
 
-pub async fn describe(state: &State, id: i64, description: Option<String>) -> sqlx::Result<Term> {
+pub fn normalize_description(input: &str) -> Option<&str> {
+    let text = input.trim();
+    (!text.contains('\0') && text.chars().count() <= 4000).then_some(text)
+}
+
+pub async fn describe(state: &State, id: i64, description: Option<&str>) -> sqlx::Result<Term> {
     sqlx::query_as(
         "UPDATE tags SET description=$2 WHERE id=$1
-         RETURNING id,name,namespace,description,source_path,manual_order",
+         RETURNING id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order",
     )
     .bind(id)
     .bind(description)
@@ -424,8 +444,12 @@ pub async fn labels(state: &State, target: Target, id: i64) -> sqlx::Result<Labe
         Target::Album => "a.source_person_id",
     };
     let sql = format!(
-        "SELECT (SELECT to_jsonb(p) FROM tags p WHERE p.id={person}) AS inferred_person,
-         COALESCE((SELECT jsonb_agg(to_jsonb(t) ORDER BY t.name) FROM {links} m JOIN tags t ON t.id=m.tag_id
+        "SELECT (SELECT (to_jsonb(p) - 'lua_description') ||
+                   jsonb_build_object('description', COALESCE(p.description,p.lua_description))
+                 FROM tags p WHERE p.id={person}) AS inferred_person,
+         COALESCE((SELECT jsonb_agg((to_jsonb(t) - 'lua_description') ||
+                   jsonb_build_object('description', COALESCE(t.description,t.lua_description)) ORDER BY t.name)
+                 FROM {links} m JOIN tags t ON t.id=m.tag_id
            WHERE m.{owner}=a.id AND t.namespace='person' AND NOT m.imported),'[]') AS people,
          COALESCE((SELECT jsonb_agg(jsonb_build_object('id',t.id,'name',t.name,
            'namespace',t.namespace,'imported',m.imported) ORDER BY t.namespace,t.name)

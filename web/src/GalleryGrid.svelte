@@ -3,10 +3,9 @@
   import { tick } from 'svelte';
   import { ArrowDown, ArrowUp, Check, Film, Folder, Play } from 'lucide-svelte';
   import Preview from './Preview.svelte';
-  import PhotoActions from './PhotoActions.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
 
-  let { items, albumMode, open, onthumbnail, revision = 0, select = null, selectedIds = null, move = null, moving = false } = $props();
+  let { items, albumMode, open, revision = 0, select = null, selectedIds = null, move = null, moving = false } = $props();
   function cardLabel(item) {
     const name = albumMode && item.source_path ? item.name + ' · ' + item.source_path : item.name;
     return format(select ? text.selectItem : text.openItem, { name });
@@ -63,14 +62,14 @@
             </span>
           {/if}
           {#if item.video}
-            <Preview id={item.video.id} version={item.video.version} kind="video" />
+            <Preview id={item.video.id} version={item.video.version} kind="video" variant="animated" />
             <span class="image-icon"><Play size={14} fill="currentColor" /></span>
           {:else if albumMode}
             <TagThumbnail id={item.id} {revision} />
             <span class="image-icon"><Folder size={15} /></span>
           {:else}
             {#key item.id + '-' + item.version}
-              <Preview id={item.id} version={item.version} kind={item.kind} />
+              <Preview id={item.id} version={item.version} kind={item.kind} variant={item.kind === 'video' ? 'animated' : 'grid'} />
             {/key}
             {#if item.kind === 'video'}<span class="image-icon"><Play size={14} fill="currentColor" /></span>{/if}
           {/if}
@@ -82,9 +81,6 @@
           {:else if item.kind === 'video'}<Film size={12} /> {text.video}{:else}{text.photo}{/if}</span>
         </div>
       </button>
-      {#if !albumMode && !select && !move && item.kind === 'image'}
-        <PhotoActions onchoose={() => onthumbnail(item)} />
-      {/if}
       {#if move}
         <div class="card-order">
           <button class="icon-button" disabled={moving} aria-label={format(text.earlier, { name: item.name })} onclick={() => move(item,-1)}><ArrowUp size={15} /></button>

@@ -39,6 +39,7 @@ pub(super) struct Tag {
     pub name: String,
     pub key: String,
     pub image: Option<String>,
+    pub description: Option<String>,
     pub plugin_priority: i32,
 }
 
@@ -257,8 +258,8 @@ impl TagScript {
                 matches!(index, Value::Integer(i) if i > 0 && i <= length as i64),
                 "Lua tags must be a dense array"
             );
-            let (value, image) = match value {
-                Value::String(value) => (value, None),
+            let (value, image, description) = match value {
+                Value::String(value) => (value, None, None),
                 Value::Table(spec) => {
                     let name = spec
                         .raw_get::<mlua::String>("name")
@@ -269,7 +270,18 @@ impl TagScript {
                     if let Some(path) = &image {
                         library::validate_file_path(path)?;
                     }
-                    (name, image)
+                    let description = match spec.raw_get::<Value>("description")? {
+                        Value::Nil => None,
+                        Value::String(text) => {
+                            let text =
+                                text.to_str().context("Lua tag description must be UTF-8")?;
+                            let text = crate::catalog::normalize_description(text.as_ref())
+                                .context("Lua tag description may contain up to 4,000 characters and cannot contain null bytes")?;
+                            Some(text.to_owned())
+                        }
+                        _ => anyhow::bail!("Lua tag description must be a string"),
+                    };
+                    (name, image, description)
                 }
                 _ => anyhow::bail!("Lua tags must be strings or descriptors"),
             };
@@ -281,6 +293,7 @@ impl TagScript {
                 name: name.into(),
                 key: format!("name:{}", name.to_lowercase()),
                 image,
+                description,
                 plugin_priority: 0,
             });
         }
