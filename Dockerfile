@@ -35,6 +35,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && chown 1000:1000 /var/cache/gallery
 
 FROM runtime
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
+COPY --link LICENSE /usr/share/doc/lichtwerk/LICENSE
 COPY --link --from=frontend /out/ /app/web/
 COPY --link --from=backend /out/lichtwerk /usr/local/bin/lichtwerk
 USER 1000:1000

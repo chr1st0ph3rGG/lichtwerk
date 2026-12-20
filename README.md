@@ -86,3 +86,7 @@ The historical baseline below used two million entries, 400 people, and 8,000 al
 | `web/src/` | Svelte gallery and editing interface |
 | `web/src/locales/en.js` | English UI messages, including accessibility labels and API error translations |
 | `tests/` | API, browser, and catalog benchmark checks |
+
+## License
+
+Lichtwerk is licensed under the [GNU Affero General Public License, version 3](LICENSE) (AGPL-3.0-only).
