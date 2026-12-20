@@ -77,7 +77,7 @@ pub(crate) fn router(state: State) -> Router {
         .route("/albums", get(list_albums))
         .route("/people", post(create_person))
         .route("/options", get(options))
-        .route("/tags", post(create_tag))
+        .route("/tags", get(list_tags).post(create_tag))
         .route("/tags/{id}", get(tag).post(describe_tag))
         .route("/tags/{id}/cover", get(tag_cover).post(save_tag_cover))
         .route("/tags/{id}/cover/reset", post(reset_tag_cover))
@@ -264,6 +264,13 @@ async fn list_albums(
     Query(filter): Query<catalog::Filter>,
 ) -> Api<Json<catalog::Page<catalog::Album>>> {
     Ok(Json(catalog::albums(&state, filter).await?))
+}
+
+async fn list_tags(
+    AppState(state): AppState<State>,
+    Query(filter): Query<catalog::Filter>,
+) -> Api<Json<catalog::Page<catalog::DirectoryEntry>>> {
+    Ok(Json(catalog::directory(&state, filter).await?))
 }
 
 async fn options(

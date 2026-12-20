@@ -1,0 +1,153 @@
+<script>
+  import { ArrowDown, ChevronRight, Plus, Search } from 'lucide-svelte';
+  import { text, countLabel } from './i18n.js';
+  import TagThumbnail from './TagThumbnail.svelte';
+
+  let { api, revision, scanRevision, peopleOnly = false, onopen, oncreate } = $props();
+  const scopes = [
+    { id: '', label: text.all },
+    { id: 'general', label: text.generalTags },
+    { id: 'person', label: text.people },
+    { id: 'album', label: text.albums },
+  ];
+  let query = $state('');
+  let scope = $state('');
+  let entries = $state([]);
+  let next = $state(null);
+  let loading = $state(true);
+  let error = $state('');
+  let creating = $state(false);
+  let newName = $state('');
+  let createBusy = $state(false);
+  let createError = $state('');
+  let nameInput = $state();
+  let request;
+  const searchLabel = $derived(peopleOnly ? text.searchPeople : text.searchDirectory);
+
+  async function load(search, namespace, cursor, signal) {
+    loading = true;
+    error = '';
+    try {
+      const params = new URLSearchParams();
+      if (search) params.set('q', search);
+      if (namespace) params.set('scope', namespace);
+      if (cursor) params.set('before', cursor);
+      const result = await api('/tags?' + params, { signal });
+      if (signal.aborted) return;
+      entries = cursor ? [...entries, ...result.items] : result.items;
+      next = result.next;
+    } catch (cause) {
+      if (!signal.aborted) error = cause.message;
+    } finally { if (!signal.aborted) loading = false; }
+  }
+
+  $effect(() => {
+    const search = query.trim();
+    const namespace = peopleOnly ? 'person' : scope;
+    const current = new AbortController();
+    request = current;
+    // Refresh the directory after a scan imports new entries.
+    scanRevision;
+    entries = [];
+    next = null;
+    loading = true;
+    const timer = setTimeout(() => load(search, namespace, null, current.signal), search ? 220 : 0);
+    return () => { clearTimeout(timer); current.abort(); };
+  });
+
+  $effect(() => { if (creating) nameInput?.focus(); });
+
+  async function submit(event) {
+    event.preventDefault();
+    if (createBusy || !newName.trim()) return;
+    createBusy = true;
+    createError = '';
+    try {
+      await oncreate(newName.trim());
+    } catch (cause) {
+      createError = cause.message;
+    } finally { createBusy = false; }
+  }
+</script>
+
+{#snippet personCounts(person)}
+  {countLabel(text.albumTotal, person.album_count)} · {countLabel(text.videoTotal, person.video_count)}
+{/snippet}
+
+<div class="directory-toolbar">
+  <label class="search directory-search">
+    <Search size={18} />
+    <input type="search" placeholder={searchLabel} aria-label={searchLabel} bind:value={query} />
+  </label>
+  {#if !peopleOnly}
+    <button class="primary" aria-expanded={creating} onclick={() => { creating = !creating; createError = ''; }}>
+      <Plus size={18} /> {text.addNewTag}
+    </button>
+  {/if}
+</div>
+{#if creating}
+  <form class="directory-create" onsubmit={submit}>
+    <label class="cover-upload">{text.tagName}
+      <input bind:this={nameInput} maxlength="154" required bind:value={newName} />
+    </label>
+    <div class="cover-actions">
+      <button class="secondary" type="button" disabled={createBusy} onclick={() => creating = false}>{text.cancel}</button>
+      <button class="primary" disabled={createBusy || !newName.trim()}>{text.addNewTag}</button>
+    </div>
+    {#if createError}<p class="error" role="alert">{createError}</p>{/if}
+  </form>
+{/if}
+{#if !peopleOnly}
+  <div class="tabs directory-scopes" role="group" aria-label={text.directoryScope}>
+    {#each scopes as entry (entry.id)}
+      <button class:active={scope === entry.id} aria-pressed={scope === entry.id} onclick={() => scope = entry.id}>{entry.label}</button>
+    {/each}
+  </div>
+{/if}
+{#if error}<p class="error" role="alert">{error}</p>{/if}
+{#if peopleOnly}
+  <div class="person-grid">
+    {#each entries as person (person.id)}
+      <button onclick={() => onopen(person)}>
+        <span class="avatar"><TagThumbnail id={person.id} {revision} initials={person.name.slice(0, 2).toUpperCase()} /></span>
+        <span class="directory-card-copy">
+          <strong>{person.name}</strong>
+          <small>{@render personCounts(person)}</small>
+        </span>
+        <ChevronRight size={17} />
+      </button>
+    {/each}
+  </div>
+{:else}
+  <ul class="directory-grid">
+    {#each entries as entry (entry.id)}
+      <li><button class="directory-card" onclick={() => onopen(entry)}>
+        <span class="directory-thumbnail"><TagThumbnail id={entry.id} {revision}
+          initials={entry.namespace === 'person' ? entry.name.slice(0, 2).toUpperCase() : undefined} /></span>
+        <span class="directory-card-copy">
+          <strong title={entry.source_path ?? entry.name}>{entry.name}</strong>
+          {#if entry.namespace === 'person'}
+            <small>{@render personCounts(entry)}</small>
+          {:else if entry.namespace === 'album'}
+            <small>{countLabel(text.mediaTotal, entry.media_count)}</small>
+          {:else if entry.namespace}
+            <small>{entry.namespace}</small>
+          {/if}
+          {#if entry.description}<span>{entry.description}</span>{/if}
+        </span>
+        <ChevronRight size={17} />
+      </button></li>
+    {/each}
+  </ul>
+{/if}
+{#if !entries.length}
+  {#if loading}<p class="muted" role="status">{text.loading}</p>
+  {:else if !error}<p class="muted">{query.trim() ? text.noSearchResults : peopleOnly ? text.noPeople : text.noTags}</p>{/if}
+{/if}
+{#if next}
+  <div class="load-more">
+    <button class="secondary" disabled={loading} onclick={() => load(query.trim(), peopleOnly ? 'person' : scope, next, request.signal)}>
+      <ArrowDown size={16} /> {loading ? text.loading : text.loadMore}
+    </button>
+  </div>
+{/if}

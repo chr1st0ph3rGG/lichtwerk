@@ -28,31 +28,50 @@ pub async fn stored_cover(state: &State, tag: i64) -> sqlx::Result<Option<Cover>
 }
 
 pub async fn automatic_cover(state: &State, tag: i64) -> sqlx::Result<Option<(i64, i64)>> {
-    let saved = sqlx::query_as(
-        "SELECT m.id,m.version FROM tag_covers c
+    let saved: Option<(i64, i64, i32, bool)> = sqlx::query_as(
+        "SELECT m.id,m.version,cover_priority(m.name),COALESCE(m.id=c.lua_media_id,false) AS scripted
+         FROM tag_covers c
          JOIN media m ON m.id IN (c.lua_media_id,c.automatic_media_id)
          WHERE c.tag_id=$1 AND m.available AND m.kind='image'
            AND (m.id=c.lua_media_id OR EXISTS (
              SELECT 1 FROM media_tags r WHERE r.tag_id=c.tag_id AND r.media_id=m.id
            ))
-         ORDER BY (m.id=c.lua_media_id) DESC NULLS LAST LIMIT 1",
+         ORDER BY scripted DESC LIMIT 1",
     )
     .bind(tag)
     .fetch_optional(&state.db)
     .await?;
-    if saved.is_some() {
-        return Ok(saved);
+    if let Some((id, version, priority, scripted)) = saved
+        && (scripted || priority == 2)
+    {
+        return Ok(Some((id, version)));
     }
-    let candidate: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM (
-           SELECT m.id FROM media_tags r JOIN media m ON m.id=r.media_id
-           WHERE r.tag_id=$1 AND m.available AND m.kind='image'
-           ORDER BY r.media_id DESC LIMIT 64
-         ) recent ORDER BY random() LIMIT 1",
+    let preferred: Option<i64> = sqlx::query_scalar(
+        "SELECT m.id FROM media m JOIN media_tags r ON r.media_id=m.id
+         WHERE r.tag_id=$1 AND m.available AND m.kind='image'
+           AND cover_priority(m.name)>0 AND cover_priority(m.name)>$2
+         ORDER BY cover_priority(m.name) DESC,m.id DESC LIMIT 1",
     )
     .bind(tag)
+    .bind(saved.map_or(0, |(_, _, priority, _)| priority))
     .fetch_optional(&state.db)
     .await?;
+    let candidate = match (preferred, saved) {
+        (Some(id), _) => Some(id),
+        (None, Some((id, version, _, _))) => return Ok(Some((id, version))),
+        (None, None) => {
+            sqlx::query_scalar(
+                "SELECT id FROM (
+               SELECT m.id FROM media_tags r JOIN media m ON m.id=r.media_id
+               WHERE r.tag_id=$1 AND m.available AND m.kind='image'
+               ORDER BY r.media_id DESC LIMIT 64
+             ) recent ORDER BY random() LIMIT 1",
+            )
+            .bind(tag)
+            .fetch_optional(&state.db)
+            .await?
+        }
+    };
     let Some(candidate) = candidate else {
         return Ok(None);
     };
@@ -62,6 +81,7 @@ pub async fn automatic_cover(state: &State, tag: i64) -> sqlx::Result<Option<(i6
          WHERE NOT EXISTS (
            SELECT 1 FROM media_tags r JOIN media m ON m.id=r.media_id
            WHERE r.tag_id=$1 AND r.media_id=tag_covers.automatic_media_id AND m.available AND m.kind='image'
+             AND cover_priority(m.name) >= (SELECT cover_priority(name) FROM media WHERE id=$2)
          )",
     ).bind(tag).bind(candidate).execute(&state.db).await?;
     sqlx::query_as(

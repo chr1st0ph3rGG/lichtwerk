@@ -1,6 +1,6 @@
 <script>
   import { Image, Film } from 'lucide-svelte';
-  let { id, version, kind = 'image', variant = 'grid' } = $props();
+  let { id, version, kind = 'image', variant = 'grid', alt = '' } = $props();
   let active = $state(false);
   let loaded = $state(false);
   let failed = $state(false);
@@ -44,9 +44,9 @@
   });
 </script>
 
-<span class="preview" bind:this={element} aria-hidden="true">
+<span class="preview" bind:this={element} aria-hidden={alt ? undefined : true}>
   {#if loaded}
-    <img src={url} alt="" draggable="false" />
+    <img src={url} {alt} draggable="false" />
   {:else}
     {#if kind === 'video'}<Film size={26} strokeWidth={1.4} />{:else}<Image size={26} strokeWidth={1.4} />{/if}
   {/if}

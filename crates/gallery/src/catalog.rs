@@ -11,10 +11,11 @@ pub struct Filter {
     pub kind: Option<String>,
     pub tags: Option<String>,
     pub q: Option<String>,
+    pub scope: Option<String>,
     pub limit: Option<u32>,
 }
 
-#[derive(Serialize, FromRow)]
+#[derive(Serialize, Deserialize, FromRow)]
 pub struct Asset {
     id: i64,
     name: String,
@@ -41,6 +42,18 @@ pub struct Album {
     person_name: Option<String>,
     source_path: Option<String>,
     description: Option<String>,
+    media_count: i64,
+    video: Option<Json<Asset>>,
+}
+
+#[derive(Serialize, FromRow)]
+pub struct DirectoryEntry {
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    tag: Term,
+    media_count: Option<i64>,
+    album_count: Option<i64>,
+    video_count: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -185,22 +198,116 @@ pub async fn media(state: &State, filter: Filter) -> sqlx::Result<Page<Asset>> {
 }
 
 pub async fn albums(state: &State, filter: Filter) -> sqlx::Result<Page<Album>> {
-    let limit = filter.limit.unwrap_or(72).clamp(1, 100);
+    let limit = i64::from(filter.limit.unwrap_or(72).clamp(1, 100));
+    // Positive cursors are tag IDs. Negative cursors identify standalone video cards.
     let mut builder = QueryBuilder::new(
-        "SELECT a.id,a.name,p.name AS person_name,a.source_path,a.description
-         FROM tags a LEFT JOIN tags p ON p.id=a.source_person_id WHERE a.namespace='album'",
+        "WITH page AS (
+           (SELECT a.id,false AS is_video,a.name,p.name AS person_name,a.source_path,a.description,
+                   NULL::jsonb AS video
+            FROM tags a LEFT JOIN tags p ON p.id=a.source_person_id WHERE a.namespace='album'",
     );
-    if let Some(before) = filter.before {
-        builder.push(" AND a.id<").push_bind(before);
+    match filter.before {
+        Some(id) if id < 0 => {
+            builder.push(" AND false");
+        }
+        Some(id) => {
+            builder.push(" AND a.id<").push_bind(id);
+        }
+        None => {}
     }
     add_filters(&mut builder, &filter, Target::Album);
     builder
         .push(" ORDER BY a.id DESC LIMIT ")
-        .push_bind(i64::from(limit + 1));
+        .push_bind(limit + 1);
+    builder.push(
+        ") UNION ALL (
+           SELECT a.id,true AS is_video,a.name,NULL,NULL,NULL,
+                  jsonb_build_object('id',a.id,'name',a.name,'kind',a.kind,'version',a.version,
+                                     'person_id',a.person_id,'album_id',a.album_id)
+           FROM media a WHERE a.available AND a.kind='video'",
+    );
+    if let Some(id) = filter.before.filter(|id| *id < 0) {
+        builder.push(" AND a.id<").push_bind(id.saturating_neg());
+    }
+    add_filters(&mut builder, &filter, Target::Asset);
+    builder
+        .push(" ORDER BY a.id DESC LIMIT ")
+        .push_bind(limit + 1)
+        .push(") ORDER BY is_video,id DESC LIMIT ")
+        .push_bind(limit + 1)
+        .push(
+            ") SELECT CASE WHEN a.is_video THEN -a.id ELSE a.id END AS id,
+                      a.name,a.person_name,a.source_path,a.description,a.video,
+                      CASE WHEN a.is_video THEN 1 ELSE (",
+        )
+        .push(MEDIA_COUNT)
+        .push(") END AS media_count FROM page a ORDER BY a.is_video,a.id DESC");
     let mut items: Vec<Album> = builder.build_query_as().fetch_all(&state.db).await?;
     let next = if items.len() > limit as usize {
         items.pop();
         items.last().map(|item| item.id)
+    } else {
+        None
+    };
+    Ok(Page { items, next })
+}
+
+const MEDIA_COUNT: &str = "SELECT count(*) FROM media_tags r JOIN media m ON m.id=r.media_id WHERE r.tag_id=a.id AND m.available";
+
+pub async fn directory(state: &State, filter: Filter) -> sqlx::Result<Page<DirectoryEntry>> {
+    let limit = filter.limit.unwrap_or(72).clamp(1, 100);
+    let mut builder = QueryBuilder::new(
+        "WITH page AS (
+           SELECT id,name,namespace,description,source_path,manual_order FROM tags WHERE true",
+    );
+    match filter.scope.as_deref() {
+        Some("person") => builder.push(" AND namespace='person'"),
+        Some("album") => builder.push(" AND namespace='album'"),
+        Some("general") => builder.push(" AND namespace NOT IN ('person','album')"),
+        _ => &mut builder,
+    };
+    if let Some(query) = filter.q.as_deref().filter(|query| !query.trim().is_empty()) {
+        let needle = pattern(query);
+        builder
+            .push(" AND (name ILIKE ")
+            .push_bind(needle.clone())
+            .push(" OR namespace||'::'||name ILIKE ")
+            .push_bind(needle)
+            .push(")");
+    }
+    if let Some(before) = filter.before {
+        builder
+            .push(" AND (name,id) > (SELECT name,id FROM tags WHERE id=")
+            .push_bind(before)
+            .push(")");
+    }
+    builder
+        .push(" ORDER BY name,id LIMIT ")
+        .push_bind(i64::from(limit + 1));
+    builder
+        .push(
+            "), video_counts AS (
+               SELECT r.tag_id,count(*) AS total
+               FROM page p JOIN media_tags r ON r.tag_id=p.id
+               JOIN media m ON m.id=r.media_id
+               WHERE p.namespace='person' AND m.available AND m.kind='video'
+               GROUP BY r.tag_id
+             ) SELECT a.*, CASE WHEN a.namespace='album' THEN (",
+        )
+        .push(MEDIA_COUNT)
+        .push(
+            ") END AS media_count,
+             CASE WHEN a.namespace='person' THEN (
+               SELECT count(*) FROM tag_links r JOIN tags t ON t.id=r.owner_tag_id
+               WHERE r.tag_id=a.id AND t.namespace='album'
+             ) END AS album_count,
+             CASE WHEN a.namespace='person' THEN COALESCE(v.total,0) END AS video_count
+             FROM page a LEFT JOIN video_counts v ON v.tag_id=a.id ORDER BY a.name,a.id",
+        );
+    let mut items: Vec<DirectoryEntry> = builder.build_query_as().fetch_all(&state.db).await?;
+    let next = if items.len() > limit as usize {
+        items.pop();
+        items.last().map(|item| item.tag.id)
     } else {
         None
     };

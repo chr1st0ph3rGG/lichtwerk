@@ -75,7 +75,9 @@ print("Verified atomic bulk tagging, deduplication, retry safety and imported as
 first = next(person for person in options["people"] if person["name"] == "Person A")
 second = next(person for person in options["people"] if person["name"] == "Person B")
 call(f"/api/album/{album['id']}/label", {"person_id": second["id"], "tag": "Shared"})
-assert len(call(f"/api/albums?person={second['id']}")["items"]) == 1
+person_albums = call(f"/api/albums?person={second['id']}")["items"]
+assert [entry["id"] for entry in person_albums if entry["video"] is None] == [album["id"]]
+assert [entry["video"]["name"] for entry in person_albums if entry["video"]] == ["clip.mp4"]
 call(f"/api/album/{album['id']}/label", {"person_id": new_person["id"]})
 assert call(f"/api/media?person={new_person['id']}")["items"] == []
 call(f"/api/asset/{ids['direct.jpg']}/label", {"person_id": first["id"]})

@@ -83,9 +83,9 @@ Manual assignments are retained when a file changes at the same path. Moving a f
 
 ## Browse and edit tags
 
-Use plain names such as `Favorites` or group them with a namespace such as `lighting::Window light`. The People and Albums pages show the `person::` and `album::` groups. Imported albums with the same name retain separate identities, and their source paths appear on the album cards.
+Use plain names such as `Favorites` or group them with a namespace such as `lighting::Window light`. Browse or search all groups on **Tags**, including imported people and albums, or use the dedicated **People** and **Albums** pages. Album cards show how many media items they contain. People cards show their album and video counts. Videos also appear as individual cards in the Albums view, including videos stored inside folder albums. Imported albums with the same name retain separate identities, and hovering over their titles reveals the source paths.
 
-Open a tag, person, or album and choose **Edit tag** to add a description or select a thumbnail. Choose a catalog photo or upload an image, with an optional crop. The automatic thumbnail remains stable while its source is eligible. Uploaded thumbnails are included in PostgreSQL backups.
+Open **Edit tag** to add a description or upload a thumbnail. To use a photo from the gallery, open its three-dot menu, choose **Set as tag thumbnail**, and pick an assigned tag. Both options support cropping. Automatic thumbnails prefer assigned photos whose filenames end in `cover`, then `cover-clean`, before the file extension. With no matches, Lichtwerk picks an eligible photo and keeps it while it remains eligible. Uploaded thumbnails are included in PostgreSQL backups.
 
 Imported albums sort photos by number-aware filenames. Tag filters keep that order. Use **Reorder media** on a tag gallery to move items within that gallery, then **Restore automatic order** to clear the manual order.
 

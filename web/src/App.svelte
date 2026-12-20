@@ -1,11 +1,13 @@
 <script>
   import { text, countLabel } from './i18n.js';
   import { onMount, tick } from 'svelte';
-  import { Album, ArrowDown, ArrowLeft, ChevronRight, CircleAlert, Database, Download, FolderOpen, Grid2X2, Images, LogOut, Menu, RefreshCw, Search, Settings2, Tag, Users, X } from 'lucide-svelte';
+  import { Album, ArrowDown, ArrowLeft, ChevronRight, CircleAlert, Database, FolderOpen, Grid2X2, Images, LogOut, Menu, RefreshCw, Search, Settings2, Tag, Users, X } from 'lucide-svelte';
   import GalleryGrid from './GalleryGrid.svelte';
   import BulkTagEditor from './BulkTagEditor.svelte';
   import LabelEditor from './LabelEditor.svelte';
-  import Preview from './Preview.svelte';
+  import AssignThumbnail from './AssignThumbnail.svelte';
+  import MediaViewer from './MediaViewer.svelte';
+  import TagDirectory from './TagDirectory.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
   import TagEditor from './TagEditor.svelte';
 
@@ -27,8 +29,8 @@
   let profile = $state(null);
   let album = $state(null);
   let openedTag = $state(null);
-  let newTag = $state('');
   let coverRevision = $state(0);
+  let scanRevision = $state(0);
   let reordering = $state(false);
   let moving = $state(false);
   let selecting = $state(false);
@@ -54,24 +56,18 @@
   let scanBusy = $state(false);
   let selected = $state(null);
   let dialog = $state();
-  let videoFailed = $state(false);
+  let thumbnailAsset = $state(null);
   let mobileMenu = $state(false);
   let controller;
 
   const setupComplete = $derived(scan?.setup_complete === true);
   const albumMode = $derived((page === 'albums' && !album) || (page === 'people' && profile && !album && profileMode === 'albums'));
+  const viewerItems = $derived(albumMode ? items.flatMap(item => item.video ? [item.video] : []) : items);
+  const mediaIndex = $derived(selected?.target === 'asset' ? viewerItems.findIndex(item => item.id === selected.id) : -1);
   const activeTag = $derived(album ?? openedTag ?? profile);
   const isGallery = $derived(page === 'media' || page === 'albums' || !!profile || !!openedTag);
   const title = $derived(activeTag?.name ?? ({ media: text.allMedia, albums: text.albums, people: text.people, tags: text.tags, import: text.import })[page]);
   const displayedOptions = $derived(filterOptions ?? options);
-  const tagGroups = $derived.by(() => {
-    const groups = new Map();
-    for (const tag of displayedOptions.tags) {
-      if (!groups.has(tag.namespace)) groups.set(tag.namespace, []);
-      groups.get(tag.namespace).push(tag);
-    }
-    return [...groups];
-  });
 
   async function api(path, { body, signal } = {}) {
     const response = await fetch('/api' + path, body === undefined ? { signal } : {
@@ -115,6 +111,7 @@
       auth = 'signed-out';
       scan = null;
       selected = null;
+      thumbnailAsset = null;
       stopSelecting();
     } catch (cause) { error = cause.message; }
   }
@@ -135,6 +132,8 @@
       const wasActive = scan && ['running', 'queued'].includes(scan.state);
       refreshStatus().then(() => {
         if (wasActive && scan.state === 'done') {
+          scanRevision += 1;
+          coverRevision += 1;
           refreshOptions().catch(cause => error = cause.message);
           if (isGallery && !selecting) load(false);
         }
@@ -253,7 +252,7 @@
   }
 
   function selectionKeys(event) {
-    if (!selecting || bulkEditorIds || selected || loading) return;
+    if (!selecting || bulkEditorIds || selected || thumbnailAsset || loading) return;
     if (event.key === 'Escape') {
       stopSelecting();
     } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a'
@@ -279,20 +278,37 @@
   }
 
   function open(item) {
-    if (albumMode) {
+    if (albumMode && !item.video) {
       clearFilters();
       album = item;
       window.scrollTo(0, 0);
     } else {
-      show({ ...item, target: 'asset' });
+      show({ ...(item.video ?? item), target: 'asset' });
     }
   }
 
   async function show(item) {
-    videoFailed = false;
     selected = item;
+    if (item.target === 'asset') return;
     await tick();
     if (dialog && !dialog.open) dialog.showModal();
+  }
+
+  async function stepMedia(direction) {
+    if (mediaIndex < 0 || thumbnailAsset) return;
+    const current = selected;
+    const index = mediaIndex + direction;
+    if (index === viewerItems.length && next) {
+      if (loading) return;
+      await load(true);
+      if (selected !== current || thumbnailAsset) return;
+    }
+    const item = viewerItems[index];
+    if (item) show({ ...item, target: 'asset' });
+  }
+
+  function thumbnailSaved() {
+    coverRevision += 1;
   }
 
   function openTags(tag) {
@@ -304,22 +320,22 @@
     return tag.namespace ? tag.namespace + '::' + tag.name : tag.name;
   }
 
-  async function createTag(event) {
-    event.preventDefault();
-    try {
-      const tag = await api('/tags', { body: { name: newTag } });
-      newTag = '';
-      await refreshOptions();
-      if (tag.namespace === 'person') { navigate('people'); openProfile(tag); }
-      else if (tag.namespace === 'album') { navigate('albums'); album = tag; }
-      else openTags(tag);
-    } catch (cause) { error = cause.message; }
+  function openDirectoryTag(tag) {
+    if (tag.namespace === 'person') { navigate('people'); openProfile(tag); }
+    else if (tag.namespace === 'album') { navigate('albums'); album = tag; }
+    else openTags(tag);
+  }
+
+  async function createTag(name) {
+    const tag = await api('/tags', { body: { name } });
+    openDirectoryTag(tag);
+    refreshOptions().catch(cause => error = cause.message);
   }
 
   function updateActiveTag(tag) {
     if (album?.id === tag.id) album = { ...album, ...tag };
     else if (openedTag?.id === tag.id) openedTag = tag;
-    else if (profile?.id === tag.id) profile = tag;
+    else if (profile?.id === tag.id) profile = { ...profile, ...tag };
   }
 
   async function updateTag(tag) {
@@ -461,7 +477,11 @@
         <h1>{title}</h1>
         {#if activeTag?.description}<p class="tag-description">{activeTag.description}</p>{/if}
         {#if page === 'media' && !album}<p>{text.mediaDescription}</p>{/if}
-        {#if profile && !album}<p>{text.personDescription}</p>{/if}
+        {#if profile && !album}
+          <p>{#if profile.album_count != null}
+            {countLabel(text.albumTotal, profile.album_count)} · {countLabel(text.videoTotal, profile.video_count)}
+          {:else}{text.personDescription}{/if}</p>
+        {/if}
         {#if page === 'import'}<p>{text.importDescription}</p>{/if}
       </div>
       {#if activeTag}
@@ -543,7 +563,7 @@
             {#if reordering && activeTag.manual_order}<button class="secondary" onclick={resetOrder}>{text.resetOrder}</button>{/if}
           </div>
         {/if}
-        <GalleryGrid {items} {albumMode} {open} revision={coverRevision}
+        <GalleryGrid {items} {albumMode} {open} revision={coverRevision} onthumbnail={item => thumbnailAsset = item}
           select={selecting && !albumMode ? selectMedia : null} {selectedIds}
           move={reordering && !selecting && !query && !kind && !tags.length && !personFilter ? moveItem : null} {moving} />
         {#if next}
@@ -562,31 +582,11 @@
           {/if}
         </section>
       {/if}
-    {:else if page === 'people'}
-      <label class="search person-search"><Search size={18} /><input type="search" placeholder={text.searchPeople} aria-label={text.searchPeople} bind:value={filterSearch} /></label>
-      <div class="person-grid">
-        {#each displayedOptions.people as person (person.id)}
-          <button onclick={() => openProfile(person)}><span class="avatar"><TagThumbnail id={person.id} revision={coverRevision} initials={person.name.slice(0, 2).toUpperCase()} /></span><strong>{person.name}</strong><ChevronRight size={17} /></button>
-        {:else}<p class="muted">{text.noPeople}</p>{/each}
-      </div>
-    {:else if page === 'tags'}
-      <div class="tag-directory-toolbar">
-        <label class="search person-search"><Search size={18} /><input type="search" aria-label={text.searchTagsPeople} placeholder={text.searchTagsPeople} bind:value={filterSearch} /></label>
-        <form class="editor-row" onsubmit={createTag}>
-          <input required maxlength="154" aria-label={text.tagName} placeholder={text.tagName} bind:value={newTag} />
-          <button class="secondary">{text.addNewTag}</button>
-        </form>
-      </div>
-      {#each tagGroups as [namespace, entries] (namespace)}
-        <section class="tag-group">
-          <h2>{namespace ? namespace + '::' : text.generalTags}</h2>
-          <div class="person-grid">
-            {#each entries as tag (tag.id)}
-              <button onclick={() => openTags(tag)}><span class="avatar"><TagThumbnail id={tag.id} revision={coverRevision} /></span><strong>{tag.name}</strong><ChevronRight size={17} /></button>
-            {/each}
-          </div>
-        </section>
-      {:else}<p class="muted">{text.noTags}</p>{/each}
+    {:else if page === 'people' || page === 'tags'}
+      {#key page}
+        <TagDirectory {api} revision={coverRevision} {scanRevision}
+          peopleOnly={page === 'people'} onopen={openDirectoryTag} oncreate={createTag} />
+      {/key}
     {:else if page === 'import'}
       <div class="status-grid">
         <section><h2>{text.mediaSource}</h2><p>{scan?.source_online ? text.sourceAvailable : text.sourceUnavailable}</p></section>
@@ -608,29 +608,19 @@
     <BulkTagEditor ids={bulkEditorIds} {options} {api} onclose={() => bulkEditorIds = null} onapplied={bulkApplied} />
   {/if}
 
-  {#if selected}
+  {#if selected?.target === 'asset'}
+    <MediaViewer item={selected} people={options.people} allTags={[...options.tags, ...options.albums]}
+      {api} onupdate={refreshOptions} onclose={() => selected = null} onstep={stepMedia}
+      onthumbnail={item => thumbnailAsset = item}
+      previous={mediaIndex > 0} next={mediaIndex >= 0 && (mediaIndex < viewerItems.length - 1 || !!next)} />
+  {:else if selected}
     <dialog bind:this={dialog} onclose={() => selected = null} aria-labelledby="dialog-title">
-      <div class="dialog-layout" class:album-dialog={selected.target !== 'asset'}>
-        {#if selected.target === 'asset'}
-          <div class="viewer">
-            {#if selected.kind === 'video' && !videoFailed && /\.(mp4|m4v|webm|mov)$/i.test(selected.name)}
-              <video controls playsinline preload="metadata" onerror={() => videoFailed = true} poster={`/api/preview/${selected.id}/${selected.version}/grid`} src={`/api/original/${selected.id}`}>
-                <track kind="captions" />
-              </video>
-            {:else}
-              <Preview id={selected.id} version={selected.version} kind={selected.kind} variant={selected.kind === 'video' ? 'grid' : 'large'} />
-              {#if selected.kind === 'video'}<p class="video-fallback">{text.videoUnsupported}</p>{/if}
-            {/if}
-          </div>
-        {/if}
+      <div class="album-dialog">
         <div class="dialog-panel">
           <div class="dialog-heading">
             <h2 id="dialog-title">{selected.name}</h2>
             <button class="icon-button" aria-label={text.close} onclick={() => dialog.close()}><X size={20} /></button>
           </div>
-          {#if selected.target === 'asset'}
-            <a class="secondary" href={`/api/original/${selected.id}?download=true`}><Download size={17} /> {text.downloadOriginal}</a>
-          {/if}
           {#key selected.target + selected.id}
             {#if selected.target === 'tag'}
               <TagEditor tag={selected} {api} onupdate={updateTag} revision={coverRevision} />
@@ -641,5 +631,8 @@
         </div>
       </div>
     </dialog>
+  {/if}
+  {#if thumbnailAsset}
+    <AssignThumbnail asset={thumbnailAsset} {api} onclose={() => thumbnailAsset = null} onsaved={thumbnailSaved} />
   {/if}
 {/if}

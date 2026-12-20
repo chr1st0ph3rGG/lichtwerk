@@ -1,11 +1,12 @@
 <script>
-  import { text, format } from './i18n.js';
+  import { text, format, countLabel } from './i18n.js';
   import { tick } from 'svelte';
   import { ArrowDown, ArrowUp, Check, Film, Folder, Play } from 'lucide-svelte';
   import Preview from './Preview.svelte';
+  import PhotoActions from './PhotoActions.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
 
-  let { items, albumMode, open, revision = 0, select = null, selectedIds = null, move = null, moving = false } = $props();
+  let { items, albumMode, open, onthumbnail, revision = 0, select = null, selectedIds = null, move = null, moving = false } = $props();
   function cardLabel(item) {
     const name = albumMode && item.source_path ? item.name + ' · ' + item.source_path : item.name;
     return format(select ? text.selectItem : text.openItem, { name });
@@ -61,7 +62,10 @@
               {#if selectedIds?.has(item.id)}<Check size={16} />{/if}
             </span>
           {/if}
-          {#if albumMode}
+          {#if item.video}
+            <Preview id={item.video.id} version={item.video.version} kind="video" />
+            <span class="image-icon"><Play size={14} fill="currentColor" /></span>
+          {:else if albumMode}
             <TagThumbnail id={item.id} {revision} />
             <span class="image-icon"><Folder size={15} /></span>
           {:else}
@@ -72,10 +76,15 @@
           {/if}
         </div>
         <div class="card-copy">
-          <strong title={item.name}>{item.name}</strong>
-          <span>{#if albumMode}{item.source_path ?? item.person_name ?? ''}{:else if item.kind === 'video'}<Film size={12} /> {text.video}{:else}{text.photo}{/if}</span>
+          <strong title={item.source_path ?? item.name}>{item.name}</strong>
+          <span>{#if albumMode}
+            {#if item.video}<Film size={12} />{/if}{countLabel(text.mediaTotal, item.media_count)}
+          {:else if item.kind === 'video'}<Film size={12} /> {text.video}{:else}{text.photo}{/if}</span>
         </div>
       </button>
+      {#if !albumMode && !select && !move && item.kind === 'image'}
+        <PhotoActions onchoose={() => onthumbnail(item)} />
+      {/if}
       {#if move}
         <div class="card-order">
           <button class="icon-button" disabled={moving} aria-label={format(text.earlier, { name: item.name })} onclick={() => move(item,-1)}><ArrowUp size={15} /></button>

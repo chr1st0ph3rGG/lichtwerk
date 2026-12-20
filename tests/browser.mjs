@@ -20,18 +20,116 @@ try {
   await page.getByRole('heading', { name: 'All media' }).waitFor();
   assert.equal(await page.title(), 'Lichtwerk');
   await page.getByRole('button', { name: 'Open direct.jpg' }).locator('img').waitFor();
+  const order = await page.locator('.media-card').evaluateAll(cards => cards.map(card => card.getAttribute('aria-label').slice(5)));
+  const directIndex = order.indexOf('direct.jpg');
+  const direction = directIndex < order.length - 1 ? 1 : -1;
   await page.getByRole('button', { name: 'Open direct.jpg' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('heading', { name: 'direct.jpg' }).waitFor();
   await dialog.getByRole('textbox', { name: 'Add tag', exact: true }).fill('Browser-Test');
   await dialog.getByRole('button', { name: 'Save tag' }).click();
   await dialog.getByRole('button', { name: 'Remove tag Browser-Test' }).waitFor();
+  const viewer = page.getByRole('dialog', { name: 'direct.jpg' });
+  await viewer.getByRole('button', { name: 'Photo actions' }).click();
+  await viewer.getByRole('button', { name: 'Set as tag thumbnail' }).click();
+  const assignment = page.getByRole('dialog', { name: 'Set as tag thumbnail' });
+  const tagSelect = assignment.getByRole('combobox');
+  await tagSelect.waitFor();
+  const choices = await tagSelect.locator('option').allTextContents();
+  assert.ok(choices.includes('Browser-Test'));
+  assert.ok(choices.includes('person::Person A'));
+  assert.ok(!choices.includes('Batch existing'));
+  await tagSelect.selectOption({ label: 'Browser-Test' });
+  const coverResponse = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).searchParams.has('media_id') && response.url().includes('/cover?'));
+  await assignment.getByRole('button', { name: 'Save thumbnail' }).click();
+  assert.equal((await coverResponse).status(), 200);
+  await assignment.waitFor({ state: 'hidden' });
+  await viewer.waitFor();
+
+  await page.keyboard.press(direction === 1 ? 'ArrowRight' : 'ArrowLeft');
+  await dialog.getByRole('heading', { name: order[directIndex + direction], exact: true }).waitFor();
+  await page.keyboard.press(direction === 1 ? 'ArrowLeft' : 'ArrowRight');
+  await viewer.waitFor();
+  const checkPortrait = async () => {
+    const photo = viewer.getByRole('img', { name: 'direct.jpg' });
+    await photo.waitFor();
+    await page.waitForFunction(() => document.querySelector('.viewer img')?.naturalWidth > 0);
+    assert.deepEqual(await photo.evaluate(image => {
+      const area = image.closest('.viewer').getBoundingClientRect();
+      const bounds = image.getBoundingClientRect();
+      const frame = image.closest('dialog').getBoundingClientRect();
+      const close = image.closest('dialog').querySelector('.viewer-close').getBoundingClientRect();
+      return {
+        portrait: image.naturalHeight > image.naturalWidth,
+        fit: getComputedStyle(image).objectFit,
+        fullyVisible: bounds.height > 400 && bounds.bottom <= area.bottom + 1 && bounds.top >= area.top - 1,
+        equalCloseInsets: Math.abs((close.top - frame.top) - (frame.right - close.right)) < 1,
+      };
+    }), { portrait: true, fit: 'contain', fullyVisible: true, equalCloseInsets: true });
+  };
+  await checkPortrait();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await checkPortrait();
+  await page.mouse.click(2, 2);
+  await viewer.waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const photoTile = page.locator('.media-tile').filter({ has: page.getByRole('button', { name: 'Open direct.jpg' }) });
+  await photoTile.getByRole('button', { name: 'Photo actions' }).click();
+  await photoTile.getByRole('button', { name: 'Set as tag thumbnail' }).click();
+  await assignment.waitFor();
   await page.keyboard.press('Escape');
+  await assignment.waitFor({ state: 'hidden' });
   await page.getByRole('navigation', { name: 'Tags' }).getByRole('button', { name: 'Browser-Test' }).click();
   await page.getByText('1 item shown').waitFor();
+  const library = page.getByRole('navigation', { name: 'Library' });
+  await library.getByRole('button', { name: 'Tags', exact: true }).click();
+  await page.getByRole('button', { name: 'Create tag', exact: true }).click();
+  const tagName = page.getByRole('textbox', { name: 'Tag name or namespace::name', exact: true });
+  await tagName.waitFor();
+  assert.equal(await tagName.evaluate(input => input === document.activeElement), true);
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await tagName.waitFor({ state: 'hidden' });
+  const directorySearch = page.getByRole('searchbox', { name: 'Search tags, people, and albums' });
+  await directorySearch.fill('person::Guest person');
+  await page.locator('.directory-card').getByText('Guest person', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'General tags', exact: true }).click();
+  await page.getByText('No matching entries.', { exact: true }).waitFor();
+  await directorySearch.fill('album::Studio');
+  await page.getByRole('group', { name: 'Filter tag directory' }).getByRole('button', { name: 'Albums' }).click();
+  const directoryAlbum = page.locator('.directory-card').filter({ has: page.getByText('Studio', { exact: true }) })
+    .filter({ has: page.locator('[title="Person A/Studio"]') });
+  await directoryAlbum.getByText('4 items', { exact: true }).waitFor();
+  await directoryAlbum.click();
+  await page.getByRole('heading', { name: 'Studio', exact: true }).waitFor();
+  await page.route(url => url.pathname === '/api/tags' && url.searchParams.get('scope') === 'person', route => {
+    const url = new URL(route.request().url());
+    url.searchParams.set('limit', '2');
+    return route.continue({ url: url.href });
+  });
   await page.getByRole('navigation', { name: 'Library' }).getByRole('button', { name: 'People' }).click();
-  await page.getByRole('button', { name: 'Person B' }).click();
-  await page.getByRole('button', { name: 'Open Studio · Person A/Studio', exact: true }).click();
+  await page.getByRole('button', { name: 'Person A', exact: false }).first().waitFor();
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  const personCard = page.getByRole('button', { name: /Person B/ });
+  await personCard.getByText('2 albums · 1 video', { exact: true }).waitFor();
+  await personCard.click();
+  const albumCard = page.getByRole('button', { name: 'Open Studio · Person A/Studio', exact: true });
+  await albumCard.getByText('4 items', { exact: true }).waitFor();
+  await albumCard.locator('.card-image img').waitFor();
+  assert.deepEqual(await albumCard.evaluate(card => {
+    const photo = card.querySelector('.card-image img');
+    const copy = card.querySelector('.card-copy').getBoundingClientRect();
+    return {
+      fit: getComputedStyle(photo).objectFit,
+      photoOverlapsText: photo.getBoundingClientRect().bottom > copy.top + 1,
+      showsSourcePath: card.querySelector('.card-copy').textContent.includes('Person A/Studio'),
+    };
+  }), { fit: 'cover', photoOverlapsText: false, showsSourcePath: false });
+  await page.getByRole('button', { name: 'Open clip.mp4', exact: true }).click();
+  await dialog.locator('video').waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await albumCard.click();
   await page.getByRole('heading', { name: 'Studio' }).waitFor();
   await page.getByRole('button', { name: 'Assignments' }).click();
   await dialog.getByRole('button', { name: 'Remove Person B assignment' }).waitFor();
@@ -131,6 +229,16 @@ try {
   await dialog.getByRole('checkbox', { name: 'Browser bulk', exact: true }).check();
   await dialog.getByRole('button', { name: 'Remove tags', exact: true }).click();
   await page.getByRole('status').filter({ hasText: '2 tag assignments updated' }).waitFor();
+  await page.getByRole('button', { name: 'Done selecting' }).click();
+  await page.getByText('2 items shown', { exact: true }).waitFor();
+  await cards.nth(1).click();
+  await page.keyboard.press('ArrowRight');
+  await page.waitForFunction(() => document.querySelector('.media-viewer h2')?.textContent
+    === document.querySelectorAll('.media-card')[2]?.getAttribute('aria-label')?.slice(5));
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  console.log('Chromium: assigned-tag thumbnails, portrait layout, backdrop, and keyboard navigation across pages passed');
+  console.log('Chromium: tag directory search, scopes, tag creation form, and people pagination passed');
   assert.deepEqual(issues, []);
   console.log('Chromium: range selection across pages and batch tag addition and removal passed');
   console.log('Chromium: login, thumbnails, tags, shared albums, dialogs, mobile navigation, and video playback passed');

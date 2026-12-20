@@ -151,7 +151,12 @@ async fn imports_only_media_under_people(db: PgPool) -> Result<()> {
 async fn same_named_albums_keep_separate_memberships(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     let albums = g.get("/api/albums").await?;
-    let items = albums["items"].as_array().expect("albums");
+    let items: Vec<_> = albums["items"]
+        .as_array()
+        .expect("albums")
+        .iter()
+        .filter(|album| album["video"].is_null())
+        .collect();
     assert_eq!(items.len(), 2);
     assert_ne!(items[0]["id"], items[1]["id"]);
     assert_ne!(items[0]["source_path"], items[1]["source_path"]);
@@ -463,6 +468,79 @@ async fn automatic_cover_is_stable_and_reselects_after_removal(db: PgPool) -> Re
 }
 
 #[sqlx::test]
+async fn named_album_covers_take_priority_over_an_existing_automatic_cover(
+    db: PgPool,
+) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let album = g.album().await?;
+    let original = tag_media::automatic_cover(&g.state, album)
+        .await?
+        .expect("photo");
+    let source = &g.state.settings.source;
+    fs::write(source.join("Ada/Trip/Set-cover-clean.jpg"), b"clean")?;
+    fs::write(source.join("Sam/Trip/Other-cover.jpg"), b"other album")?;
+    g.rescan().await?;
+    let clean = g.id("Set-cover-clean.jpg").await?;
+    assert_eq!(
+        tag_media::automatic_cover(&g.state, album).await?,
+        Some((clean, 1))
+    );
+
+    fs::write(source.join("Ada/Trip/Set-COVER.JPG"), b"preferred")?;
+    fs::write(source.join("Ada/Trip/Video-cover.mp4"), b"video")?;
+    fs::write(source.join("Ada/Trip/Cover-story.jpg"), b"not a suffix")?;
+    g.rescan().await?;
+    let cover = g.id("Set-COVER.JPG").await?;
+    assert_eq!(
+        tag_media::automatic_cover(&g.state, album).await?,
+        Some((cover, 1))
+    );
+
+    fs::remove_file(source.join("Ada/Trip/Set-COVER.JPG"))?;
+    g.rescan().await?;
+    assert_eq!(
+        tag_media::automatic_cover(&g.state, album).await?,
+        Some((clean, 1))
+    );
+    assert_ne!(original.0, clean);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn people_directory_paginates_beyond_the_options_limit_and_searches_all_names(
+    db: PgPool,
+) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    sqlx::query(
+        "INSERT INTO tags(namespace,name,tag_key)
+         SELECT 'person','P' || lpad(i::text,3,'0'),'fixture:' || i FROM generate_series(1,105) i",
+    )
+    .execute(&g.state.db)
+    .await?;
+    let first = g.get("/api/tags?scope=person&limit=100").await?;
+    let first_items = first["items"].as_array().expect("first page");
+    assert_eq!(first_items.len(), 100);
+    assert_eq!(first_items[0]["name"], "Ada");
+    assert_eq!(first_items[99]["name"], "P099");
+    let cursor = first["next"].as_i64().expect("cursor");
+    let remaining = g
+        .get(&format!("/api/tags?scope=person&limit=100&before={cursor}"))
+        .await?;
+    assert_eq!(remaining["items"].as_array().expect("second page").len(), 7);
+    assert_eq!(remaining["items"][0]["name"], "P100");
+    assert_eq!(remaining["items"][6]["name"], "Sam");
+    assert!(remaining["next"].is_null());
+    let search = g.get("/api/tags?q=person%3A%3Ap105").await?;
+    assert_eq!(search["items"].as_array().expect("search page").len(), 1);
+    assert_eq!(search["items"][0]["name"], "P105");
+    let albums = g.get("/api/tags?scope=album&q=album%3A%3Atrip").await?;
+    assert_eq!(albums["items"].as_array().expect("albums").len(), 2);
+    let general = g.get("/api/tags?scope=general&q=trip").await?;
+    assert_eq!(general["items"], json!([]));
+    Ok(())
+}
+
+#[sqlx::test]
 async fn cover_rejects_out_of_bounds_crop_and_supports_reset(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     let album = g.album().await?;
@@ -634,6 +712,45 @@ async fn labels_on_albums_and_assets_are_independent(db: PgPool) -> Result<()> {
 }
 
 #[sqlx::test]
+async fn standalone_videos_and_album_counts_use_the_catalog_memberships(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    fs::write(
+        g.state.settings.source.join("Ada/Trip/nested.mp4"),
+        b"fixture",
+    )?;
+    g.rescan().await?;
+
+    let ada = g.get("/api/tags?scope=person&q=Ada").await?;
+    let person = &ada["items"][0];
+    assert_eq!(person["album_count"], 1);
+    assert_eq!(person["video_count"], 2);
+
+    let album = g.album().await?;
+    let person_id = person["id"].as_i64().expect("person ID");
+    let path = format!("/api/albums?person={person_id}&limit=1");
+    let first = g.get(&path).await?;
+    assert_eq!(first["items"][0]["id"], album);
+    assert_eq!(first["items"][0]["media_count"], 3);
+    let videos = g.get(&format!("{path}&before={}", first["next"])).await?;
+    assert_eq!(videos["items"][0]["media_count"], 1);
+    assert_eq!(videos["items"][0]["video"]["id"], g.id("nested.mp4").await?);
+    assert!(videos["next"].as_i64().expect("video cursor") < 0);
+    let last = g.get(&format!("{path}&before={}", videos["next"])).await?;
+    assert_eq!(last["items"][0]["video"]["id"], g.id("clip.mp4").await?);
+    assert!(last["next"].is_null());
+
+    fs::remove_file(g.state.settings.source.join("Ada/Trip/nested.mp4"))?;
+    g.rescan().await?;
+    let first = g.get(&path).await?;
+    assert_eq!(first["items"][0]["media_count"], 2);
+    assert_eq!(
+        g.get("/api/tags?scope=person&q=Ada").await?["items"][0]["video_count"],
+        1
+    );
+    Ok(())
+}
+
+#[sqlx::test]
 async fn gallery_intersection_and_album_cursor_keep_membership(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     let first = g.get("/api/albums?limit=1").await?;
@@ -641,7 +758,11 @@ async fn gallery_intersection_and_album_cursor_keep_membership(db: PgPool) -> Re
         .get(&format!("/api/albums?limit=1&before={}", first["next"]))
         .await?;
     assert_ne!(first["items"][0]["id"], second["items"][0]["id"]);
-    assert_eq!(second["next"], Value::Null);
+    let last = g
+        .get(&format!("/api/albums?limit=1&before={}", second["next"]))
+        .await?;
+    assert_eq!(last["items"][0]["video"]["id"], g.id("clip.mp4").await?);
+    assert_eq!(last["next"], Value::Null);
     let album = g.album().await?;
     let tag = catalog::create_tag(&g.state, "", "Shared").await?.id;
     let id = g.id("10.jpg").await?;
@@ -865,7 +986,7 @@ async fn imports_multiple_mounts_and_rejects_missing_or_replaced_directories(
         .as_array()
         .expect("albums")
         .iter()
-        .map(|album| album["source_path"].as_str().expect("source path"))
+        .filter_map(|album| album["source_path"].as_str())
         .collect();
     album_paths.sort_unstable();
     assert_eq!(album_paths, ["m1/Ada/Trip", "m2/Ada/Trip"]);
