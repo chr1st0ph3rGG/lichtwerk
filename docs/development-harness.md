@@ -33,7 +33,7 @@ cargo test --locked --workspace
 bash tests/harness.sh
 ```
 
-Set `PG_BIN` if `pg_config` points to another PostgreSQL version. Set `CHROMIUM` to a browser executable if its command is named differently. The browser test requires the person-to-album assignment created by the smoke test, so keep that order on each fresh run. The unauthenticated `/health` route returns HTTP 204 once the web service is listening. The smoke test checks that the indexer and worker can do useful work.
+Set `PG_BIN` if `pg_config` points to another PostgreSQL version. Set `HARNESS_DB_PORT=auto` to select a free loopback port as CI does. Set `CHROMIUM` to a browser executable if its command is named differently. The browser test requires the person-to-album assignment created by the smoke test, so keep that order on each fresh run. The unauthenticated `/health` route returns HTTP 204 once the web service is listening. The smoke test checks that the indexer and worker can do useful work.
 
 ## Rust tests and coverage
 

@@ -37,6 +37,15 @@
   "$pg_bin/initdb" -D "$run_dir/db" -U gallery --encoding=UTF8 --no-locale \
     --auth-local=trust --auth-host=scram-sha-256 --pwfile="$run_dir/db-password" \
     > "$run_dir/initdb.log" 2>&1
+  if [[ "$db_port" == auto ]]; then
+    db_port=$(python3 - <<'PORT'
+import socket
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+    listener.bind(("127.0.0.1", 0))
+    print(listener.getsockname()[1])
+PORT
+    )
+  fi
   "$pg_bin/pg_ctl" -D "$run_dir/db" -l "$run_dir/postgres.log" -w \
     -o "-h 127.0.0.1 -p $db_port -c unix_socket_directories=''" start
 

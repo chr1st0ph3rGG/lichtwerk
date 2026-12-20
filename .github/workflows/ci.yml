@@ -67,6 +67,8 @@ jobs:
       - name: Require 90% Rust line coverage
         run: cargo llvm-cov report --ignore-filename-regex 'integration.rs' --fail-under-lines 90
       - name: Build and test the gallery
+        env:
+          HARNESS_DB_PORT: auto
         run: bash tests/harness.sh
       - name: Show harness logs on failure
         if: failure()
