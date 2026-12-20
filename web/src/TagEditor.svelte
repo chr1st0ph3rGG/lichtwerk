@@ -5,6 +5,7 @@
 
   let { tag, api, onupdate, revision } = $props();
   let description = $state('');
+  let descriptionReady = $state(false);
   let query = $state('');
   let photos = $state([]);
   let canvas = $state();
@@ -20,8 +21,13 @@
 
   $effect(() => {
     const request = new AbortController();
+    descriptionReady = false;
     api(`/tags/${tag.id}`, { signal: request.signal })
-      .then(result => description = result.description ?? '')
+      .then(result => {
+        if (request.signal.aborted) return;
+        description = result.description ?? '';
+        descriptionReady = true;
+      })
       .catch(cause => { if (!request.signal.aborted) error = cause.message; });
     return () => request.abort();
   });
@@ -99,6 +105,7 @@
 
   async function saveDescription(event) {
     event.preventDefault();
+    if (!descriptionReady) return;
     error = '';
     try {
       await onupdate(await api(`/tags/${tag.id}`, { body: { description } }));
@@ -137,8 +144,8 @@
 
 <form class="tag-description-editor" onsubmit={saveDescription}>
   <label for="tag-description">{text.description}</label>
-  <textarea id="tag-description" rows="3" maxlength="4000" bind:value={description}></textarea>
-  <button class="secondary">{text.saveDescription}</button>
+  <textarea id="tag-description" rows="3" maxlength="4000" bind:value={description} disabled={!descriptionReady}></textarea>
+  <button class="secondary" disabled={!descriptionReady}>{text.saveDescription}</button>
 </form>
 
 <section class="tag-cover-editor">

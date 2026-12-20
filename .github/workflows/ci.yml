@@ -124,14 +124,25 @@ jobs:
         run: docker compose --env-file .env.example config --quiet
       - run: docker build --tag lichtwerk:ci .
 
-  publish:
-    name: Publish to Docker Hub
+
+  publish-build:
+    name: Build Docker image (${{ matrix.arch }})
     needs: [test, frontend, docker]
     if: github.repository == 'chr1st0ph3rgg/lichtwerk' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     concurrency:
-      group: docker-hub-${{ github.ref }}
+      group: docker-hub-${{ github.ref }}-${{ matrix.arch }}
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
@@ -149,9 +160,69 @@ jobs:
         with:
           username: chr1st0ph3rgg
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Define image metadata
+        id: image
+        uses: docker/metadata-action@v5
         with:
-          platforms: arm64
+          images: chr1st0ph3rgg/lichtwerk
+          flavor: latest=false
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=long,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.image.outputs.labels }}
+          outputs: type=image,name=chr1st0ph3rgg/lichtwerk,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=lichtwerk-${{ matrix.arch }}
+          cache-to: type=gha,scope=lichtwerk-${{ matrix.arch }},mode=max
+      - name: Record image digest
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+          DIGEST_DIR: ${{ runner.temp }}/lichtwerk-digests
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          mkdir -p "$DIGEST_DIR"
+          printf '%s\n' "$DIGEST" > "$DIGEST_DIR/$ARCH.txt"
+      - name: Upload image digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: lichtwerk-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/lichtwerk-digests/${{ matrix.arch }}.txt
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  publish:
+    name: Publish to Docker Hub
+    needs: [publish-build]
+    if: github.repository == 'chr1st0ph3rgg/lichtwerk' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: docker-hub-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lichtwerk-digest-*
+          path: ${{ runner.temp }}/lichtwerk-digests
+          merge-multiple: true
+      - uses: docker/login-action@v3
+        with:
+          username: chr1st0ph3rgg
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/setup-buildx-action@v3
       - name: Define image tags
         id: image
@@ -163,12 +234,31 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,format=long,enable={{is_default_branch}}
             type=semver,pattern={{version}}
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.image.outputs.tags }}
-          labels: ${{ steps.image.outputs.labels }}
-          cache-from: type=gha,scope=lichtwerk-multiarch
-          cache-to: type=gha,scope=lichtwerk-multiarch,mode=max
+      - name: Publish multi-platform manifest
+        shell: bash
+        env:
+          IMAGE: chr1st0ph3rgg/lichtwerk
+          TAGS: ${{ steps.image.outputs.tags }}
+          DIGEST_DIR: ${{ runner.temp }}/lichtwerk-digests
+        run: |
+          set -euo pipefail
+          refs=()
+          for arch in amd64 arm64; do
+            digest="$(cat "$DIGEST_DIR/$arch.txt")"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            refs+=("$IMAGE@$digest")
+          done
+
+          tag_args=()
+          while IFS= read -r tag; do
+            if [[ -n "$tag" ]]; then
+              tag_args+=(--tag "$tag")
+            fi
+          done <<< "$TAGS"
+          (( ${#tag_args[@]} > 0 ))
+
+          # Validate both architectures before attaching any release tags.
+          docker buildx imagetools create --dry-run "${tag_args[@]}" "${refs[@]}" |
+            jq -e '[.manifests[] | select(.platform.os == "linux") | .platform.architecture] | unique == ["amd64","arm64"]'
+          docker buildx imagetools create "${tag_args[@]}" "${refs[@]}"
+          docker buildx imagetools inspect "${tag_args[1]}"

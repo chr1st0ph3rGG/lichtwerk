@@ -51,9 +51,34 @@ try {
       .getByRole('button', { name: 'theme::Library review', exact: true }).click();
     await page.getByRole('heading', { name: 'Library review', exact: true }).waitFor();
     await page.getByText('Notes for this collection', { exact: true }).waitFor();
-    await page.getByRole('button', { name: 'Edit tag' }).click();
-    await dialog.getByLabel('Description', { exact: true }).fill('Updated from Chromium');
-    await dialog.getByRole('button', { name: 'Save description' }).click();
+    const tagDetails = url => /^\/api\/tags\/\d+$/.test(url.pathname);
+    let releaseDescription;
+    const pendingDescription = new Promise(resolve => { releaseDescription = resolve; });
+    const delayDescription = async route => {
+      if (route.request().method() === 'GET') await pendingDescription;
+      await route.continue();
+    };
+    // Intercept only the initial GET. Let Playwright remove the handler after it is handled.
+    await page.route(tagDetails, delayDescription, { times: 1 });
+    const requested = page.waitForRequest(request => request.method() === 'GET' && tagDetails(new URL(request.url())));
+    const description = dialog.getByLabel('Description', { exact: true });
+    const saveDescription = dialog.getByRole('button', { name: 'Save description' });
+    try {
+      await page.getByRole('button', { name: 'Edit tag' }).click();
+      await requested;
+      await description.waitFor();
+      assert.equal(await description.isDisabled(), true);
+      assert.equal(await saveDescription.isDisabled(), true);
+    } finally {
+      releaseDescription();
+    }
+    await page.waitForFunction(() => document.getElementById('tag-description')?.value === 'Notes for this collection');
+    await description.fill('Updated from Chromium');
+    const descriptionSaved = page.waitForResponse(response => response.request().method() === 'POST' && tagDetails(new URL(response.url())));
+    await saveDescription.click();
+    const descriptionResponse = await descriptionSaved;
+    assert.equal(descriptionResponse.status(), 200);
+    assert.equal((await descriptionResponse.json()).description, 'Updated from Chromium');
     await page.locator('.tag-description').filter({ hasText: 'Updated from Chromium' }).waitFor();
     const encoded = await page.evaluate(() => {
       const canvas = document.createElement('canvas');
