@@ -186,6 +186,11 @@ try {
   await dialog.getByRole('button', { name: 'Close' }).click();
   const header = page.getByRole('banner');
   const backButton = header.getByRole('button', { name: 'Person B', exact: true });
+  assert.ok(await page.evaluate(() => {
+    const back = document.querySelector('.back');
+    const heading = document.querySelector('.heading h1');
+    return back && heading && Math.abs(back.getBoundingClientRect().left - heading.getBoundingClientRect().left) < 1;
+  }), 'header back button aligns with the content column');
   const scrollFixture = await page.addStyleTag({ content: '.content { min-height: 1800px; }' });
   await page.evaluate(() => window.scrollTo(0, 600));
   assert.ok(await backButton.isVisible());
