@@ -6,6 +6,9 @@ const browser = await chromium.launch({
   args: ['--no-sandbox'],
 });
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+const waitForCards = count => page.waitForFunction(
+  expected => document.querySelectorAll('.media-card').length === expected, count,
+);
 const issues = [];
 page.on('pageerror', error => issues.push(error.message));
 try {
@@ -76,7 +79,10 @@ try {
   await page.setViewportSize({ width: 1280, height: 900 });
   assert.equal(await page.locator('.gallery-grid').getByRole('button', { name: 'Photo actions' }).count(), 0);
   await page.getByRole('navigation', { name: 'Tags' }).getByRole('button', { name: 'Browser-Test' }).click();
-  await page.getByText('1 item shown').waitFor();
+  await page.getByRole('heading', { name: 'Browser-Test', exact: true }).waitFor();
+  await waitForCards(1);
+  await page.getByRole('button', { name: 'Open direct.jpg' }).waitFor();
+  assert.equal(await page.getByText(/\d+ items? shown/).count(), 0);
   const library = page.getByRole('navigation', { name: 'Library' });
   await library.getByRole('button', { name: 'Tags', exact: true }).click();
   await page.getByRole('button', { name: 'Create tag', exact: true }).click();
@@ -121,6 +127,7 @@ try {
   await personCard.click();
   const albumCard = page.getByRole('button', { name: 'Open Studio · Person A/Studio', exact: true });
   await albumCard.getByRole('img', { name: '4 photos', exact: true }).waitFor();
+  assert.equal(await page.getByText(/\d+ albums? shown/).count(), 0);
   assert.equal((await albumCard.getByRole('img', { name: '4 photos', exact: true }).innerText()).trim(), '4');
   await albumCard.locator('.card-image img').waitFor();
   assert.deepEqual(await albumCard.evaluate(card => {
@@ -232,13 +239,13 @@ try {
   });
   await page.getByRole('navigation', { name: 'Library' }).getByRole('button', { name: 'Media', exact: true }).click();
   await page.getByRole('heading', { name: 'All media', exact: true }).waitFor();
-  await page.getByText('2 items shown', { exact: true }).waitFor();
+  await waitForCards(2);
   await page.getByRole('button', { name: 'Select media', exact: true }).click();
   const cards = page.locator('.media-card');
   await cards.first().click();
   await page.getByText('1 item selected', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Load more', exact: true }).click();
-  await page.getByText('4 items shown', { exact: true }).waitFor();
+  await waitForCards(4);
   await cards.nth(2).click({ modifiers: ['Shift'] });
   await page.getByText('3 items selected', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Tag selected media' }).click();
@@ -247,7 +254,7 @@ try {
   await dialog.getByLabel('Create a tag', { exact: true }).fill('Browser bulk');
   await dialog.getByRole('button', { name: 'Add tags', exact: true }).click();
   await page.getByRole('status').filter({ hasText: '6 tag assignments updated' }).waitFor();
-  await page.getByText('2 items shown', { exact: true }).waitFor();
+  await waitForCards(2);
   await page.getByRole('button', { name: 'Select all loaded' }).click();
   await page.getByText('2 items selected', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Tag selected media' }).click();
@@ -255,7 +262,7 @@ try {
   await dialog.getByRole('button', { name: 'Remove tags', exact: true }).click();
   await page.getByRole('status').filter({ hasText: '2 tag assignments updated' }).waitFor();
   await page.getByRole('button', { name: 'Done selecting' }).click();
-  await page.getByText('2 items shown', { exact: true }).waitFor();
+  await waitForCards(2);
   await cards.nth(1).click();
   await page.keyboard.press('ArrowRight');
   await page.waitForFunction(() => document.querySelector('.media-viewer h2')?.textContent

@@ -99,7 +99,6 @@ select, .editor-row input, .editor-search, .login-card input { padding: 8px 10px
 .chip.chosen, button.chip:hover { background: var(--pale); color: var(--green); border-color: #b9d1c0; }
 .chip button { display: grid; place-items: center; border: 0; background: transparent; padding: 1px; }
 .selected-filters { margin: 0 0 12px; }
-.result-count { margin: 0 0 13px; color: var(--muted); font-size: 12px; }
 .gallery-grid { display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); gap: 0 16px; grid-auto-rows: var(--row-height); }
 .media-card {
   display: grid; grid-template: minmax(0, 1fr) 55px / minmax(0, 1fr); border: 1px solid var(--line); padding: 0; min-width: 0; margin-bottom: 16px;

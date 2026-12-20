@@ -74,17 +74,9 @@ export default {
   "openItem": "Open {name}",
   "removePerson": "Remove {name} assignment",
   "removeTag": "Remove tag {name}",
-  "albumCount": {
-    "one": "{count} album shown",
-    "other": "{count} albums shown"
-  },
   "albumTotal": { "one": "{count} album", "other": "{count} albums" },
   "videoTotal": { "one": "{count} video", "other": "{count} videos" },
   "photoTotal": { "one": "{count} photo", "other": "{count} photos" },
-  "mediaCount": {
-    "one": "{count} item shown",
-    "other": "{count} items shown"
-  },
   "catalogCount": {
     "one": "{count} item",
     "other": "{count} items"

@@ -558,7 +558,6 @@
         </div>
       {/if}
       {#if items.length}
-        <p class="result-count">{countLabel(albumMode ? text.albumCount : text.mediaCount, items.length)}</p>
         {#if canReorder}
           <div class="ordering-actions">
             <button class="secondary" onclick={() => reordering = !reordering}>{reordering ? text.doneReordering : text.reorder}</button>
