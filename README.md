@@ -11,10 +11,12 @@ Lichtwerk is a self-hosted gallery for photos and videos in an existing media li
 Compose pulls `chr1st0ph3rgg/lichtwerk:latest` for the web service, indexer, and preview worker. The image is published for Linux AMD64 and ARM64. [Docker Hub](https://hub.docker.com/r/chr1st0ph3rgg/lichtwerk)
 
 1. Download [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example) into the same directory on the Docker host.
-2. Copy `.env.example` to `.env`. Set both passwords and configure paths from the Docker host's perspective. Point `GALLERY_MEDIA_PATH` at a local directory, an attached drive, or a mounted network share. The admin password must contain at least 12 characters.
-3. Create the PostgreSQL data directory and preview cache directory on persistent storage, preferably an SSD. The account identified by `GALLERY_UID` and `GALLERY_GID` needs read access to the media directory and write access to the preview cache. The PostgreSQL container manages its own data directory.
+2. Copy `.env.example` to `.env` and set both passwords. The admin password must contain at least 12 characters.
+3. Edit the host paths in `compose.yaml`. Set `x-originals.source` to your media directory, `x-cache.source` to the preview cache directory, and the database volume's `source` to the PostgreSQL data directory. Create the preview cache and database directories on persistent storage, preferably an SSD. The account specified in `x-app.user` needs read access to the media directory and write access to the preview cache. The PostgreSQL container manages its own data directory.
 4. Create a file named `.gallery-source-id` in the media root. Set its contents to the value of `GALLERY_SOURCE_ID`. The scanner uses this marker to detect missing or incorrect mounts. Compose mounts the media root read-only.
 5. Run `docker compose up -d` from that directory. Open the configured port on the Docker host, normally `3000`, and sign in using `GALLERY_ADMIN_PASSWORD`.
+
+Host paths are bind mount sources. Inside the application containers the library is always mounted read-only at `/media/originals`, and the preview cache is mounted at `/var/cache/gallery`. Change the host port under `services.web.ports` if needed.
 
 You can optionally manage the Compose stack through Dockge using the same `compose.yaml` and `.env`.
 
@@ -33,7 +35,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Set `GALLERY_IMAGE` in `.env` to an exact version or digest to control which image Compose pulls. GitHub Actions publishes `latest` after CI passes on `main`. Version tags such as `v0.1.0` publish images tagged `0.1.0`.
+Set `x-app.image` in `compose.yaml` to an exact version or digest to control which image Compose pulls. GitHub Actions publishes `latest` after CI passes on `main`. Version tags such as `v0.1.0` publish images tagged `0.1.0`.
 
 ## Organize your library
 

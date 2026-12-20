@@ -1,10 +1,10 @@
 name: lichtwerk
 
 x-app: &app
-  image: ${GALLERY_IMAGE:-chr1st0ph3rgg/lichtwerk:latest}
+  image: chr1st0ph3rgg/lichtwerk:latest
   restart: unless-stopped
   init: true
-  user: "${GALLERY_UID:-1000}:${GALLERY_GID:-1000}"
+  user: "1000:1000"
   depends_on:
     db:
       condition: service_healthy
@@ -18,7 +18,7 @@ x-settings: &settings
 
 x-originals: &originals
   type: bind
-  source: ${GALLERY_MEDIA_PATH:?Set GALLERY_MEDIA_PATH to the media directory}
+  source: /srv/gallery/media
   target: /media/originals
   read_only: true
   bind:
@@ -26,7 +26,7 @@ x-originals: &originals
 
 x-cache: &cache
   type: bind
-  source: ${GALLERY_CACHE_PATH:?Set GALLERY_CACHE_PATH}
+  source: /srv/gallery/previews
   target: /var/cache/gallery
   bind:
     create_host_path: false
@@ -41,7 +41,7 @@ services:
       POSTGRES_PASSWORD: ${GALLERY_DB_PASSWORD:?Set GALLERY_DB_PASSWORD}
     volumes:
       - type: bind
-        source: ${GALLERY_DB_PATH:?Set GALLERY_DB_PATH}
+        source: /srv/gallery/postgres
         target: /var/lib/postgresql/data
         bind:
           create_host_path: false
@@ -55,7 +55,7 @@ services:
     <<: *app
     command: ["web"]
     ports:
-      - "${GALLERY_PORT:-3000}:3000"
+      - "3000:3000"
     environment:
       <<: *settings
       GALLERY_ADMIN_PASSWORD: ${GALLERY_ADMIN_PASSWORD:?Set GALLERY_ADMIN_PASSWORD}

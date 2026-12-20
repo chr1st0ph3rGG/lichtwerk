@@ -81,10 +81,10 @@ GALLERY_DB_PASSWORD=test-only-db-password \
 docker build --tag lichtwerk:harness .
 ```
 
-For a runtime check, create a separate Compose project and a test-only environment file based on `.env.example`. Set `GALLERY_MEDIA_PATH` to a generated fixture directory and `GALLERY_DB_PATH` and `GALLERY_CACHE_PATH` to empty, writable host directories. Use `GALLERY_SOURCE_ID=fixture-library`, an unused `GALLERY_PORT`, and `GALLERY_SCAN_SECONDS=0`. Use the locally built image and run the same API and browser checks against the test port.
+For a runtime check, copy `compose.yaml` to `compose.test.yaml` and use a separate Compose project. In the copy, set `x-app.image` to `lichtwerk:harness`, select an unused host port, and set the media bind mount source to a generated fixture directory. Point the cache and database bind mounts at empty, writable host directories. In the test environment file, set `GALLERY_SOURCE_ID=fixture-library`, `GALLERY_SCAN_SECONDS=0`, and disposable credentials. Run the same API and browser checks against the test port.
 
 ```bash
-GALLERY_IMAGE=lichtwerk:harness docker compose -p <test-project> --env-file <test-env> up -d --pull missing
+docker compose -f compose.test.yaml -p lichtwerk-test --env-file .env.test up -d --pull missing
 ```
 
 ## Docker Hub publishing
