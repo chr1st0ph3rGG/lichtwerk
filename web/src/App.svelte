@@ -1,7 +1,7 @@
 <script>
   import { text, countLabel } from './i18n.js';
   import { onMount, tick } from 'svelte';
-  import { Album, ArrowDown, ArrowLeft, ArrowUpToLine, ChevronRight, CircleAlert, Database, FolderOpen, Grid2X2, Images, LogOut, Menu, RefreshCw, Search, Settings2, Tag, Users, X } from 'lucide-svelte';
+  import { Album, ArrowDown, ArrowLeft, ChevronRight, CircleAlert, Database, FolderOpen, Grid2X2, Images, LogOut, Menu, RefreshCw, Search, Settings2, Tag, Users, X } from 'lucide-svelte';
   import GalleryGrid from './GalleryGrid.svelte';
   import SortSelect from './SortSelect.svelte';
   import IconCount from './IconCount.svelte';
@@ -28,9 +28,6 @@
   let loginError = $state('');
   let loginBusy = $state(false);
   let page = $state('media');
-  let topbar = $state();
-  let backButton = $state();
-  let backBehindHeader = $state(false);
   let profile = $state(null);
   let album = $state(null);
   let openedTag = $state(null);
@@ -80,41 +77,6 @@
     && !currentSort && !selecting && !query && !kind && !tags.length && !personFilter);
   const title = $derived(activeTag?.name ?? ({ media: text.allMedia, albums: text.albums, people: text.people, tags: text.tags, import: text.import })[page]);
   const displayedOptions = $derived(filterOptions ?? options);
-
-  $effect(() => {
-    const header = topbar;
-    const button = backButton;
-    backBehindHeader = false;
-    if (!header || !button) return;
-
-    let observer;
-    let headerHeight = -1;
-    function observeBack() {
-      const height = header.offsetHeight;
-      if (height === headerHeight) return;
-      headerHeight = height;
-      observer?.disconnect();
-      observer = new IntersectionObserver(([entry]) => {
-        backBehindHeader = !entry.isIntersecting && entry.boundingClientRect.bottom <= height;
-      }, { rootMargin: '-' + height + 'px 0px 0px 0px' });
-      observer.observe(button);
-    }
-
-    observeBack();
-    const resize = new ResizeObserver(observeBack);
-    resize.observe(header);
-    return () => {
-      observer?.disconnect();
-      resize.disconnect();
-    };
-  });
-
-  async function scrollToStart() {
-    window.scrollTo(0, 0);
-    backBehindHeader = false;
-    await tick();
-    backButton?.focus({ preventScroll: true });
-  }
 
   function goToParent() {
     if (album) album = null;
@@ -486,18 +448,10 @@
     </section>
   </main>
 {:else}
-  <header class="topbar" class:with-parent-actions={activeTag && backBehindHeader} bind:this={topbar}>
+  <header class="topbar">
     <button class="icon-button mobile-toggle" aria-label={text.openMenu} aria-expanded={mobileMenu} onclick={() => mobileMenu = !mobileMenu}><Menu size={21} /></button>
     <button class="brand" onclick={() => navigate('media')}><img src="/mark.svg" alt="" width="36" height="36" />Lichtwerk</button>
     <div class="topbar-actions">
-      {#if activeTag && backBehindHeader}
-        <button class="icon-button parent-action" title={parentLabel} aria-label={parentLabel} onclick={goToParent}>
-          <ArrowLeft size={18} />
-        </button>
-        <button class="icon-button parent-action" title={text.scrollToTop} aria-label={text.scrollToTop} onclick={scrollToStart}>
-          <ArrowUpToLine size={18} />
-        </button>
-      {/if}
       <button class="connection" class:offline={scan?.source_online === false} aria-label={sourceLabel} title={sourceLabel} onclick={() => navigate('import')}>
         <span class="connection-dot"></span><span class="connection-label">{sourceLabel}</span>
       </button>
@@ -531,8 +485,7 @@
 
   <main class="content">
     {#if activeTag}
-      <button class="back" bind:this={backButton} onclick={goToParent}
-        aria-hidden={backBehindHeader} tabindex={backBehindHeader ? -1 : 0}>
+      <button class="back" onclick={goToParent}>
         <ArrowLeft size={17} />{parentLabel}
       </button>
     {/if}
