@@ -17,6 +17,7 @@ pub struct Source {
     pub path: String,
     pub kind: String,
     pub version: i64,
+    pub video_metadata: Option<serde_json::Value>,
 }
 
 #[derive(FromRow)]
@@ -38,7 +39,7 @@ struct Cached {
 }
 
 pub async fn source(state: &State, id: i64) -> sqlx::Result<Option<Source>> {
-    sqlx::query_as("SELECT path,kind,version FROM media WHERE id=$1 AND available")
+    sqlx::query_as("SELECT path,kind,version,video_metadata FROM media WHERE id=$1 AND available")
         .bind(id)
         .fetch_optional(&state.db)
         .await
@@ -192,6 +193,15 @@ async fn next(state: &State) -> Result<bool> {
         return Ok(true);
     }
 
+    if let Ok(Some(metadata)) = result {
+        sqlx::query("UPDATE media SET video_metadata=$3 WHERE id=$1 AND version=$2")
+            .bind(job.media_id)
+            .bind(job.version)
+            .bind(metadata)
+            .execute(&state.db)
+            .await?;
+    }
+
     let mut transaction = state.db.begin().await?;
     let locked: Option<bool> = sqlx::query_scalar(
         "SELECT true FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3 AND lease=$4 FOR UPDATE",
@@ -227,14 +237,6 @@ async fn next(state: &State) -> Result<bool> {
         .execute(&mut *transaction)
         .await?;
     transaction.commit().await?;
-    if let Ok(Some(metadata)) = result {
-        sqlx::query("UPDATE media SET video_metadata=$3 WHERE id=$1 AND version=$2")
-            .bind(job.media_id)
-            .bind(job.version)
-            .bind(metadata)
-            .execute(&state.db)
-            .await?;
-    }
     Ok(true)
 }
 
@@ -323,7 +325,7 @@ async fn video_metadata(input: &Path) -> Option<serde_json::Value> {
     .and_then(|output| serde_json::from_slice(&output).ok())
 }
 
-fn video_duration(metadata: &serde_json::Value) -> Option<f64> {
+pub fn video_duration(metadata: &serde_json::Value) -> Option<f64> {
     [
         &metadata["streams"][0]["duration"],
         &metadata["format"]["duration"],

@@ -59,6 +59,7 @@ export default {
   "previewFailures": "Preview failures",
   "retry": "Retry",
   "noPreviewFailures": "No failed previews.",
+  "videoDuration": "Video duration {time}",
   "videoUnsupported": "This video cannot be played in your browser.",
   "close": "Close",
   "downloadOriginal": "Download original",

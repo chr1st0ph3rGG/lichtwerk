@@ -1,13 +1,18 @@
 <script>
   import Preview from './Preview.svelte';
 
-  let { id, version } = $props();
+  let { id, version, onduration } = $props();
   let hovering = $state(false);
   let requested = $state(false);
   let startReady = $state(false);
   let middleReady = $state(false);
   let endReady = $state(false);
   let frame = $state(0);
+
+  function readDuration(headers) {
+    const seconds = Number(headers.get('X-Video-Duration'));
+    if (Number.isFinite(seconds) && seconds > 0) onduration?.(seconds);
+  }
 
   $effect(() => {
     if (!hovering || !startReady || !middleReady || !endReady) return;
@@ -24,7 +29,7 @@
   }}
   onpointerleave={() => { hovering = false; frame = 0; }}>
   <div class="video-frame" class:visible={frame === 0}>
-    <Preview {id} {version} kind="video" variant="video-start" onready={() => startReady = true} />
+    <Preview {id} {version} kind="video" variant="video-start" onheaders={onduration ? readDuration : undefined} onready={() => startReady = true} />
   </div>
   {#if requested}
     <div class="video-frame" class:visible={frame === 1}>

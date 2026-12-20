@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { ChevronLeft, ChevronRight, Download, X } from 'lucide-svelte';
-  import { text } from './i18n.js';
+  import { text, mediaTitle } from './i18n.js';
   import LabelEditor from './LabelEditor.svelte';
   import PhotoActions from './PhotoActions.svelte';
   import Preview from './Preview.svelte';
@@ -52,7 +52,7 @@
           </video>
         {:else}
           <Preview id={item.id} version={item.version} kind={item.kind}
-            variant={item.kind === 'video' ? 'grid' : 'large'} alt={item.name} />
+            variant={item.kind === 'video' ? 'grid' : 'large'} alt={mediaTitle(item.name)} />
           {#if item.kind === 'video'}<p class="video-fallback">{text.videoUnsupported}</p>{/if}
         {/if}
         {#if item.kind === 'image'}<PhotoActions onchoose={() => onthumbnail(item)} />{/if}
@@ -65,7 +65,7 @@
       {/if}
     </div>
     <div class="media-details">
-      <h2 id="dialog-title">{item.name}</h2>
+      <h2 id="dialog-title">{mediaTitle(item.name)}</h2>
       <div class="media-details-content">
         <a class="secondary" href={'/api/original/' + item.id + '?download=true'}><Download size={17} /> {text.downloadOriginal}</a>
         {#key item.id}

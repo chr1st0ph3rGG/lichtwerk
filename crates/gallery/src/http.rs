@@ -649,6 +649,20 @@ async fn preview(
         .await
         .map_err(internal)?
         .into_response();
+    if source.kind == "video" && matches!(variant.as_str(), "video-start" | "grid") {
+        let metadata = match source.video_metadata {
+            Some(metadata) => Some(metadata),
+            None => media::source(&state, id)
+                .await?
+                .filter(|source| source.version == version)
+                .and_then(|source| source.video_metadata),
+        };
+        if let Some(duration) = metadata.as_ref().and_then(media::video_duration)
+            && let Ok(value) = HeaderValue::from_str(&duration.to_string())
+        {
+            response.headers_mut().insert("x-video-duration", value);
+        }
+    }
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=3600"),

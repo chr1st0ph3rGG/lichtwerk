@@ -1,13 +1,16 @@
 <script>
-  import { text, format } from './i18n.js';
+  import { text, format, mediaTitle, formatDuration } from './i18n.js';
   import { tick } from 'svelte';
-  import { ArrowDown, ArrowUp, Check, Film, Folder, Image, Play } from 'lucide-svelte';
+  import { SvelteMap } from 'svelte/reactivity';
+  import { ArrowDown, ArrowUp, Check, CirclePlay, Image, Images, Video } from 'lucide-svelte';
   import IconCount from './IconCount.svelte';
   import Preview from './Preview.svelte';
   import VideoPreview from './VideoPreview.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
 
   let { items, albumMode, open, revision = 0, select = null, selectedIds = null, move = null, moving = false } = $props();
+  const durations = new SvelteMap();
+
   function cardLabel(item) {
     const name = albumMode && item.source_path ? item.name + ' · ' + item.source_path : item.name;
     return format(select ? text.selectItem : text.openItem, { name });
@@ -53,8 +56,10 @@
   style:--columns={columns} style:--row-height={rowHeight + 'px'}
   style:padding-top={start * rowHeight + 'px'} style:padding-bottom={(totalRows - end) * rowHeight + 'px'}>
   {#each visible as item (item.id)}
-    {@const extensionStart = !albumMode || item.video ? item.name.lastIndexOf('.') : -1}
-    {@const title = extensionStart > 0 ? item.name.slice(0, extensionStart) : item.name}
+    {@const title = !albumMode || item.video ? mediaTitle(item.name) : item.name}
+    {@const video = item.video ?? (item.kind === 'video' ? item : null)}
+    {@const videoKey = video ? video.id + '-' + video.version : null}
+    {@const duration = videoKey ? durations.get(videoKey) : undefined}
     <div class="media-tile">
       <button class="media-card" class:media-selected={select && selectedIds?.has(item.id)}
         onclick={event => select ? select(item, event.shiftKey) : open(item)}
@@ -65,15 +70,15 @@
               {#if selectedIds?.has(item.id)}<Check size={16} />{/if}
             </span>
           {/if}
-          {#if item.video || item.kind === 'video'}
-            {@const video = item.video ?? item}
-            {#key video.id + '-' + video.version}
-              <VideoPreview id={video.id} version={video.version} />
+          {#if video}
+            {#key videoKey}
+              <VideoPreview id={video.id} version={video.version}
+                onduration={item.video ? seconds => durations.set(videoKey, seconds) : undefined} />
             {/key}
-            <span class="image-icon"><Play size={14} fill="currentColor" /></span>
+            <span class="image-icon"><Video size={15} /></span>
           {:else if albumMode}
             <TagThumbnail id={item.id} {revision} />
-            <span class="image-icon"><Folder size={15} /></span>
+            <span class="image-icon"><Image size={15} /></span>
           {:else}
             {#key item.id + '-' + item.version}
               <Preview id={item.id} version={item.version} kind={item.kind} />
@@ -84,9 +89,15 @@
           <strong title={item.source_path ?? title}>{title}</strong>
           {#if albumMode}
             {#if item.video}
-              <IconCount icon={Film} labels={text.videoTotal} count={item.media_count} />
+              {#if duration !== undefined}
+                {@const time = formatDuration(duration)}
+                <span class="icon-count" role="img" aria-label={format(text.videoDuration, { time })}>
+                  <CirclePlay size={14} aria-hidden="true" />
+                  <span aria-hidden="true">{time}</span>
+                </span>
+              {/if}
             {:else}
-              <IconCount icon={Image} labels={text.photoTotal} count={item.media_count} />
+              <IconCount icon={Images} labels={text.photoTotal} count={item.media_count} />
             {/if}
           {/if}
         </div>

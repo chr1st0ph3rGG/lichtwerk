@@ -569,6 +569,8 @@ async fn flush(
            FROM unnest($1::text[],$2::text[],$3::text[],$4::bigint[],$5::bigint[],$6::bytea[]) AS source(path,name,kind,size,mtime,filename_order)
            ON CONFLICT(path) DO UPDATE SET
              version=media.version+CASE WHEN (media.size,media.modified_ns)<>(excluded.size,excluded.modified_ns) THEN 1 ELSE 0 END,
+             video_metadata=CASE WHEN (media.size,media.modified_ns)<>(excluded.size,excluded.modified_ns)
+                                 THEN NULL ELSE media.video_metadata END,
              size=excluded.size, modified_ns=excluded.modified_ns, last_scan=excluded.last_scan, available=true
            RETURNING id,version,kind
          ), memberships AS (

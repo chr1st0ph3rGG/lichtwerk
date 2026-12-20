@@ -28,11 +28,11 @@ try {
   const direction = directIndex < order.length - 1 ? 1 : -1;
   await page.getByRole('button', { name: 'Open direct.jpg' }).click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('heading', { name: 'direct.jpg' }).waitFor();
+  await dialog.getByRole('heading', { name: 'direct', exact: true }).waitFor();
   await dialog.getByRole('textbox', { name: 'Add tag', exact: true }).fill('Browser-Test');
   await dialog.getByRole('button', { name: 'Save tag' }).click();
   await dialog.getByRole('button', { name: 'Remove tag Browser-Test' }).waitFor();
-  const viewer = page.getByRole('dialog', { name: 'direct.jpg' });
+  const viewer = page.getByRole('dialog', { name: 'direct', exact: true });
   await viewer.getByRole('button', { name: 'Photo actions' }).click();
   await viewer.getByRole('button', { name: 'Set as tag thumbnail' }).click();
   const assignment = page.getByRole('dialog', { name: 'Set as tag thumbnail' });
@@ -51,11 +51,11 @@ try {
   await viewer.waitFor();
 
   await page.keyboard.press(direction === 1 ? 'ArrowRight' : 'ArrowLeft');
-  await dialog.getByRole('heading', { name: order[directIndex + direction], exact: true }).waitFor();
+  await dialog.getByRole('heading', { name: order[directIndex + direction].replace(/\.[^.]+$/, ''), exact: true }).waitFor();
   await page.keyboard.press(direction === 1 ? 'ArrowLeft' : 'ArrowRight');
   await viewer.waitFor();
   const checkPortrait = async () => {
-    const photo = viewer.getByRole('img', { name: 'direct.jpg' });
+    const photo = viewer.getByRole('img', { name: 'direct', exact: true });
     await photo.waitFor();
     await page.waitForFunction(() => document.querySelector('.viewer img')?.naturalWidth > 0);
     assert.deepEqual(await photo.evaluate(image => {
@@ -139,7 +139,16 @@ try {
       showsSourcePath: card.querySelector('.card-copy').textContent.includes('Person A/Studio'),
     };
   }), { fit: 'cover', photoOverlapsText: false, showsSourcePath: false });
-  await page.getByRole('button', { name: 'Open clip.mp4', exact: true }).click();
+  assert.equal(await albumCard.locator('.image-icon svg.lucide-image').count(), 1);
+  assert.equal(await albumCard.getByRole('img', { name: '4 photos', exact: true }).locator('svg.lucide-images').count(), 1);
+  const albumVideo = page.getByRole('button', { name: 'Open clip.mp4', exact: true });
+  const duration = albumVideo.getByRole('img', { name: 'Video duration 0:02', exact: true });
+  await duration.waitFor();
+  assert.equal((await duration.innerText()).trim(), '0:02');
+  assert.equal(await duration.locator('svg.lucide-circle-play').count(), 1);
+  assert.equal(await albumVideo.locator('.image-icon svg.lucide-video').count(), 1);
+  await albumVideo.click();
+  await dialog.getByRole('heading', { name: 'clip', exact: true }).waitFor();
   await dialog.locator('video').waitFor();
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
@@ -266,7 +275,7 @@ try {
   await cards.nth(1).click();
   await page.keyboard.press('ArrowRight');
   await page.waitForFunction(() => document.querySelector('.media-viewer h2')?.textContent
-    === document.querySelectorAll('.media-card')[2]?.getAttribute('aria-label')?.slice(5));
+    === document.querySelectorAll('.media-card')[2]?.getAttribute('aria-label')?.slice(5).replace(/\.[^.]+$/, ''));
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
   console.log('Chromium: assigned-tag thumbnails, portrait layout, backdrop, and keyboard navigation across pages passed');

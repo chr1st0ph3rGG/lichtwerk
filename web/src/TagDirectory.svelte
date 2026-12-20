@@ -1,5 +1,5 @@
 <script>
-  import { Album, ArrowDown, ChevronRight, Film, Image, Plus, Search } from 'lucide-svelte';
+  import { Album, ArrowDown, ChevronRight, CirclePlay, Images, Plus, Search } from 'lucide-svelte';
   import { text } from './i18n.js';
   import IconCount from './IconCount.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
@@ -79,8 +79,8 @@
   <small class="person-counts">
     {#each [
       { icon: Album, label: text.albumTotal, count: person.album_count },
-      { icon: Film, label: text.videoTotal, count: person.video_count },
-      { icon: Image, label: text.photoTotal, count: person.image_count },
+      { icon: CirclePlay, label: text.videoTotal, count: person.video_count },
+      { icon: Images, label: text.photoTotal, count: person.image_count },
     ] as stat}
       <IconCount icon={stat.icon} labels={stat.label} count={stat.count} />
     {/each}
@@ -152,7 +152,7 @@
           {#if entry.namespace === 'person'}
             {@render personCounts(entry)}
           {:else if entry.namespace === 'album'}
-            <small><IconCount icon={Image} labels={text.photoTotal} count={entry.media_count} /></small>
+            <small><IconCount icon={Images} labels={text.photoTotal} count={entry.media_count} /></small>
           {:else if entry.namespace}
             <small>{entry.namespace}</small>
           {/if}

@@ -1,11 +1,12 @@
 <script>
   import { Image, Film } from 'lucide-svelte';
-  let { id, version, kind = 'image', variant = 'grid', alt = '', onready } = $props();
+  let { id, version, kind = 'image', variant = 'grid', alt = '', onready, onheaders } = $props();
   let active = $state(false);
   let loaded = $state('');
   let failed = $state(false);
   let element = $state();
-  let url = $derived(`/api/preview/${id}/${version}/${variant}`);
+  const query = $derived(onheaders ? '?duration=1' : '');
+  const url = $derived('/api/preview/' + id + '/' + version + '/' + variant + query);
 
   $effect(() => {
     if (!element || !id) return;
@@ -26,6 +27,7 @@
         const response = await fetch(previewUrl, { signal: controller.signal });
         if (response.status === 200) {
           await response.blob();
+          onheaders?.(response.headers);
           loaded = previewUrl;
         } else if (response.status === 202 && ++attempts < 30) {
           timer = setTimeout(() => check(previewUrl, fallback), Math.min(12000, attempts * 1400));
@@ -39,7 +41,7 @@
         if (!controller.signal.aborted) failed = true;
       }
     }
-    check(url, variant === 'video-start' ? '/api/preview/' + id + '/' + version + '/grid' : null);
+    check(url, variant === 'video-start' ? '/api/preview/' + id + '/' + version + '/grid' + query : null);
     return () => {
       clearTimeout(timer);
       controller.abort();
