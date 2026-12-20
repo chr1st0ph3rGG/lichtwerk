@@ -1,5 +1,7 @@
 # Lichtwerk
 
+![Lichtwerk gallery showing the media grid, filters, and tag navigation](docs/images/gallery.png)
+
 Lichtwerk is a self-hosted gallery for photos and videos in an existing media library. It uses Rust for the API, scanner, and preview worker, Svelte for the browser interface, and PostgreSQL for the catalog and job queue. The Rust web service serves the compiled Svelte files. Docker Compose builds the image and runs the services.
 
 [GitHub repository](https://github.com/chr1st0ph3rGG/lichtwerk)
