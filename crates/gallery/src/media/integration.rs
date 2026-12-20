@@ -165,7 +165,8 @@ async fn unavailable_source_leaves_jobs_untouched(db: PgPool) -> Result<()> {
     let g = gallery_with_empty_queue(db).await?;
     let id = g.id("2.jpg").await?;
     preview(&g.state, id, 1, "grid").await?;
-    fs::remove_file(g.state.settings.source.join(".gallery-source-id"))?;
+    let source = &g.state.settings.source;
+    fs::rename(source, source.with_extension("offline"))?;
     assert!(!next(&g.state).await?);
     let (attempts, untouched): (i16, bool) = sqlx::query_as(
         "SELECT attempts, lease IS NULL AND error IS NULL AND next_at<=now() FROM previews WHERE media_id=$1 AND variant='grid'",

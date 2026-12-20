@@ -12,14 +12,14 @@ const options = {
   albums: [],
 };
 
-function mockGallery({ signedIn = true, setupComplete = true, sourceOnline = true } = {}) {
+function mockGallery({ signedIn = true, setupComplete = true, sourceOnline = true, authRequired = true } = {}) {
   const requests = [];
   const fetch = vi.fn(async (path, init) => {
     const { pathname, searchParams } = new URL(path, 'http://localhost');
     requests.push({ pathname, searchParams, init });
     switch (pathname) {
       case '/api/session':
-        return signedIn ? Response.json({}) : Response.json({ code: 'sign_in_required' }, { status: 401 });
+        return signedIn ? Response.json({ authenticated: true, auth_required: authRequired }) : Response.json({ code: 'sign_in_required' }, { status: 401 });
       case '/api/login':
         return JSON.parse(init.body).password === 'valid-password'
           ? Response.json({ authenticated: true })
@@ -151,4 +151,14 @@ test('disables confirmation when the media source is unavailable', async () => {
   expect(start.disabled).toBe(true);
   await user.click(start);
   expect(requests.some(entry => entry.pathname === '/api/setup')).toBe(false);
+});
+
+test('opens the library directly when password protection is off', async () => {
+  const requests = mockGallery({ authRequired: false });
+  render(App);
+
+  await screen.findByRole('heading', { name: 'All media' });
+  expect(screen.queryByLabelText('Password')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull();
+  expect(requests.some(entry => entry.pathname === '/api/login')).toBe(false);
 });

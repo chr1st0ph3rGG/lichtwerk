@@ -13,7 +13,6 @@ impl Config {
                 "DATABASE_URL",
                 db.connect_options().to_url_lossy().to_string(),
             ),
-            ("GALLERY_SOURCE_ID", "fixture".into()),
             ("GALLERY_ADMIN_PASSWORD", "test-password".into()),
             ("GALLERY_BIND", "127.0.0.1:0".into()),
             ("GALLERY_SCAN_SECONDS", "0".into()),
@@ -37,21 +36,6 @@ impl Config {
 async fn startup_rejects_missing_or_inconsistent_configuration(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     let mut config = Config::new(&g.state.db);
-    config.0.insert("GALLERY_ADMIN_PASSWORD", "short".into());
-    config.assert_error("web", "at least 12 characters").await;
-    config.0.remove("GALLERY_SOURCE_ID");
-    config
-        .assert_error("worker", "GALLERY_SOURCE_ID is required")
-        .await;
-    config.0.insert("GALLERY_SOURCE_ID", "   ".into());
-    config
-        .assert_error("worker", "GALLERY_SOURCE_ID is empty")
-        .await;
-    config.0.insert("GALLERY_SOURCE_ID", "wrong-library".into());
-    config
-        .assert_error("indexer", "does not match the catalog")
-        .await;
-    config.0.insert("GALLERY_SOURCE_ID", " fixture ".into());
     config.0.insert("GALLERY_CACHE_MIB", u64::MAX.to_string());
     config
         .assert_error("worker", "Cache limit is too large")
@@ -69,10 +53,17 @@ async fn startup_rejects_missing_or_inconsistent_configuration(db: PgPool) -> Re
 
 #[sqlx::test]
 async fn startup_runs_web_until_cancelled(db: PgPool) -> Result<()> {
-    let config = Config::new(&db);
+    let mut config = Config::new(&db);
     // Binding to port zero avoids port conflicts with parallel tests.
-    let result = tokio::time::timeout(Duration::from_secs(2), config.run("web")).await;
-    assert!(result.is_err(), "web exited early: {result:?}");
+    for password in [None, Some(""), Some("x")] {
+        if let Some(password) = password {
+            config.0.insert("GALLERY_ADMIN_PASSWORD", password.into());
+        } else {
+            config.0.remove("GALLERY_ADMIN_PASSWORD");
+        }
+        let result = tokio::time::timeout(Duration::from_secs(2), config.run("web")).await;
+        assert!(result.is_err(), "web exited early: {result:?}");
+    }
     Ok(())
 }
 

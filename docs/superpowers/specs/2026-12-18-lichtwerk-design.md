@@ -17,7 +17,7 @@ The browser interface uses Svelte with Vite. The Rust web service serves the bui
 - Compose mounts the media root read-only and requires the host source path to exist.
 - Database storage and the reproducible preview cache are separate. A local SSD is recommended.
 - PostgreSQL backups include tags and manual assignments.
-- The scanner checks the source marker before a scan and before marking unseen files as missing. Only a complete scan of the same source can mark files missing. Files returning to the same path regain their existing assignments.
+- The scanner checks the identity of each media directory before scanning and again before marking unseen files as missing. Only a complete scan of the same source can mark files missing. Files returning to the same path regain their existing assignments.
 
 ## Folder and catalog rules
 

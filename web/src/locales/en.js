@@ -24,7 +24,7 @@ export default {
   "assignments": "Assignments",
   "initialSetup": "Initial setup",
   "setupHelp": "Confirm the configured media directory when you are ready to index it. The first scan reads the library and creates the catalog and previews.",
-  "setupSourceHelp": "Check the media directory and make sure .gallery-source-id matches GALLERY_SOURCE_ID.",
+  "setupSourceHelp": "Check that your media directories are mounted and readable.",
   "completeSetup": "Start first scan",
   "startScan": "Start scan",
   "personView": "Person view",
@@ -105,8 +105,7 @@ export default {
     "invalid_person_name": "Person names must contain 1 to 120 characters",
     "invalid_tag": "Enter a tag name or namespace::name",
     "setup_required": "Complete initial setup before scanning",
-    "setup_source_unavailable": "Check the media directory and its source marker before starting the first scan",
-    "source_mismatch": "The catalog belongs to another media source",
+    "setup_source_unavailable": "Check that the media directories are mounted and readable before starting the first scan",
     "preview_failed": "Could not generate the preview",
     "invalid_bulk_selection": "Select media and tags for this action",
     "bulk_selection_too_large": "Select fewer media or tags and try again"

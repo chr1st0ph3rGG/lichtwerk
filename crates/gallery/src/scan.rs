@@ -3,8 +3,9 @@ mod plugin;
 use crate::State;
 use anyhow::{Context, Result, ensure};
 use plugin::{Tag, TagScripts};
-use sqlx::{Connection, PgConnection, Row};
+use sqlx::{Connection, PgConnection, Row, types::Json};
 use std::{
+    collections::BTreeMap,
     path::{Component, Path},
     time::{Duration, UNIX_EPOCH},
 };
@@ -17,52 +18,171 @@ const SCAN_LOCK: i64 = 709_470_041;
 const BATCH: usize = 256;
 
 pub async fn check_source(state: &State) -> Result<()> {
-    timeout(Duration::from_secs(5), check_marker(state))
+    let _ = timeout(Duration::from_secs(5), fs::read_dir(&state.settings.source))
         .await
-        .context("Reading the Media source marker timed out")?
+        .context("Opening the media directory timed out")?
+        .context("Media directory is unavailable")?;
+    Ok(())
 }
 
-async fn check_marker(state: &State) -> Result<()> {
-    let path = state.settings.source.join(".gallery-source-id");
-    let metadata = fs::symlink_metadata(&path)
+type Mounts = BTreeMap<String, String>;
+
+fn mount_names(mountinfo: &[u8], root: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in mountinfo.split(|byte| *byte == b'\n') {
+        let Some(target) = line.split(|byte| *byte == b' ').nth(4) else {
+            continue;
+        };
+        let Ok(target) = std::str::from_utf8(target) else {
+            continue;
+        };
+        // mountinfo escapes whitespace and backslashes in path fields.
+        let target = target
+            .replace(r"\040", " ")
+            .replace(r"\011", "\t")
+            .replace(r"\012", "\n")
+            .replace(r"\134", "\\");
+        let target = Path::new(&target);
+        if target.parent() == Some(root)
+            && let Some(name) = target.file_name().and_then(|name| name.to_str())
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+async fn directory_identity(state: &State, name: &str) -> Result<String> {
+    let path = safe_path(state, name).await?;
+    tokio::task::spawn_blocking(move || {
+        let directory = std::fs::File::open(path)?;
+        let metadata = rustix::fs::fstat(&directory)?;
+        ensure!(
+            rustix::fs::FileType::from_raw_mode(metadata.st_mode)
+                == rustix::fs::FileType::Directory,
+            "Media mount is not a directory"
+        );
+        let filesystem = rustix::fs::fstatvfs(&directory)?;
+        Ok(format!("{:x}:{:x}", filesystem.f_fsid, metadata.st_ino))
+    })
+    .await?
+}
+
+async fn discover_mounts(state: &State) -> Result<Mounts> {
+    timeout(Duration::from_secs(5), async {
+        let root = fs::canonicalize(&state.settings.source)
+            .await
+            .context("Media directory is unavailable")?;
+        let mountinfo = if cfg!(target_os = "linux") {
+            fs::read("/proc/self/mountinfo").await?
+        } else {
+            Vec::new()
+        };
+        #[cfg(test)]
+        let mountinfo = if let Some(path) = &state.settings.mountinfo {
+            fs::read(path).await?
+        } else {
+            mountinfo
+        };
+        let mut names = mount_names(&mountinfo, &root);
+        if names.is_empty() {
+            names.push(String::new());
+        }
+        let mut mounts = Mounts::new();
+        for name in names {
+            let identity = directory_identity(state, &name)
+                .await
+                .with_context(|| format!("Media mount is unavailable: {}", mount_label(&name)))?;
+            mounts.insert(name, identity);
+        }
+        Ok(mounts)
+    })
+    .await
+    .context("Checking media mounts timed out")?
+}
+
+fn mount_label(name: &str) -> &str {
+    if name.is_empty() {
+        "/media/originals"
+    } else {
+        name
+    }
+}
+
+async fn check_mounts(state: &State, expected: &Mounts) -> Result<Mounts> {
+    let mounts = discover_mounts(state).await?;
+    for (name, identity) in expected {
+        let actual = mounts
+            .get(name)
+            .with_context(|| format!("Media mount is unavailable: {}", mount_label(name)))?;
+        ensure!(
+            actual == identity,
+            "Media mount has changed: {}",
+            mount_label(name)
+        );
+    }
+    Ok(mounts)
+}
+
+async fn configured_mounts<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+) -> sqlx::Result<Option<Json<Mounts>>> {
+    sqlx::query_scalar("SELECT mounts FROM gallery_setup")
+        .fetch_optional(db)
         .await
-        .context("Media source marker is unavailable")?;
+}
+
+pub async fn check_media_source(state: &State, path: &str) -> Result<()> {
+    let first = path.split('/').next().unwrap_or_default();
+    let mount: Option<(String, String)> = sqlx::query_as(
+        "SELECT '', mounts->>'' FROM gallery_setup WHERE mounts ? ''
+         UNION ALL SELECT $1, mounts->>$1 FROM gallery_setup WHERE mounts ? $1",
+    )
+    .bind(first)
+    .fetch_optional(&state.db)
+    .await?;
+    let (name, expected) = mount.context("Media mount has not been verified by a scan")?;
+    let actual = timeout(Duration::from_secs(5), directory_identity(state, &name))
+        .await
+        .context("Checking the media mount timed out")??;
     ensure!(
-        metadata.is_file() && metadata.len() < 1024,
-        "Invalid Media source marker"
-    );
-    let marker = fs::read_to_string(path).await?;
-    ensure!(
-        marker.trim() == state.settings.source_id.trim(),
-        "Media source marker does not match"
+        actual == expected,
+        "Media mount has changed: {}",
+        mount_label(&name)
     );
     Ok(())
 }
 
-pub async fn is_configured<'e>(state: &State, db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<bool> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_identity WHERE identifier=$1)")
-        .bind(&state.settings.source_id)
+pub async fn is_configured<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM gallery_setup)")
         .fetch_one(db)
         .await
 }
 
-pub async fn complete_setup(state: &State) -> sqlx::Result<bool> {
+pub async fn setup_mounts(state: &State) -> Result<Mounts> {
+    let expected = configured_mounts(&state.db)
+        .await?
+        .map(|mounts| mounts.0)
+        .unwrap_or_default();
+    check_mounts(state, &expected).await
+}
+
+pub async fn complete_setup(state: &State, mounts: &Mounts) -> sqlx::Result<()> {
     let mut tx = state.db.begin().await?;
     let inserted = sqlx::query(
-        "INSERT INTO source_identity(identifier) VALUES ($1) ON CONFLICT(singleton) DO NOTHING",
+        "INSERT INTO gallery_setup(mounts) VALUES ($1) ON CONFLICT(singleton) DO NOTHING",
     )
-    .bind(&state.settings.source_id)
+    .bind(Json(mounts))
     .execute(&mut *tx)
     .await?;
 
-    if inserted.rows_affected() == 0 {
-        return is_configured(state, &mut *tx).await;
+    if inserted.rows_affected() != 0 {
+        // Record setup and queue its first job together, even in manual scan mode.
+        queue(&mut *tx).await?;
     }
-
-    // Publish the source binding and first job together, even in manual scan mode.
-    queue(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(true)
+    tx.commit().await
 }
 
 pub async fn queue<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<i64> {
@@ -85,7 +205,7 @@ pub async fn run(state: State) -> Result<()> {
 }
 
 async fn tick(state: &State) -> Result<()> {
-    if !is_configured(state, &state.db).await? {
+    if !is_configured(&state.db).await? {
         return Ok(());
     }
     let mut connection = state.db.acquire().await?.detach();
@@ -131,12 +251,34 @@ async fn tick(state: &State) -> Result<()> {
 }
 
 async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<()> {
-    check_source(state).await?;
-    // The initial directory and running state are committed together.
+    let expected = configured_mounts(&mut *connection)
+        .await?
+        .map(|mounts| mounts.0)
+        .unwrap_or_default();
+    let mounts = check_mounts(state, &expected).await?;
+    let roots: Vec<_> = mounts.keys().cloned().collect();
+    let mounted_roots = !mounts.contains_key("");
+    // Persist the mount layout and initial directories together for interrupted scans.
     sqlx::query(
-        "WITH started AS (UPDATE scans SET state='running' WHERE id=$1 AND state='queued' RETURNING id)
-         INSERT INTO scan_dirs (scan_id,path) SELECT id,'' FROM started",
-    ).bind(id).execute(&mut *connection).await?;
+        "WITH started AS (
+           UPDATE scans SET state='running', source_mounts=$2 WHERE id=$1 AND state='queued' RETURNING id
+         )
+         INSERT INTO scan_dirs (scan_id,path) SELECT id,unnest($3::text[]) FROM started",
+    )
+    .bind(id)
+    .bind(Json(&mounts))
+    .bind(&roots)
+    .execute(&mut *connection)
+    .await?;
+    let pinned: Option<Json<Mounts>> =
+        sqlx::query_scalar("SELECT source_mounts FROM scans WHERE id=$1")
+            .bind(id)
+            .fetch_one(&mut *connection)
+            .await?;
+    ensure!(
+        pinned.as_ref().map(|value| &value.0) == Some(&mounts),
+        "Media mounts changed during an interrupted scan. Start a new scan."
+    );
 
     let scripts = TagScripts::load(
         state.settings.scan_plugins_config.as_deref(),
@@ -164,23 +306,39 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
     .fetch_optional(&mut *connection)
     .await?
     {
-        check_source(state).await?;
-        visit(state, connection, id, &path, script)
+        let name = if mounted_roots {
+            path.split('/').next().unwrap_or_default()
+        } else {
+            ""
+        };
+        let identity = timeout(Duration::from_secs(5), directory_identity(state, name))
+            .await
+            .context("Checking the media mount timed out")??;
+        ensure!(
+            mounts.get(name) == Some(&identity),
+            "Media mount has changed: {}",
+            mount_label(name)
+        );
+        visit(state, connection, id, &path, mounted_roots, script)
             .await
             .with_context(|| format!("Could not finish scanning directory {path}"))?;
     }
-    check_source(state).await?;
     let mut tx = connection.begin().await?;
     if let Some(script) = script {
         publish_lua_covers(&mut tx, id, script).await?;
-        check_source(state).await?;
     }
+    ensure!(
+        discover_mounts(state).await? == mounts,
+        "Media mounts changed during the scan. Start a new scan."
+    );
     sqlx::query(
         "WITH missing AS (UPDATE media SET available=false WHERE available AND last_scan<>$1),
-              clear_covers AS (DELETE FROM scan_lua_covers WHERE scan_id=$1)
+              clear_covers AS (DELETE FROM scan_lua_covers WHERE scan_id=$1),
+              remember_mounts AS (UPDATE gallery_setup SET mounts=$2)
          UPDATE scans SET state='done', finished_at=now() WHERE id=$1",
     )
     .bind(id)
+    .bind(Json(&mounts))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -254,9 +412,10 @@ async fn visit(
     connection: &mut PgConnection,
     id: i64,
     path: &str,
+    mounted_roots: bool,
     script: Option<&TagScripts>,
 ) -> Result<()> {
-    let (person_id, album_id) = classify(connection, path).await?;
+    let (person_id, album_id) = classify(connection, path, mounted_roots).await?;
     let mut entries = if path.is_empty() {
         fs::read_dir(&state.settings.source).await?
     } else {
@@ -331,11 +490,20 @@ async fn visit(
     Ok(())
 }
 
-async fn classify(connection: &mut PgConnection, path: &str) -> Result<(Option<i64>, Option<i64>)> {
-    if path.is_empty() {
+async fn classify(
+    connection: &mut PgConnection,
+    path: &str,
+    mounted_roots: bool,
+) -> Result<(Option<i64>, Option<i64>)> {
+    let relative = if mounted_roots {
+        path.split_once('/').map_or("", |(_, relative)| relative)
+    } else {
+        path
+    };
+    if relative.is_empty() {
         return Ok((None, None));
     }
-    let mut names = path.split('/');
+    let mut names = relative.split('/');
     let person = names.next().context("Person directory is missing")?;
     let person_id = sqlx::query_scalar(
         "INSERT INTO tags(namespace,name,tag_key) VALUES('person',$1,$2) ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key RETURNING id",
@@ -343,11 +511,12 @@ async fn classify(connection: &mut PgConnection, path: &str) -> Result<(Option<i
     let Some(album) = names.next() else {
         return Ok((Some(person_id), None));
     };
+    let album_end = path.len() - relative.len() + person.len() + 1 + album.len();
     let album_id = sqlx::query_scalar(
         "INSERT INTO tags(namespace,tag_key,source_path,name,source_person_id) VALUES('album','path:'||$1,$1,$2,$3)
          ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key RETURNING id",
     )
-    .bind(format!("{person}/{album}"))
+    .bind(&path[..album_end])
     .bind(album)
     .bind(person_id)
     .fetch_one(&mut *connection)
@@ -503,14 +672,34 @@ pub async fn status(state: &State) -> Result<serde_json::Value> {
             })
         },
     );
-    status["setup_complete"] = is_configured(state, &state.db).await?.into();
-    status["source_online"] = check_source(state).await.is_ok().into();
+    let expected = configured_mounts(&state.db).await?;
+    status["setup_complete"] = expected.is_some().into();
+    status["source_online"] =
+        check_mounts(state, &expected.map(|mounts| mounts.0).unwrap_or_default())
+            .await
+            .is_ok()
+            .into();
     Ok(status)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::kind;
+    use super::{kind, mount_names};
+    use std::path::Path;
+
+    #[test]
+    fn finds_only_direct_mounts_and_decodes_mountinfo_paths() {
+        let mounts = br"10 1 0:1 / /media/originals ro - ext4 /dev/one ro
+11 10 0:2 / /media/originals/m1 ro - ext4 /dev/one ro
+12 10 0:3 / /media/originals/with\040space\011tab\012line\134slash ro - ext4 /dev/two ro
+13 11 0:4 / /media/originals/m1/nested ro - ext4 /dev/three ro
+14 1 0:2 / /media/originals-other/m2 ro - ext4 /dev/one ro
+15 10 0:5 / /media/originals/m1 ro - ext4 /dev/four ro";
+        assert_eq!(
+            mount_names(mounts, Path::new("/media/originals")),
+            ["m1", "with space\ttab\nline\\slash"]
+        );
+    }
 
     #[test]
     fn classifies_supported_extensions_case_insensitively() {

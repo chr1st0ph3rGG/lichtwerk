@@ -103,9 +103,11 @@ if fixture := os.environ.get("TEST_FIXTURE"):
         time.sleep(0.5)
     else:
         raise AssertionError("Thumbnail was not generated")
-    marker = Path(fixture) / ".gallery-source-id"
-    temporary = marker.with_suffix(".offline")
-    marker.rename(temporary)
+    source = Path(fixture)
+    temporary = source.with_name(source.name + ".offline")
+    assert not temporary.exists()
+    source.rename(temporary)
+    source.mkdir()
     try:
         scan = call("/api/scan", {})
         until("/api/status", lambda data: data.get("id") == scan["id"] and data.get("state") == "failed")
@@ -113,7 +115,8 @@ if fixture := os.environ.get("TEST_FIXTURE"):
         status, _ = call(preview_url, raw=True)
         assert status == 200
     finally:
-        temporary.rename(marker)
+        source.rmdir()
+        temporary.rename(source)
     scan = call("/api/scan", {})
     until("/api/status", lambda data: data.get("id") == scan["id"] and data.get("state") == "done")
     original = Path(fixture) / "Person A" / "direct.jpg"

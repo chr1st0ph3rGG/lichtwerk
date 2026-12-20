@@ -19,6 +19,7 @@
   const states = text.scanState;
   const blankOptions = { people: [], albums: [], tags: [] };
   let auth = $state('loading');
+  let authRequired = $state(true);
   let password = $state('');
   let loginError = $state('');
   let loginBusy = $state(false);
@@ -86,7 +87,10 @@
   }
 
   onMount(() => {
-    api('/session').then(() => auth = 'active').catch(cause => {
+    api('/session').then(result => {
+      authRequired = result.auth_required !== false;
+      auth = 'active';
+    }).catch(cause => {
       if (auth === 'loading') { auth = 'signed-out'; loginError = cause.message; }
     });
     return () => controller?.abort();
@@ -97,7 +101,8 @@
     loginError = '';
     loginBusy = true;
     try {
-      await api('/login', { body: { password } });
+      const result = await api('/login', { body: { password } });
+      authRequired = result.auth_required !== false;
       password = '';
       auth = 'active';
     } catch (cause) { loginError = cause.message; }
@@ -405,7 +410,7 @@
         <p role="status">{text.checkStatus}</p>
       {/if}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
-      <button class="secondary" onclick={logout}>{text.signOut}</button>
+      {#if authRequired}<button class="secondary" onclick={logout}>{text.signOut}</button>{/if}
     </section>
   </main>
 {:else}
@@ -416,7 +421,7 @@
       <button class="connection" class:offline={scan?.source_online === false} onclick={() => navigate('import')}>
         <span></span>{scan?.source_online === false ? text.sourceUnavailable : scan?.source_online ? text.sourceAvailable : text.sourceStatus}
       </button>
-      <button class="icon-button logout" title={text.signOut} aria-label={text.signOut} onclick={logout}><LogOut size={18} /></button>
+      {#if authRequired}<button class="icon-button logout" title={text.signOut} aria-label={text.signOut} onclick={logout}><LogOut size={18} /></button>{/if}
     </div>
   </header>
 

@@ -8,7 +8,7 @@ The harness runs against a generated three-file library and a fresh PostgreSQL 1
 | --- | --- |
 | Rust code | `cargo fmt --all -- --check`, `cargo check --locked --workspace --all-targets`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo test --locked --workspace` succeed. Run the functional harness for behavior changes. |
 | Svelte or UI copy | `npm ci --prefix web`, `npm test --prefix web`, and `npm run build --prefix web` succeed. The Chromium check covers English login and error copy, thumbnails, tags, shared albums, dialogs, mobile navigation, and the video player. |
-| Import, assignments, storage, or serving media | The functional harness covers initial setup before the first import, album and media assignment independence, tag intersection, cursor pagination, HTTP byte ranges, repeat scans, a missing source marker, and preview invalidation after file replacement. It also checks atomic batch tagging and selection across pages. |
+| Import, assignments, storage, or serving media | The functional harness covers initial setup before the first import, album and media assignment independence, tag intersection, cursor pagination, HTTP byte ranges, repeat scans, a replaced media directory, and preview invalidation after file replacement. It also checks atomic batch tagging and selection across pages. |
 | Catalog SQL, indexes, or pagination | Run the functional harness and the separate scale profile. Compare results with the same fixture, database settings, build profile, and hardware. |
 | Dockerfile, Compose, or environment variables | Validate the rendered Compose configuration and build the image. Start the stack with disposable bind mounts to verify changes to entry points, permissions, or service startup. |
 
@@ -81,7 +81,7 @@ GALLERY_DB_PASSWORD=test-only-db-password \
 docker build --tag lichtwerk:harness .
 ```
 
-For a runtime check, copy `compose.yaml` to `compose.test.yaml` and use a separate Compose project. In the copy, set `x-app.image` to `lichtwerk:harness`, select an unused host port, and set the media bind mount source to a generated fixture directory. Point the cache and database bind mounts at empty, writable host directories. In the test environment file, set `GALLERY_SOURCE_ID=fixture-library`, `GALLERY_SCAN_SECONDS=0`, and disposable credentials. Run the same API and browser checks against the test port.
+For a runtime check, copy `compose.yaml` to `compose.test.yaml` and use a separate Compose project. In the copy, set `x-app.image` to `lichtwerk:harness`, select an unused host port, and set the media bind mount source to a generated fixture directory. Point the cache and database bind mounts at empty, writable host directories. In the test environment file, set `GALLERY_SCAN_SECONDS=0` and disposable credentials. Run the same API and browser checks against the test port.
 
 ```bash
 docker compose -f compose.test.yaml -p lichtwerk-test --env-file .env.test up -d --pull missing
@@ -96,6 +96,6 @@ The workflow publishes both Linux AMD64 and ARM64 in one image reference. A succ
 ## Diagnose failed runs
 
 - For startup failures, check `initdb.log`, `postgres.log`, and `web.log`. Verify PostgreSQL 17, availability of `pg_trgm`, and the selected ports.
-- For an empty gallery or a scan failure, check `indexer.log`, the source path, and the marker contents. The fixture writes `fixture-library` to the marker.
+- For an empty gallery or a scan failure, check `indexer.log`, the media paths, and the configured mounts.
 - For missing previews, check `worker.log`, the cache directory permissions, and the availability of `vipsthumbnail`, FFmpeg, and ffprobe.
 - For browser failures, check `browser.log` and confirm that the smoke test finished first. Keep each run local to the test environment.

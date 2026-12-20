@@ -12,7 +12,6 @@ x-app: &app
     - no-new-privileges:true
 
 x-settings: &settings
-  GALLERY_SOURCE_ID: ${GALLERY_SOURCE_ID:?Set GALLERY_SOURCE_ID}
   GALLERY_DB_PASSWORD: ${GALLERY_DB_PASSWORD:?Set GALLERY_DB_PASSWORD}
   RUST_LOG: lichtwerk=info
 
@@ -29,7 +28,7 @@ x-cache: &cache
   source: /srv/gallery/previews
   target: /var/cache/gallery
   bind:
-    create_host_path: false
+    create_host_path: true
 
 services:
   db:
@@ -44,7 +43,7 @@ services:
         source: /srv/gallery/postgres
         target: /var/lib/postgresql/data
         bind:
-          create_host_path: false
+          create_host_path: true
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "gallery", "-d", "gallery"]
       interval: 5s
@@ -58,7 +57,7 @@ services:
       - "3000:3000"
     environment:
       <<: *settings
-      GALLERY_ADMIN_PASSWORD: ${GALLERY_ADMIN_PASSWORD:?Set GALLERY_ADMIN_PASSWORD}
+      GALLERY_ADMIN_PASSWORD: ${GALLERY_ADMIN_PASSWORD:-}
       GALLERY_SECURE_COOKIE: ${GALLERY_SECURE_COOKIE:-false}
     volumes:
       - *originals

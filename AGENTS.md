@@ -24,7 +24,7 @@ Lichtwerk is a self-hosted media gallery. Rust owns the API, scanner, and previe
 
 ## Preserve these behaviors
 
-- Keep originals read-only in the deployed stack. Use generated fixtures and a disposable database for testing, since the outage test renames the source marker and updates a file timestamp.
+- Keep originals read-only in the deployed stack. Use generated fixtures and a disposable database for testing, since the outage test temporarily replaces the fixture directory and updates a file timestamp.
 - Mark unseen files missing only after a complete scan of the same source. Preserve existing catalog entries and assignments when a scan fails or the source disappears.
 - Preserve manual assignments when a file changes at the same path. Album and media assignments are independent. Combined tag filters match all selected tags.
 - Keep media queries bounded and cursor-paginated. Version previews independently from their storage location so an outdated preview cannot serve a changed file.

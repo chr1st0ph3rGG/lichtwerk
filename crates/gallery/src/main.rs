@@ -5,7 +5,7 @@ mod media;
 mod scan;
 mod tag_media;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 use sqlx::{
     PgPool,
@@ -21,11 +21,12 @@ struct State {
 
 struct Settings {
     source: PathBuf,
-    source_id: String,
+    #[cfg(test)]
+    mountinfo: Option<PathBuf>,
     cache: PathBuf,
     cache_bytes: u64,
     web: PathBuf,
-    password: [u8; 32],
+    password: Option<[u8; 32]>,
     secure_cookie: bool,
     scan_interval: Duration,
     tag_script: Option<PathBuf>,
@@ -61,37 +62,24 @@ async fn start(role: &str, read: impl Fn(&str) -> Result<String, env::VarError>)
         }
     };
     sqlx::migrate!().run(&db).await?;
-    let password = setting("GALLERY_ADMIN_PASSWORD", "");
-    if role == "web" {
-        ensure!(
-            password.len() >= 12,
-            "GALLERY_ADMIN_PASSWORD must contain at least 12 characters"
-        );
-    }
-    let source_id = read("GALLERY_SOURCE_ID")
-        .context("GALLERY_SOURCE_ID is required")?
-        .trim()
-        .to_owned();
-    ensure!(!source_id.trim().is_empty(), "GALLERY_SOURCE_ID is empty");
-    let existing: Option<String> = sqlx::query_scalar("SELECT identifier FROM source_identity")
-        .fetch_optional(&db)
-        .await?;
-    ensure!(
-        existing.is_none_or(|value| value == source_id),
-        "GALLERY_SOURCE_ID does not match the catalog source"
-    );
+    let password = match read("GALLERY_ADMIN_PASSWORD") {
+        Ok(value) if !value.is_empty() => Some(Sha256::digest(value.as_bytes()).into()),
+        Ok(_) | Err(env::VarError::NotPresent) => None,
+        Err(error) => return Err(error).context("Could not read GALLERY_ADMIN_PASSWORD"),
+    };
     let state = State {
         db,
         settings: Arc::new(Settings {
             source: setting("GALLERY_SOURCE", "/media/originals").into(),
-            source_id,
+            #[cfg(test)]
+            mountinfo: None,
             cache: setting("GALLERY_CACHE", "/var/cache/gallery").into(),
             cache_bytes: setting("GALLERY_CACHE_MIB", "20480")
                 .parse::<u64>()?
                 .checked_mul(1024 * 1024)
                 .context("Cache limit is too large")?,
             web: setting("GALLERY_WEB", "/app/web").into(),
-            password: Sha256::digest(password.as_bytes()).into(),
+            password,
             secure_cookie: setting("GALLERY_SECURE_COOKIE", "false").parse()?,
             scan_interval: Duration::from_secs(setting("GALLERY_SCAN_SECONDS", "21600").parse()?),
             tag_script: read("GALLERY_TAG_SCRIPT")

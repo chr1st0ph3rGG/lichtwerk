@@ -39,11 +39,11 @@ impl Gallery {
             db,
             settings: Arc::new(Settings {
                 source: root.join("source"),
-                source_id: "fixture".into(),
+                mountinfo: None,
                 cache: root.join("cache"),
                 cache_bytes: 1024 * 1024,
                 web: root.join("web"),
-                password: Sha256::digest(b"test-password").into(),
+                password: Some(Sha256::digest(b"test-password").into()),
                 secure_cookie: true,
                 scan_interval: Duration::ZERO,
                 tag_script: None,
@@ -59,7 +59,6 @@ impl Gallery {
         let source = &gallery.state.settings.source;
         fs::create_dir_all(source.join("Ada/Trip"))?;
         fs::create_dir_all(source.join("Sam/Trip"))?;
-        fs::write(source.join(".gallery-source-id"), "fixture\n")?;
         for file in [
             "Ada/Trip/10.jpg",
             "Ada/Trip/2.jpg",
@@ -274,13 +273,17 @@ async fn failed_scan_retains_catalog_until_source_recovers(db: PgPool) -> Result
     let g = Gallery::new(db).await?;
     let source = &g.state.settings.source;
     fs::remove_file(source.join("Ada/clip.mp4"))?;
-    fs::write(source.join(".gallery-source-id"), "another-library")?;
+    let offline = g.root.join("offline");
+    fs::rename(source, &offline)?;
+    fs::create_dir(source)?;
     g.rescan().await?;
     assert_eq!(
         g.get("/api/media?kind=video").await?["items"][0]["name"],
         "clip.mp4"
     );
-    fs::write(source.join(".gallery-source-id"), "fixture")?;
+    assert_eq!(g.get("/api/status").await?["source_online"], false);
+    fs::remove_dir(source)?;
+    fs::rename(offline, source)?;
     g.rescan().await?;
     assert_eq!(g.get("/api/media?kind=video").await?["items"], json!([]));
     Ok(())
@@ -733,7 +736,7 @@ async fn scan_status_reports_queued_and_offline_source(db: PgPool) -> Result<()>
     let status = g.get("/api/status").await?;
     assert_eq!(status["id"], body["id"]);
     assert_eq!(status["state"], "queued");
-    fs::remove_file(g.state.settings.source.join(".gallery-source-id"))?;
+    fs::rename(&g.state.settings.source, g.root.join("offline"))?;
     tick(&g.state).await?;
     let status = g.get("/api/status").await?;
     assert_eq!(status["state"], "failed");
@@ -741,7 +744,7 @@ async fn scan_status_reports_queued_and_offline_source(db: PgPool) -> Result<()>
     assert!(
         status["error"]
             .as_str()
-            .is_some_and(|error| error.contains("marker"))
+            .is_some_and(|error| error.contains("Media directory is unavailable"))
     );
     Ok(())
 }
@@ -808,23 +811,129 @@ async fn fresh_catalog_waits_for_confirmed_setup(db: PgPool) -> Result<()> {
 }
 
 #[sqlx::test]
-async fn setup_rejects_unavailable_or_conflicting_source(db: PgPool) -> Result<()> {
+async fn setup_rejects_an_unavailable_source(db: PgPool) -> Result<()> {
     let g = Gallery::unconfigured(db).await?;
-    let marker = g.state.settings.source.join(".gallery-source-id");
-    fs::write(&marker, "wrong-marker")?;
+    fs::rename(&g.state.settings.source, g.root.join("offline"))?;
     let response = g.post("/api/setup", json!({})).await?;
     assert_eq!(response.status(), 409);
     assert_eq!(decode(response).await?["code"], "setup_source_unavailable");
     assert_eq!(g.get("/api/status").await?["setup_complete"], false);
-
-    fs::write(&marker, "fixture")?;
-    sqlx::query("INSERT INTO source_identity(identifier) VALUES ('old-library')")
-        .execute(&g.state.db)
-        .await?;
-    let response = g.post("/api/setup", json!({})).await?;
-    assert_eq!(response.status(), 409);
-    assert_eq!(decode(response).await?["code"], "source_mismatch");
     assert_eq!(g.get("/api/status").await?["state"], "idle");
+    Ok(())
+}
+
+#[sqlx::test]
+async fn imports_multiple_mounts_and_rejects_missing_or_replaced_directories(
+    db: PgPool,
+) -> Result<()> {
+    let mut g = Gallery::unconfigured(db).await?;
+    let mountinfo = g.root.join("mountinfo");
+    Arc::get_mut(&mut g.state.settings)
+        .expect("fixture owns settings")
+        .mountinfo = Some(mountinfo.clone());
+    let source = &g.state.settings.source;
+    fs::create_dir(source.join("m1"))?;
+    fs::rename(source.join("Ada"), source.join("m1/Ada"))?;
+    fs::create_dir_all(source.join("m2/Ada/Trip"))?;
+    fs::write(source.join("m2/Ada/Trip/2.jpg"), b"second library")?;
+    let mount = |name| {
+        format!(
+            "1 0 0:1 /{name} {}/{name} ro - ext4 /dev/example ro\n",
+            source.display()
+        )
+    };
+    let both = format!("{}{}", mount("m1"), mount("m2"));
+    fs::write(&mountinfo, &both)?;
+    assert_eq!(g.post("/api/setup", json!({})).await?.status(), 200);
+    tick(&g.state).await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+
+    let paths: Vec<String> = sqlx::query_scalar("SELECT path FROM media ORDER BY path")
+        .fetch_all(&g.state.db)
+        .await?;
+    assert_eq!(
+        paths,
+        [
+            "m1/Ada/Trip/10.jpg",
+            "m1/Ada/Trip/2.jpg",
+            "m1/Ada/clip.mp4",
+            "m2/Ada/Trip/2.jpg"
+        ]
+    );
+    let albums = g.get("/api/albums").await?;
+    let mut album_paths: Vec<_> = albums["items"]
+        .as_array()
+        .expect("albums")
+        .iter()
+        .map(|album| album["source_path"].as_str().expect("source path"))
+        .collect();
+    album_paths.sort_unstable();
+    assert_eq!(album_paths, ["m1/Ada/Trip", "m2/Ada/Trip"]);
+    let people: Vec<String> = sqlx::query_scalar("SELECT name FROM tags WHERE namespace='person'")
+        .fetch_all(&g.state.db)
+        .await?;
+    assert_eq!(people, ["Ada"]);
+
+    let id: i64 = sqlx::query_scalar("SELECT id FROM media WHERE path='m2/Ada/Trip/2.jpg'")
+        .fetch_one(&g.state.db)
+        .await?;
+    let original = || -> Result<_> {
+        Ok(Request::get(format!("/api/original/{id}"))
+            .header("cookie", &g.cookie)
+            .body(Body::empty())?)
+    };
+    let response = g.request(original()?).await?;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        to_bytes(response.into_body(), 1024).await?,
+        "second library"
+    );
+
+    fs::write(&mountinfo, mount("m1"))?;
+    g.rescan().await?;
+    let status = g.get("/api/status").await?;
+    assert_eq!(status["state"], "failed");
+    assert_eq!(status["source_online"], false);
+    assert!(
+        status["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("unavailable: m2"))
+    );
+    assert_eq!(
+        g.get("/api/media").await?["items"]
+            .as_array()
+            .expect("media")
+            .len(),
+        4
+    );
+
+    fs::rename(source.join("m2"), g.root.join("offline"))?;
+    fs::create_dir_all(source.join("m2/Ada/Trip"))?;
+    fs::write(source.join("m2/Ada/Trip/2.jpg"), b"wrong library")?;
+    fs::write(&mountinfo, both)?;
+    g.rescan().await?;
+    let status = g.get("/api/status").await?;
+    assert_eq!(status["state"], "failed");
+    assert_eq!(status["source_online"], false);
+    assert!(
+        status["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("changed: m2"))
+    );
+    assert_eq!(g.request(original()?).await?.status(), 503);
+    assert_eq!(
+        g.get("/api/media").await?["items"]
+            .as_array()
+            .expect("media")
+            .len(),
+        4
+    );
+
+    fs::rename(source.join("m2"), g.root.join("replacement"))?;
+    fs::rename(g.root.join("offline"), source.join("m2"))?;
+    g.rescan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    assert_eq!(g.request(original()?).await?.status(), 200);
     Ok(())
 }
 
@@ -1295,7 +1404,9 @@ async fn changed_plugin_order_aborts_resuming_scan_before_reconciliation(db: PgP
     .await?
     .revision;
     let id = queue(&g.state.db).await?;
-    sqlx::query("UPDATE scans SET state='running',lua_revision=$2 WHERE id=$1")
+    sqlx::query(
+        "UPDATE scans SET state='running', lua_revision=$2, source_mounts=(SELECT mounts FROM gallery_setup) WHERE id=$1",
+    )
         .bind(id)
         .bind(revision)
         .execute(&g.state.db)
@@ -1315,5 +1426,69 @@ async fn changed_plugin_order_aborts_resuming_scan_before_reconciliation(db: PgP
         g.get("/api/media?kind=video").await?["items"][0]["name"],
         "clip.mp4"
     );
+    Ok(())
+}
+
+#[sqlx::test]
+async fn passwordless_mode_allows_direct_access_and_keeps_write_header_check(
+    db: PgPool,
+) -> Result<()> {
+    let mut g = Gallery::unconfigured(db).await?;
+    Arc::get_mut(&mut g.state.settings)
+        .expect("fixture owns settings")
+        .password = None;
+    let session = g
+        .request(Request::get("/api/session").body(Body::empty())?)
+        .await?;
+    assert_eq!(session.status(), 200);
+    assert_eq!(
+        decode(session).await?,
+        json!({"authenticated":true,"auth_required":false})
+    );
+    let refused = g
+        .request(Request::post("/api/setup").body(Body::empty())?)
+        .await?;
+    assert_eq!(refused.status(), 403);
+    g.cookie.clear();
+    assert_eq!(g.post("/api/setup", json!({})).await?.status(), 200);
+    tick(&g.state).await?;
+    assert!(
+        g.get("/api/media").await?["items"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+    );
+    for (path, body) in [
+        ("/api/login", json!({"password":""})),
+        ("/api/logout", json!({})),
+    ] {
+        let response = g.post(path, body).await?;
+        assert_eq!(response.status(), 200);
+        assert!(response.headers().get("set-cookie").is_none());
+        assert_eq!(decode(response).await?["auth_required"], false);
+    }
+    Ok(())
+}
+
+#[sqlx::test]
+async fn one_character_admin_password_still_requires_login(db: PgPool) -> Result<()> {
+    let mut g = Gallery::unconfigured(db).await?;
+    Arc::get_mut(&mut g.state.settings)
+        .expect("fixture owns settings")
+        .password = Some(Sha256::digest(b"x").into());
+    g.cookie.clear();
+    let denied = g
+        .request(Request::get("/api/session").body(Body::empty())?)
+        .await?;
+    assert_eq!(denied.status(), 401);
+    assert_eq!(
+        g.post("/api/login", json!({"password":"wrong"}))
+            .await?
+            .status(),
+        401
+    );
+    let response = g.post("/api/login", json!({"password":"x"})).await?;
+    assert_eq!(response.status(), 200);
+    assert!(response.headers().get("set-cookie").is_some());
+    assert_eq!(decode(response).await?["auth_required"], true);
     Ok(())
 }

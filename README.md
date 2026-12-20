@@ -11,22 +11,42 @@ Lichtwerk is a self-hosted gallery for photos and videos in an existing media li
 Compose pulls `chr1st0ph3rgg/lichtwerk:latest` for the web service, indexer, and preview worker. The image is published for Linux AMD64 and ARM64. [Docker Hub](https://hub.docker.com/r/chr1st0ph3rgg/lichtwerk)
 
 1. Download [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example) into the same directory on the Docker host.
-2. Copy `.env.example` to `.env` and set both passwords. The admin password must contain at least 12 characters. Use `.env` for application settings and credentials. Configure Docker images, ports, users, and host paths in `compose.yaml`.
-3. Edit the host paths in `compose.yaml`. Set `x-originals.source` to your media directory, `x-cache.source` to the preview cache directory, and the database volume's `source` to the PostgreSQL data directory. Create the preview cache and database directories on persistent storage, preferably an SSD. The account specified in `x-app.user` needs read access to the media directory and write access to the preview cache. The PostgreSQL container manages its own data directory.
-4. Create a file named `.gallery-source-id` in the media root. Set its contents to the value of `GALLERY_SOURCE_ID`. The scanner uses this marker to detect missing or incorrect mounts. Compose mounts the media root read-only.
-5. Run `docker compose up -d` from that directory. Open the configured port on the Docker host, normally `3000`, and sign in using `GALLERY_ADMIN_PASSWORD`.
+2. Copy `.env.example` to `.env` and set `GALLERY_DB_PASSWORD`. Set `GALLERY_ADMIN_PASSWORD` if you want a login. Leave it empty for direct access on your private network. Use `.env` for application settings and credentials. Configure Docker images, ports, users, and host paths in `compose.yaml`.
+3. Edit the host paths in `compose.yaml`. Set `x-originals.source` to your media directory, `x-cache.source` to the preview cache directory, and the database volume's `source` to the PostgreSQL data directory. Put the preview cache and database on persistent storage, preferably an SSD. Compose creates these directories if they are missing. PostgreSQL manages its data directory permissions. The account in `x-app.user` needs read access to the media directory and write access to the preview cache. If Docker creates the cache with root ownership, grant that account write access once.
+4. Run `docker compose up -d` from that directory. Open the configured port on the Docker host, normally `3000`, and sign in if you set an admin password.
 
-Host paths are bind mount sources. Inside the application containers the library is always mounted read-only at `/media/originals`, and the preview cache is mounted at `/var/cache/gallery`. Change the host port under `services.web.ports` if needed.
+Compose mounts the media directory read-only at `/media/originals` and the preview cache at `/var/cache/gallery`. Change the host port under `services.web.ports` if needed.
 
 You can optionally manage the Compose stack through Dockge using the same `compose.yaml` and `.env`.
 
 If access to the Docker Hub repository requires authentication, run `docker login` on the Docker host before pulling.
 
-After signing in to a new catalog, check the media source under **Initial setup** and choose **Start first scan**. The first scan runs after confirmation, including when `GALLERY_SCAN_SECONDS=0`. After setup, start additional scans from **Import** or use the configured interval. Set the interval to zero to disable scheduled scans. Set `GALLERY_SECURE_COOKIE=true` when serving the gallery through an HTTPS reverse proxy. The default configuration is for a private network.
+When you open a new catalog, check the media source under **Initial setup** and choose **Start first scan**. The first scan runs after confirmation, including when `GALLERY_SCAN_SECONDS=0`. After setup, start additional scans from **Import** or use the configured interval. Set the interval to zero to disable scheduled scans. With password protection and an HTTPS reverse proxy, set `GALLERY_SECURE_COOKIE=true`. The default configuration is for a private network.
 
-The catalog binds to the source ID when you complete setup. Existing catalogs that already have a source binding retain it and skip setup. Use a separate catalog for a different library. If you use a network share and the host remounts it after an outage, recreate the gallery containers if they still see the previous mount.
+Lichtwerk records each media directory's filesystem and directory identity in the catalog. If a directory disappears or its identity changes, the scan stops before marking any existing media missing. If the host remounts network storage after an outage, recreate the gallery containers if they still see the previous mount. Some storage systems can change the identity they report after a remount. A reported identity change requires checking the mount. After upgrading an existing catalog, run a scan with the existing media directories mounted. The first successful scan records their identities and enables original file serving.
 
 Optional Lua plugins can assign tags during scans. See [Lua scan plugins](docs/scan-plugins.md) for configuration and the API.
+
+### Mount multiple media directories
+
+Give each media directory a separate target directly below `/media/originals`. Replace the `x-originals` section with one anchor per mount, using the same anchors in the `volumes` lists of `web`, `indexer`, and `worker`. Keep their existing cache mounts.
+
+```yaml
+x-originals: &originals
+  type: bind
+  source: /m1
+  target: /media/originals/m1
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-originals-m2: &originals-m2
+  <<: *originals
+  source: /m2
+  target: /media/originals/m2
+```
+
+Add `- *originals-m2` after `- *originals` for each of the three services. Lichtwerk discovers these mounts automatically and starts the folder hierarchy inside each one. Keep the target names stable because they form part of media and album paths. For an existing catalog, retain its current internal layout to keep its media IDs and manual assignments. Adding another mount to an existing set of named mounts preserves those IDs.
 
 ### Update
 
@@ -41,7 +61,6 @@ Set `x-app.image` in `compose.yaml` to an exact version or digest to control whi
 
 ```text
 Photos/
-├── .gallery-source-id
 ├── Person A/
 │   ├── Portrait.jpg
 │   └── Studio/
@@ -80,7 +99,7 @@ Use **Select media** to tag several photos or videos at once. Click individual c
 
 See the [development harness guide](docs/development-harness.md) for a reproducible local or CI run, browser checks, and the scale profile.
 
-Run `sh tests/fixture.sh /path/to/new-fixture` to generate three sample media files. Start an isolated instance with that source, `GALLERY_SOURCE_ID=fixture-library`, and a fresh database. Use `TEST_URL` and `TEST_PASSWORD` to configure the base URL and password for `python tests/smoke.py`. Set `TEST_FIXTURE` to that fixture directory to also test an outage, a recovery, and a preview version update. The test renames the marker and updates a file timestamp, so use only a disposable library.
+Run `sh tests/fixture.sh /path/to/new-fixture` to generate three sample media files. Start an isolated instance with that source and a fresh database. Use `TEST_URL` and `TEST_PASSWORD` to configure the base URL and password for `python tests/smoke.py`. For a native test instance, set `TEST_FIXTURE` to run the replacement-directory, recovery, and preview invalidation checks against the disposable fixture.
 
 The historical baseline below used two million entries, 400 people, and 8,000 albums before the unified tag schema. Results were recorded over 24 sequential requests per filter with PostgreSQL 17 on a test environment with two CPU cores and 8 GiB of memory. The scale profile in the harness measures the current schema.
 

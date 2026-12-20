@@ -152,6 +152,9 @@ async fn authenticate(
     request: Request,
     next: Next,
 ) -> Api<Response> {
+    if state.settings.password.is_none() {
+        return Ok(next.run(request).await);
+    }
     let denied = || {
         Error(
             StatusCode::UNAUTHORIZED,
@@ -190,8 +193,11 @@ async fn login(
     AppState(state): AppState<State>,
     Json(credentials): Json<Credentials>,
 ) -> Api<Response> {
+    let Some(password) = state.settings.password.as_ref() else {
+        return Ok(session_body(false).into_response());
+    };
     let digest = Sha256::digest(credentials.password.as_bytes());
-    if !bool::from(digest.as_slice().ct_eq(&state.settings.password)) {
+    if !bool::from(digest.as_slice().ct_eq(password)) {
         tokio::time::sleep(Duration::from_millis(650)).await;
         return Err(Error(
             StatusCode::UNAUTHORIZED,
@@ -213,16 +219,23 @@ async fn login(
             header::SET_COOKIE,
             cookie(&token, 604800, state.settings.secure_cookie)?,
         )],
-        Json(json!({"authenticated":true})),
+        session_body(true),
     )
         .into_response())
 }
 
-async fn session() -> Json<Value> {
-    Json(json!({"authenticated":true}))
+fn session_body(auth_required: bool) -> Json<Value> {
+    Json(json!({"authenticated":true,"auth_required":auth_required}))
+}
+
+async fn session(AppState(state): AppState<State>) -> Json<Value> {
+    session_body(state.settings.password.is_some())
 }
 
 async fn logout(AppState(state): AppState<State>, request: Request) -> Api<Response> {
+    if state.settings.password.is_none() {
+        return Ok(session_body(false).into_response());
+    }
     if let Some(token) = session_token(&request) {
         sqlx::query("DELETE FROM sessions WHERE token=$1")
             .bind(Sha256::digest(token.as_bytes()).to_vec())
@@ -457,25 +470,22 @@ async fn status(AppState(state): AppState<State>) -> Api<Json<Value>> {
 }
 
 async fn complete_setup(AppState(state): AppState<State>) -> Api<Json<Value>> {
-    scan::check_source(&state).await.map_err(|_| {
+    let mounts = scan::setup_mounts(&state).await.map_err(|error| {
+        if let Some(error) = error.downcast_ref::<sqlx::Error>() {
+            return internal(error);
+        }
         Error(
             StatusCode::CONFLICT,
             "setup_source_unavailable",
-            "Check the media directory and its source marker before starting the first scan",
+            "Check that the media directories are mounted and readable before starting the first scan",
         )
     })?;
-    if !scan::complete_setup(&state).await? {
-        return Err(Error(
-            StatusCode::CONFLICT,
-            "source_mismatch",
-            "The catalog belongs to another media source",
-        ));
-    }
+    scan::complete_setup(&state, &mounts).await?;
     Ok(Json(json!({"setup_complete": true})))
 }
 
 async fn start_scan(AppState(state): AppState<State>) -> Api<Json<Value>> {
-    if !scan::is_configured(&state, &state.db).await? {
+    if !scan::is_configured(&state.db).await? {
         return Err(Error(
             StatusCode::CONFLICT,
             "setup_required",
@@ -656,7 +666,7 @@ async fn original(
     request: Request,
 ) -> Api<Response> {
     let source = media::source(&state, id).await?.ok_or_else(missing)?;
-    scan::check_source(&state)
+    scan::check_media_source(&state, &source.path)
         .await
         .map_err(|_| unavailable())?;
     let path = scan::safe_path(&state, &source.path)
