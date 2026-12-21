@@ -2,6 +2,11 @@
 
 ![Lichtwerk gallery showing the media grid, filters, and tag navigation](docs/images/gallery.png)
 
+[![CI status on main](https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/ci.yml?query=branch%3Amain)
+[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
+[![Docker Hub pulls](https://img.shields.io/docker/pulls/chr1st0ph3rgg/lichtwerk?logo=docker)](https://hub.docker.com/r/chr1st0ph3rgg/lichtwerk)
+[![GitHub stars](https://badgen.net/github/stars/chr1st0ph3rGG/lichtwerk)](https://github.com/chr1st0ph3rGG/lichtwerk)
+
 Lichtwerk is a self-hosted gallery for photos and videos in an existing media library. It uses Rust for the API, scanner, and preview worker, Svelte for the browser interface, and PostgreSQL for the catalog and job queue. The Rust web service serves the compiled Svelte files. Docker Compose runs the services using the published Docker image.
 
 [GitHub repository](https://github.com/chr1st0ph3rGG/lichtwerk)
