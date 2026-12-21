@@ -492,6 +492,8 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
         discover_mounts(state).await? == mounts,
         "Media mounts changed during the scan. Start a new scan."
     );
+    // Unseen files are only marked unavailable: rows and assignments remain so
+    // a file returning to the same path regains them.
     sqlx::query!(
         "WITH missing AS (UPDATE media SET available=false WHERE available AND last_scan<>$1),
               clear_covers AS (DELETE FROM scan_lua_covers WHERE scan_id=$1),
@@ -682,6 +684,10 @@ async fn classify(
     }
     let mut names = relative.split('/');
     let person = names.next().context("Person directory is missing")?;
+    // Lowercase tag keys merge folders such as "Anna" and "anna" into one
+    // person. The no-op update makes RETURNING return existing IDs too; it
+    // rewrites person and album rows on every scan, which is acceptable for the
+    // small tags table.
     let person_id = sqlx::query_scalar!(
         "INSERT INTO tags(namespace,name,tag_key) VALUES('person',$1,$2) ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key RETURNING id",
         person,

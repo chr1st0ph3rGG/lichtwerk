@@ -699,6 +699,8 @@ async fn upsert_tag(
     namespace: &str,
     name: &str,
 ) -> sqlx::Result<Term> {
+    // The no-op update lets RETURNING return existing tags; it rewrites the row
+    // on every upsert, which is acceptable for the small tags table.
     sqlx::query_as!(
         Term,
         "INSERT INTO tags(namespace,name,tag_key) VALUES($1,$2,$3)

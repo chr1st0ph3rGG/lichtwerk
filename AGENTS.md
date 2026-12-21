@@ -28,7 +28,7 @@ Lichtwerk is a self-hosted media gallery. Rust owns the API, scanner, and previe
 - Mark unseen files missing only after a complete scan of the same source. Preserve existing catalog entries and assignments when a scan fails or the source disappears.
 - Preserve manual assignments when a file changes at the same path. Album and media assignments are independent. Combined tag filters match all selected tags.
 - Keep media queries bounded and cursor-paginated. Version previews independently from their storage location so an outdated preview cannot serve a changed file.
-- Add forward SQL migrations once a schema has been deployed to a persistent catalog. The unreleased initial schema is consolidated in `0001_init.sql`.
+- Add forward SQL migrations once a schema has been deployed to a persistent catalog. Never edit existing migration files, including `0001_init.sql`, because deployed databases and sqlx verify their checksums.
 
 - Use storage-neutral terms such as media library, media source, and source directory in documentation and user-facing text. Mention specific storage types when their behavior matters.
 

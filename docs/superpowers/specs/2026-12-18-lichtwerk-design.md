@@ -25,12 +25,15 @@ The browser interface uses Svelte with Vite. The Rust web service serves the bui
 - Database storage and the reproducible preview cache are separate. A local SSD is recommended.
 - PostgreSQL backups include tags and manual assignments.
 - The scanner checks the identity of each media directory before scanning and again before marking unseen files as missing. Only a complete scan of the same source can mark files missing. Files returning to the same path regain their existing assignments.
+- Unavailable media rows are kept, not deleted. A missing file is marked `available=false` and retains its catalog row, tags, and assignments; scans do not purge unavailable entries.
 
 ## Folder and catalog rules
 
 - The first directory level represents people. The first subdirectory inside a person's folder represents an album. Deeper levels belong to that album. Media stored directly in a person's folder appear on their profile.
 - Media identity combines source and relative path. Albums have their own catalog IDs and inherit the initial person assignment from their folder.
 - People, albums, and general tags use stable tag IDs with optional namespaces. Imported albums with the same title remain distinct by source path. Media may belong to more than one album tag.
+- Person and general tag keys fold names to lowercase (`name:<lowercase>`), so source folders such as `Anna` and `anna` resolve to the same person tag. The stored display name keeps the spelling seen first.
+- Tag upserts use a no-op `DO UPDATE SET tag_key=excluded.tag_key` only so `INSERT ... RETURNING` also returns existing tag IDs. Every scan therefore rewrites the person and album tag rows; the `tags` table is small enough that the resulting table bloat is acceptable.
 - Albums and individual media each have independent many-to-many links to people and tags. An album assignment alone does not assign that person to every file in the album.
 - Filters cover person, album, media type, and tags. Combined tags use intersection. Album queries use album assignments and media queries use individual assignments.
 - Replacing a file at the same path preserves manual assignments. Moving or renaming it creates a new catalog entry on the next scan.
