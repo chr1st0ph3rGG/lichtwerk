@@ -9,7 +9,7 @@ export const ACCENTS = [
 
 const MODE_KEY = 'lichtwerk.mode';
 const ACCENT_KEY = 'lichtwerk.accent';
-const THEME_COLORS = { light: '#f6f7f4', dark: '#171717' };
+const THEME_COLORS = { light: '#f6f6f6', dark: '#171717' };
 
 const allowed = (entries, value) => entries.some(entry => entry.id === value) ? value : null;
 
