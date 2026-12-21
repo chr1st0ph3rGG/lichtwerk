@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { X } from 'lucide-svelte';
   import CoverEditor from './CoverEditor.svelte';
+  import TagOptionList from './TagOptionList.svelte';
   import { text } from './i18n.js';
   import { api } from './api.svelte.js';
 
@@ -46,9 +47,7 @@
         <label class="cover-upload">{text.assignedTag}
           <select bind:value={tagId}>
             <option value={null}>{text.chooseAssignedTag}</option>
-            {#each tags as tag (tag.id)}
-              <option value={tag.id}>{tag.namespace ? tag.namespace + '::' : ''}{tag.name}</option>
-            {/each}
+            <TagOptionList {tags} />
           </select>
         </label>
         <CoverEditor {asset} {tagId} onsaved={save} />

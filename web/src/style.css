@@ -24,6 +24,10 @@
   --accent-line: #b9d1c0;
   --accent-edge: #a4bca9;
   --on-accent: #fff;
+  /* Tag namespace tones (paired with web/src/tagAppearance.js) */
+  --tag-tone-green-bg: #e2f3e7;
+  --tag-tone-green-line: #b4d9c1;
+  --tag-tone-green-ink: #1f5a3a;
   --side: 230px;
   --top: 68px;
   --content-pad: clamp(22px, 3.2vw, 52px);
@@ -92,6 +96,9 @@
   --accent-line: #38604a;
   --accent-edge: #38604a;
   --on-accent: #0c2416;
+  --tag-tone-green-bg: #1e3327;
+  --tag-tone-green-line: #38604a;
+  --tag-tone-green-ink: #86cfa2;
 }
 
 [data-theme="dark"][data-accent="red"] {
@@ -222,8 +229,20 @@ select, .editor-row input, .editor-search, .login-card input { padding: 8px 10px
 .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; min-height: 27px; border: 1px solid var(--line); border-radius: 20px; background: var(--wash-2); font-size: 12px; overflow-wrap: anywhere; }
 .chip.chosen, button.chip:hover { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent-line); }
+[data-tag-tone="green"] {
+  --tag-tone-bg: var(--tag-tone-green-bg);
+  --tag-tone-line: var(--tag-tone-green-line);
+  --tag-tone-ink: var(--tag-tone-green-ink);
+}
+.chip[data-tag-tone] { background: var(--tag-tone-bg); border-color: var(--tag-tone-line); color: var(--tag-tone-ink); }
+.chip.chosen[data-tag-tone] { border-color: var(--tag-tone-ink); }
+.tag-label { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.tag-label-icon { flex: 0 0 auto; }
+.tag-label[data-tag-tone] { color: var(--tag-tone-ink); }
+.chip[data-tag-tone] .tag-label[data-tag-tone] { color: inherit; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .chip button { display: grid; place-items: center; border: 0; background: transparent; padding: 1px; }
-.chip .chip-link { display: inline; place-items: normal; padding: 0; font: inherit; text-align: left; }
+.chip .chip-link { display: inline-flex; align-items: center; padding: 0; font: inherit; text-align: left; }
 .chip .chip-link:hover { color: var(--accent-ink); text-decoration: underline; }
 .album-tags { display: grid; gap: 7px; margin-top: 12px; }
 .album-tag-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

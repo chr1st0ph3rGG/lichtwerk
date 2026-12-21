@@ -1,6 +1,7 @@
 <script>
   import { text } from './i18n.js';
   import { api } from './api.svelte.js';
+  import { tagTone } from './tagAppearance.js';
 
   let { albumId, revision = 0, onopen } = $props();
   let groups = $state([]);
@@ -30,7 +31,7 @@
         <span class="album-tag-label">{label(group.namespace)}</span>
         <div class="chips">
           {#each group.tags as tag (tag.id)}
-            <button class="chip" onclick={() => onopen(tag)}>{tag.name}</button>
+            <button class="chip" data-tag-tone={tagTone(group.namespace)} onclick={() => onopen(tag)}>{tag.name}</button>
           {/each}
         </div>
       </div>

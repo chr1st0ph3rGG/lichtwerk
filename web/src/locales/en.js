@@ -2,6 +2,7 @@ export default {
   "library": "Library",
   "media": "Media",
   "albums": "Albums",
+  "albumTag": "Album",
   "people": "People",
   "import": "Import",
   "allMedia": "All media",

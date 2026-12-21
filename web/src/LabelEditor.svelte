@@ -1,6 +1,9 @@
 <script>
   import { text, format } from './i18n.js';
   import { api } from './api.svelte.js';
+  import TagLabel from './TagLabel.svelte';
+  import TagOptionList from './TagOptionList.svelte';
+  import { tagTone } from './tagAppearance.js';
   import { Plus, X } from 'lucide-svelte';
   let { target, id, people, allTags, onupdate, onopen } = $props();
   let labels = $state(null);
@@ -89,8 +92,8 @@
     {#if labels.tags.length}
       <div class="chips">
         {#each labels.tags as entry (entry.id)}
-          <span class="chip" title={entry.imported ? text.importFolder : undefined}>
-            <button class="chip-link" onclick={() => onopen?.(entry)}>{entry.namespace ? entry.namespace + '::' : ''}{entry.name}</button>
+          <span class="chip" data-tag-tone={tagTone(entry.namespace)} title={entry.imported ? text.importFolder : undefined}>
+            <button class="chip-link" onclick={() => onopen?.(entry)}><TagLabel tag={entry} /></button>
             {#if !entry.imported}<button disabled={busy} aria-label={format(text.removeTag, { name: entry.name })} onclick={() => save({tag_id: entry.id, remove: true})}><X size={13} /></button>{/if}
           </span>
         {/each}
@@ -103,9 +106,7 @@
         if (id) save({ tag_id: id });
       }} disabled={busy}>
         <option value="">{text.chooseExistingTag}</option>
-        {#each allTags.filter(entry => entry.id !== (target === 'album' ? id : null) && !labels.tags.some(tag => tag.id === entry.id)) as entry (entry.id)}
-          <option value={entry.id}>{entry.namespace ? entry.namespace + '::' : ''}{entry.name}{entry.source_path ? ' · ' + entry.source_path : ''}</option>
-        {/each}
+        <TagOptionList tags={allTags.filter(entry => entry.id !== (target === 'album' ? id : null) && !labels.tags.some(tag => tag.id === entry.id))} showSource />
       </select>
     </label>
     <form class="editor-row" onsubmit={async event => { event.preventDefault(); if (tag.trim()) { await save({tag: tag.trim()}); tag = ''; } }}>
