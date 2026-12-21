@@ -29,8 +29,13 @@ try {
   await page.getByRole('button', { name: 'Open direct.jpg' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('heading', { name: 'direct', exact: true }).waitFor();
-  await dialog.getByRole('textbox', { name: 'Add tag', exact: true }).fill('Browser-Test');
+  await dialog.getByRole('button', { name: 'Add tag', exact: true }).click();
+  await dialog.getByRole('combobox', { name: 'Add tag', exact: true }).fill('Browser-Test');
   await dialog.getByRole('button', { name: 'Save tag' }).click();
+  const browserTag = dialog.getByRole('button', { name: 'Browser-Test', exact: true });
+  await browserTag.waitFor();
+  await browserTag.hover();
+  assert.equal(await browserTag.evaluate(element => getComputedStyle(element).textDecorationLine), 'none');
   await dialog.getByRole('button', { name: 'Remove tag Browser-Test' }).waitFor();
   const viewer = page.getByRole('dialog', { name: 'direct', exact: true });
   await viewer.getByRole('button', { name: 'Photo actions' }).click();

@@ -93,6 +93,8 @@ export default {
   "createAndAssignPerson": "Create and assign person",
   "addTag": "Add tag",
   "saveTag": "Save tag",
+  "tagSuggestions": "Tag suggestions",
+  "createTagOption": "Create tag {name}",
   "requestFailed": "Request failed",
   "openItem": "Open {name}",
   "removePerson": "Remove {name} assignment",
