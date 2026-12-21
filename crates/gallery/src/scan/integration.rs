@@ -34,6 +34,7 @@ impl Gallery {
     pub(crate) async fn unconfigured(db: PgPool) -> Result<Self> {
         let root = std::env::temp_dir().join(format!("lichtwerk-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
+        let password = uuid::Uuid::new_v4().to_string();
         let state = State {
             db,
             mounts: Default::default(),
@@ -43,7 +44,7 @@ impl Gallery {
                 cache: root.join("cache"),
                 cache_bytes: 1024 * 1024,
                 web: root.join("web"),
-                password: Some(auth::hash_password("test-password")?),
+                password: Some(auth::hash_password(&password)?),
                 secure_cookie: true,
                 scan_interval: Duration::ZERO,
                 tag_script: None,
@@ -70,7 +71,7 @@ impl Gallery {
             fs::write(source.join(file), b"0123456789")?;
         }
         let login = gallery
-            .post("/api/login", json!({"password":"test-password"}))
+            .post("/api/login", json!({"password":password}))
             .await?;
         assert_eq!(login.status(), 200);
         gallery.cookie = login.headers()["set-cookie"]

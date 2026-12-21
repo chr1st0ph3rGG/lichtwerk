@@ -170,8 +170,9 @@ mod tests {
 
     #[test]
     fn admin_password_hashes_use_argon2id_and_unique_salts() -> anyhow::Result<()> {
-        let first = hash_password("test-password")?;
-        let second = hash_password("test-password")?;
+        let password = Uuid::new_v4().to_string();
+        let first = hash_password(&password)?;
+        let second = hash_password(&password)?;
         let first = first.password_hash();
         let second = second.password_hash();
 

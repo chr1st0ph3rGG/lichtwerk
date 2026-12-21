@@ -861,9 +861,11 @@ async fn passwordless_mode_allows_direct_access_and_keeps_write_header_check(
 #[sqlx::test]
 async fn one_character_admin_password_still_requires_login(db: PgPool) -> Result<()> {
     let mut g = Gallery::unconfigured(db).await?;
+    let random = uuid::Uuid::new_v4().simple().to_string();
+    let password = &random[..1];
     Arc::get_mut(&mut g.state.settings)
         .expect("fixture owns settings")
-        .password = Some(auth::hash_password("x")?);
+        .password = Some(auth::hash_password(password)?);
     g.cookie.clear();
     let denied = g
         .request(Request::get("/api/session").body(Body::empty())?)
@@ -875,7 +877,7 @@ async fn one_character_admin_password_still_requires_login(db: PgPool) -> Result
             .status(),
         401
     );
-    let response = g.post("/api/login", json!({"password":"x"})).await?;
+    let response = g.post("/api/login", json!({"password":password})).await?;
     assert_eq!(response.status(), 200);
     assert!(response.headers().get("set-cookie").is_some());
     assert_eq!(decode(response).await?["auth_required"], true);
