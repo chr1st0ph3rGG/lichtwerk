@@ -173,6 +173,7 @@ pub struct Filter {
     pub tags: Option<String>,
     pub q: Option<String>,
     pub scope: Option<String>,
+    pub namespace: Option<String>,
     pub initial: Option<char>,
     pub limit: Option<u32>,
 }

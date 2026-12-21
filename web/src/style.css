@@ -296,6 +296,7 @@ select, .editor-row input, .editor-search, .login-card input { padding: 8px 10px
 .tag-suggestions li { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px; font-size: 13px; cursor: pointer; overflow-wrap: anywhere; }
 .tag-suggestions li:hover, .tag-suggestions li[aria-selected="true"] { background: var(--accent-soft); color: var(--accent-ink); }
 .tag-suggestions small { margin-left: auto; color: var(--muted); }
+.tag-suggestions-status { color: var(--muted); font-size: 12px; cursor: default; }
 .album-tags { display: grid; gap: 7px; margin-top: 12px; }
 .album-tag-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .album-tag-label { color: var(--muted); font-size: 12px; font-weight: 650; }

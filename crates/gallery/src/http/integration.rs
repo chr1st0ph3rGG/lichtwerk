@@ -358,6 +358,44 @@ async fn invalid_bulk_requests_are_rejected(db: PgPool) -> Result<()> {
 }
 
 #[sqlx::test]
+async fn tag_directory_filters_by_exact_namespace_and_paginates(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    for name in [
+        "zza::One",
+        "zza::Three",
+        "zza::Two",
+        "zzaother::Loose",
+        "zzgeneral",
+    ] {
+        assert_eq!(
+            g.post("/api/tags", json!({ "name": name })).await?.status(),
+            200
+        );
+    }
+    let first = g.get("/api/tags?namespace=zza&limit=2").await?;
+    let names: Vec<&str> = first["items"]
+        .as_array()
+        .expect("first page")
+        .iter()
+        .map(|item| item["name"].as_str().expect("tag name"))
+        .collect();
+    assert_eq!(names, ["One", "Three"]);
+    let cursor = first["next"].as_str().expect("cursor");
+    let second = g
+        .get(&format!("/api/tags?namespace=zza&limit=2&cursor={cursor}"))
+        .await?;
+    assert_eq!(second["items"].as_array().expect("second page").len(), 1);
+    assert_eq!(second["items"][0]["name"], "Two");
+    assert!(second["next"].is_null());
+    let general = g.get("/api/tags?namespace=&q=zzgeneral").await?;
+    assert_eq!(general["items"].as_array().expect("general").len(), 1);
+    assert_eq!(general["items"][0]["name"], "zzgeneral");
+    let other = g.get("/api/tags?namespace=zzaother").await?;
+    assert_eq!(other["items"][0]["name"], "Loose");
+    Ok(())
+}
+
+#[sqlx::test]
 async fn people_directory_paginates_beyond_the_options_limit_and_searches_all_names(
     db: PgPool,
 ) -> Result<()> {

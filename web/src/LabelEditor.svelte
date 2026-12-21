@@ -4,17 +4,23 @@
   import { api } from './api.svelte.js';
   import TagLabel from './TagLabel.svelte';
   import { tagNamespaces, tagTone } from './tagAppearance.js';
-  import { suggestTags, validTagInput } from './tagInput.js';
+  import { splitTagInput, suggestTags, validNamespace, validTagInput } from './tagInput.js';
   import { Plus, X } from 'lucide-svelte';
   let { target, id, people, allTags, onupdate, onopen } = $props();
+  const PAGE_SIZE = 30;
   let labels = $state(null);
   let tag = $state('');
   let busy = $state(false);
   let error = $state('');
   let adding = $state(false);
+  let inputFocused = $state(false);
   let activeIndex = $state(-1);
   let tagInput = $state();
   let addButton = $state();
+  let remote = $state({ key: '', tags: [], next: null, loading: false });
+  let remoteGeneration = 0;
+  let remoteTimer;
+  let remoteController;
 
   const cloud = $derived.by(() => {
     if (!labels) return [];
@@ -42,12 +48,22 @@
     ...Object.keys(tagNamespaces),
     ...knownTags.map(entry => entry.namespace).filter(Boolean),
   ])].sort((left, right) => left.localeCompare(right)));
-  const suggestions = $derived(suggestTags(tag, knownTags, namespaces, assignedIds));
+  const remoteKey = $derived.by(() => {
+    const { namespaced, namespace, name } = splitTagInput(tag);
+    if (namespaced) {
+      return validNamespace(namespace) ? 'ns:' + namespace.toLowerCase() + ':' + name.toLowerCase() : '';
+    }
+    const needle = tag.trim().toLowerCase();
+    return needle ? 'general:' + needle : '';
+  });
+  const remoteTags = $derived(remote.key !== '' && remote.key === remoteKey ? remote.tags : null);
+  const suggestions = $derived(suggestTags(tag, knownTags, namespaces, assignedIds, remoteTags));
   const options = $derived([
     ...suggestions.namespaces.map(namespace => ({ kind: 'namespace', id: 'namespace-' + namespace, namespace })),
     ...suggestions.tags.map(entry => ({ kind: 'tag', id: 'tag-' + entry.id, tag: entry })),
     ...(suggestions.create ? [{ kind: 'create', id: 'create', value: suggestions.create }] : []),
   ]);
+  const showSuggestions = $derived(adding && inputFocused && (options.length > 0 || remote.loading));
   const activeId = $derived(activeIndex >= 0 && options[activeIndex]
     ? 'tag-option-' + options[activeIndex].id : undefined);
 
@@ -67,6 +83,85 @@
     tag;
     activeIndex = -1;
   });
+
+  $effect(() => {
+    if (!adding) {
+      remoteGeneration += 1;
+      clearTimeout(remoteTimer);
+      remoteController?.abort();
+      remote = { key: '', tags: [], next: null, loading: false };
+      return;
+    }
+    const { namespaced, namespace, name } = splitTagInput(tag);
+    const key = remoteKey;
+    const generation = ++remoteGeneration;
+    clearTimeout(remoteTimer);
+    remoteController?.abort();
+    if (!key) {
+      remote = { key: '', tags: [], next: null, loading: false };
+      return;
+    }
+    const targetNamespace = namespaced ? namespace.toLowerCase() : '';
+    const delay = name.trim() ? 150 : 0;
+    remote = { key: '', tags: [], next: null, loading: true };
+    remoteTimer = setTimeout(() => {
+      const controller = new AbortController();
+      remoteController = controller;
+      fetchTagPage(targetNamespace, name, null, controller.signal)
+        .then(result => {
+          if (generation !== remoteGeneration || controller.signal.aborted) return;
+          remote = { key, tags: result.items, next: result.next, loading: false };
+        })
+        .catch(cause => {
+          if (generation !== remoteGeneration || controller.signal.aborted) return;
+          remote = { key, tags: [], next: null, loading: false };
+          error = cause.message;
+        });
+    }, delay);
+    return () => { clearTimeout(remoteTimer); remoteController?.abort(); };
+  });
+
+  async function fetchTagPage(namespace, query, cursor, signal) {
+    const params = new URLSearchParams();
+    params.set('namespace', namespace);
+    const needle = query.trim();
+    if (needle) params.set('q', needle);
+    params.set('limit', String(PAGE_SIZE));
+    if (cursor) params.set('cursor', cursor);
+    return api('/tags?' + params, { signal });
+  }
+
+  async function loadMore() {
+    if (remote.loading || !remote.next || remote.key === '' || remote.key !== remoteKey) return;
+    const generation = remoteGeneration;
+    const key = remote.key;
+    const { namespaced, namespace, name } = splitTagInput(tag);
+    const targetNamespace = namespaced ? namespace.toLowerCase() : '';
+    const controller = new AbortController();
+    remoteController = controller;
+    const previous = remote;
+    remote = { ...remote, loading: true };
+    try {
+      const result = await fetchTagPage(targetNamespace, name, previous.next, controller.signal);
+      if (generation !== remoteGeneration || controller.signal.aborted) return;
+      const seen = new Set(previous.tags.map(entry => entry.id));
+      remote = {
+        key,
+        tags: [...previous.tags, ...result.items.filter(entry => !seen.has(entry.id))],
+        next: result.next,
+        loading: false,
+      };
+    } catch (cause) {
+      if (generation !== remoteGeneration || controller.signal.aborted) return;
+      remote = { ...previous, loading: false };
+      error = cause.message;
+    }
+  }
+
+  function suggestionsScroll(event) {
+    const list = event.currentTarget;
+    if (list.scrollHeight - list.scrollTop - list.clientHeight < 24) loadMore();
+  }
 
   async function save(change) {
     if (busy) return false;
@@ -92,6 +187,7 @@
     adding = false;
     tag = '';
     activeIndex = -1;
+    inputFocused = false;
     await tick();
     addButton?.focus();
   }
@@ -150,6 +246,10 @@
     if (event.key === 'ArrowDown') {
       if (!options.length) return;
       event.preventDefault();
+      if (activeIndex >= options.length - 1) {
+        if (remote.next) loadMore();
+        if (remote.next) return;
+      }
       activeIndex = (activeIndex + 1) % options.length;
     } else if (event.key === 'ArrowUp') {
       if (!options.length) return;
@@ -190,10 +290,13 @@
         <div class="tag-autocomplete">
           <input maxlength="154" role="combobox" autocomplete="off" spellcheck="false"
             aria-label={text.addTag} placeholder={text.addTag} aria-autocomplete="list"
-            aria-expanded={options.length > 0} aria-controls={options.length ? 'tag-suggestions' : undefined}
-            aria-activedescendant={activeId} bind:value={tag} bind:this={tagInput} onkeydown={keydown} />
-          {#if options.length}
-            <ul id="tag-suggestions" class="tag-suggestions" role="listbox" aria-label={text.tagSuggestions}>
+            aria-expanded={showSuggestions} aria-controls={showSuggestions ? 'tag-suggestions' : undefined}
+            aria-activedescendant={showSuggestions ? activeId : undefined}
+            bind:value={tag} bind:this={tagInput} onkeydown={keydown}
+            onfocus={() => inputFocused = true} onblur={() => inputFocused = false} />
+          {#if showSuggestions}
+            <ul id="tag-suggestions" class="tag-suggestions" role="listbox" aria-label={text.tagSuggestions}
+              onscroll={suggestionsScroll}>
               {#each options as option, index (option.id)}
                 <li id={'tag-option-' + option.id} role="option" aria-selected={activeIndex === index}
                   onmousedown={event => event.preventDefault()} onclick={() => choose(option)}
@@ -208,6 +311,9 @@
                   {/if}
                 </li>
               {/each}
+              {#if remote.loading}
+                <li class="tag-suggestions-status" role="presentation">{text.loading}</li>
+              {/if}
             </ul>
           {/if}
         </div>
