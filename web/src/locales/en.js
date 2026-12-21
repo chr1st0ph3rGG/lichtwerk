@@ -113,6 +113,7 @@ export default {
   },
   "errors": {
     "not_found": "Entry not found",
+    "invalid_cursor": "The page cursor is invalid or no longer valid",
     "invalid_assignment": "The referenced assignment does not exist",
     "internal_error": "Internal error",
     "source_unavailable": "The media file is currently unavailable",

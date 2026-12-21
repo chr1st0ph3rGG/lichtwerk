@@ -147,9 +147,24 @@ impl Sort {
     }
 }
 
+/// Failure of a paged catalog query. A cursor whose anchor row disappeared
+/// between pages is reported explicitly instead of yielding an empty page,
+/// so callers can reload the list rather than silently stopping at a boundary.
+#[derive(Debug)]
+pub enum PageError {
+    Database(sqlx::Error),
+    StaleCursor,
+}
+
+impl From<sqlx::Error> for PageError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
 #[derive(Debug, Deserialize, Default)]
 pub struct Filter {
-    pub before: Option<Cursor>,
+    pub cursor: Option<Cursor>,
     pub sort: Option<Sort>,
     pub person: Option<i64>,
     pub album: Option<i64>,

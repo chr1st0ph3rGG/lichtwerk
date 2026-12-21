@@ -82,7 +82,7 @@ call(f"/api/album/{album['id']}/label", {"person_id": new_person["id"]})
 assert call(f"/api/media?person={new_person['id']}")["items"] == []
 call(f"/api/asset/{ids['direct.jpg']}/label", {"person_id": first["id"]})
 first_page = call(f"/api/media?person={first['id']}&limit=1")
-second_page = call(f"/api/media?person={first['id']}&limit=1&before={first_page['next']}")
+second_page = call(f"/api/media?person={first['id']}&limit=1&cursor={first_page['next']}")
 assert {first_page["items"][0]["id"], second_page["items"][0]["id"]} == {ids["album.jpg"], ids["direct.jpg"]}
 assert second_page["next"] is None
 call(f"/api/asset/{ids['direct.jpg']}/label", {"tag": "Favorite"})
@@ -147,7 +147,7 @@ if fixture := os.environ.get("TEST_FIXTURE"):
     assert {entry["source_path"] for entry in studio_albums} == {"Person A/Studio", "Person B/Studio"}
     assert len({entry["id"] for entry in studio_albums}) == 2
     first = call(f"/api/media?gallery={album['id']}&limit=2")
-    second = call(f"/api/media?gallery={album['id']}&limit=2&before={first['next']}")
+    second = call(f"/api/media?gallery={album['id']}&limit=2&cursor={first['next']}")
     assert [item["name"] for item in first["items"] + second["items"]] == [
         "001.jpg", "2.jpg", "10.jpg", "album.jpg"
     ]
@@ -185,7 +185,7 @@ if fixture := os.environ.get("TEST_FIXTURE"):
     call(f"/api/tags/{album['id']}/order", {"media_id": numbered["10.jpg"], "direction": -1})
     ordered = call(f"/api/media?gallery={album['id']}&limit=2")
     assert [item["name"] for item in ordered["items"]] == ["001.jpg", "10.jpg"]
-    next_ordered = call(f"/api/media?gallery={album['id']}&limit=2&before={ordered['next']}")
+    next_ordered = call(f"/api/media?gallery={album['id']}&limit=2&cursor={ordered['next']}")
     assert [item["name"] for item in next_ordered["items"]] == ["2.jpg", "album.jpg"]
     call(f"/api/tags/{album['id']}/order", {})
     assert [item["name"] for item in call(f"/api/media?gallery={album['id']}")["items"]] == [
