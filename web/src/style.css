@@ -314,10 +314,11 @@ body:has(.media-viewer[open]) { overflow: hidden; }
   .mobile-toggle { display: inline-grid; }
   .sidebar { display: none; box-shadow: 8px 0 24px #1a2e1d22; }
   .sidebar.mobile-open { display: flex; }
-  .topbar { padding: 0 12px; }
-  .topbar-actions { gap: 5px; }
-  .brand { gap: 7px; font-size: 18px; }
-  .brand img { width: 30px; height: 30px; }
+  .topbar { gap: 6px; padding: 0 10px; }
+  .topbar-actions { gap: 4px; }
+  .brand { gap: 6px; font-size: 17px; }
+  .brand img { width: 26px; height: 26px; }
+  .connection { padding: 6px 8px; }
   .content { margin-left: 0; padding: 23px var(--content-pad) 40px; }
   .back { position: static; top: auto; bottom: auto; max-width: none; }
   .heading-row { margin-bottom: 18px; }
