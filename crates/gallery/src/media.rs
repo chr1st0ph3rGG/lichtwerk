@@ -58,7 +58,8 @@ pub fn video_frame_index(variant: &str) -> Option<usize> {
 }
 
 fn preview_extension(variant: &str) -> &str {
-    // The cache can still contain WebP files from the previous release.
+    // Animated previews from the previous release were WebP files; their
+    // cached_previews rows are still evicted through this path.
     if variant == "animated" { "webp" } else { "jpg" }
 }
 

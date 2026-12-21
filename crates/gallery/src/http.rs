@@ -683,6 +683,8 @@ async fn preview(
         .map_err(internal)?
         .into_response();
     if source.kind == "video" && matches!(variant.as_str(), "video-start" | "grid") {
+        // The worker can store video_metadata between our first source read
+        // and publishing the preview, so read it once more before giving up.
         let metadata = match source.video_metadata {
             Some(metadata) => Some(metadata),
             None => media::source(&state, id)
