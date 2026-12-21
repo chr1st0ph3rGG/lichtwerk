@@ -760,3 +760,6 @@ async fn original(
     );
     Ok(response)
 }
+
+#[cfg(all(test, feature = "postgres-tests"))]
+mod integration;

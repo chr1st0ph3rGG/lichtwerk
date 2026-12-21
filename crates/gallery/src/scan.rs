@@ -219,7 +219,7 @@ pub async fn run(state: State) -> Result<()> {
     }
 }
 
-async fn tick(state: &State) -> Result<()> {
+pub(crate) async fn tick(state: &State) -> Result<()> {
     if !is_configured(&state.db).await? {
         return Ok(());
     }
