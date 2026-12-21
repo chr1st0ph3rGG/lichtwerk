@@ -2,6 +2,7 @@ use super::{Term, directory::upsert_tag, tag_parts};
 use crate::State;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, types::Json};
+use std::str::FromStr;
 
 #[derive(Deserialize)]
 pub struct Label {
@@ -16,6 +17,18 @@ pub struct Label {
 pub enum Target {
     Asset,
     Album,
+}
+
+impl FromStr for Target {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "asset" => Ok(Self::Asset),
+            "album" => Ok(Self::Album),
+            _ => Err(()),
+        }
+    }
 }
 
 impl Target {

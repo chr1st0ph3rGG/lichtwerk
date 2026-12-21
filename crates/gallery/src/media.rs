@@ -1,3 +1,7 @@
+mod types;
+
+pub use types::{MediaKind, Variant};
+
 use crate::{State, scan};
 use anyhow::{Context, Result, ensure};
 use sqlx::{FromRow, PgConnection};
@@ -15,7 +19,7 @@ use uuid::Uuid;
 #[derive(FromRow)]
 pub struct Source {
     pub path: String,
-    pub kind: String,
+    pub kind: MediaKind,
     pub version: i64,
     pub video_metadata: Option<serde_json::Value>,
 }
@@ -24,53 +28,39 @@ pub struct Source {
 struct Job {
     media_id: i64,
     version: i64,
-    variant: String,
+    variant: Variant,
     attempts: i16,
     path: String,
-    kind: String,
+    kind: MediaKind,
 }
 
 #[derive(FromRow)]
 struct Cached {
     media_id: i64,
     version: i64,
-    variant: String,
+    variant: Variant,
     bytes: i64,
 }
 
 pub async fn source(state: &State, id: i64) -> sqlx::Result<Option<Source>> {
     sqlx::query_as!(
         Source,
-        "SELECT path,kind,version,video_metadata AS \"video_metadata: _\" FROM media WHERE id=$1 AND available",
+        "SELECT path,kind AS \"kind: _\",version,video_metadata AS \"video_metadata: _\" FROM media WHERE id=$1 AND available",
         id
     )
     .fetch_optional(&state.db)
     .await
 }
 
-pub fn video_frame_index(variant: &str) -> Option<usize> {
-    match variant {
-        "video-start" => Some(0),
-        "video-middle" => Some(1),
-        "video-end" => Some(2),
-        _ => None,
-    }
-}
-
-fn preview_extension(variant: &str) -> &str {
-    // Animated previews from the previous release were WebP files; their
-    // cached_previews rows are still evicted through this path.
-    if variant == "animated" { "webp" } else { "jpg" }
-}
-
-pub fn preview_path(state: &State, id: i64, version: i64, variant: &str) -> PathBuf {
+pub fn preview_path(state: &State, id: i64, version: i64, variant: Variant) -> PathBuf {
     state
         .settings
         .cache
         .join((id / 1000).to_string())
         .join(format!(
-            "{id}-{version}-{variant}.{}",
-            preview_extension(variant)
+            "{id}-{version}-{}.{}",
+            variant.as_str(),
+            variant.extension()
         ))
 }
 
@@ -80,7 +70,7 @@ pub enum Preview {
     Failed,
 }
 
-pub async fn preview(state: &State, id: i64, version: i64, variant: &str) -> Result<Preview> {
+pub async fn preview(state: &State, id: i64, version: i64, variant: Variant) -> Result<Preview> {
     let path = preview_path(state, id, version, variant);
     if let Ok(metadata) = fs::metadata(&path).await {
         sqlx::query!(
@@ -89,7 +79,7 @@ pub async fn preview(state: &State, id: i64, version: i64, variant: &str) -> Res
              WHERE cached_previews.touched<now()-interval '10 minutes'",
             id,
             version,
-            variant,
+            variant as _,
             i64::try_from(metadata.len())?
         )
         .execute(&state.db)
@@ -106,7 +96,7 @@ pub async fn preview(state: &State, id: i64, version: i64, variant: &str) -> Res
            (SELECT attempts FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3),0)::smallint AS \"attempts!\"",
         id,
         version,
-        variant
+        variant as _
     )
     .fetch_one(&state.db)
     .await?;
@@ -128,7 +118,7 @@ pub(crate) async fn reconcile_scan_batch(
 ) -> sqlx::Result<()> {
     let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
     let names: Vec<String> = files.iter().map(|file| file.name.clone()).collect();
-    let kinds: Vec<String> = files.iter().map(|file| file.kind.to_string()).collect();
+    let kinds: Vec<_> = files.iter().map(|file| file.kind).collect();
     let sizes: Vec<_> = files.iter().map(|file| file.bytes).collect();
     let keys: Vec<_> = files
         .iter()
@@ -159,7 +149,7 @@ pub(crate) async fn reconcile_scan_batch(
          ON CONFLICT DO NOTHING",
         &paths,
         &names,
-        &kinds,
+        &kinds as _,
         &sizes,
         &times,
         &keys,
@@ -172,9 +162,9 @@ pub(crate) async fn reconcile_scan_batch(
     Ok(())
 }
 
-pub async fn failures(state: &State) -> sqlx::Result<Vec<(String, String, Option<String>)>> {
+pub async fn failures(state: &State) -> sqlx::Result<Vec<(String, Variant, Option<String>)>> {
     let rows = sqlx::query!(
-        "SELECT m.name,p.variant,p.error FROM previews p JOIN media m ON m.id=p.media_id AND m.available
+        "SELECT m.name,p.variant AS \"variant: Variant\",p.error FROM previews p JOIN media m ON m.id=p.media_id AND m.available
          WHERE p.attempts>=3 ORDER BY p.next_at DESC LIMIT 50"
     )
     .fetch_all(&state.db)
@@ -246,15 +236,15 @@ async fn next(state: &State) -> Result<bool> {
            FROM candidate c WHERE (p.media_id,p.version,p.variant)=(c.media_id,c.version,c.variant)
            RETURNING p.media_id,p.version,p.variant,p.attempts
          )
-         SELECT l.*,m.path,m.kind FROM leased l JOIN media m ON m.id=l.media_id",
+         SELECT l.media_id,l.version,l.variant AS \"variant: _\",l.attempts,m.path,m.kind AS \"kind: _\"
+         FROM leased l JOIN media m ON m.id=l.media_id",
         &lease
     )
     .fetch_optional(&state.db)
     .await?;
     let Some(job) = job else { return Ok(false) };
-    let output = preview_path(state, job.media_id, job.version, &job.variant);
-    let temporary =
-        output.with_extension(format!("{lease}.part.{}", preview_extension(&job.variant)));
+    let output = preview_path(state, job.media_id, job.version, job.variant);
+    let temporary = output.with_extension(format!("{lease}.part.{}", job.variant.extension()));
     let result = async {
         scan::check_media_source_live(state, &job.path).await?;
         let metadata = render(state, &job, &temporary).await?;
@@ -272,7 +262,7 @@ async fn next(state: &State) -> Result<bool> {
              next_at=now()+make_interval(secs=>$7) WHERE media_id=$1 AND version=$2 AND variant=$3 AND lease=$4",
             job.media_id,
             job.version,
-            &job.variant,
+            job.variant as _,
             &lease,
             i16::from(online),
             format!("{error:#}").chars().take(500).collect::<String>(),
@@ -299,7 +289,7 @@ async fn next(state: &State) -> Result<bool> {
         "SELECT true AS \"locked!\" FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3 AND lease=$4 FOR UPDATE",
         job.media_id,
         job.version,
-        &job.variant,
+        job.variant as _,
         &lease
     )
     .fetch_optional(&mut *transaction)
@@ -322,7 +312,7 @@ async fn next(state: &State) -> Result<bool> {
          ON CONFLICT(media_id,version,variant) DO UPDATE SET bytes=excluded.bytes,touched=now()",
         job.media_id,
         job.version,
-        &job.variant,
+        job.variant as _,
         bytes
     )
     .execute(&mut *transaction)
@@ -331,7 +321,7 @@ async fn next(state: &State) -> Result<bool> {
         "DELETE FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3",
         job.media_id,
         job.version,
-        &job.variant
+        job.variant as _
     )
     .execute(&mut *transaction)
     .await?;
@@ -350,33 +340,39 @@ async fn render(state: &State, job: &Job, output: &Path) -> Result<Option<serde_
             parent.display()
         )
     })?;
-    let pixels = if job.variant == "large" {
-        "1600"
-    } else {
-        "480"
-    };
-    if job.kind == "image" {
-        run_tool(
-            Command::new("vipsthumbnail")
-                .env("VIPS_CONCURRENCY", "1")
-                .args(["--size", pixels, "--output"])
-                .arg(output)
-                .arg(&input),
-        )
-        .await
-        .context("Could not render image preview")?;
-        return Ok(None);
+    match job.kind {
+        MediaKind::Image => {
+            let pixels = if job.variant == Variant::Large {
+                "1600"
+            } else {
+                "480"
+            };
+            run_tool(
+                Command::new("vipsthumbnail")
+                    .env("VIPS_CONCURRENCY", "1")
+                    .args(["--size", pixels, "--output"])
+                    .arg(output)
+                    .arg(&input),
+            )
+            .await
+            .context("Could not render image preview")?;
+            Ok(None)
+        }
+        MediaKind::Video => {
+            let metadata = video_metadata(&input).await;
+            let seconds = job
+                .variant
+                .video_frame_index()
+                .zip(metadata.as_ref().and_then(video_duration))
+                .map_or(0.0, |(frame, duration)| video_sample_times(duration)[frame]);
+            render_video_frame(&input, output, seconds).await?;
+            if seconds > 0.0 && !fs::metadata(output).await.is_ok_and(|file| file.len() > 0) {
+                // Some containers report a longer duration than the video track.
+                render_video_frame(&input, output, 0.0).await?;
+            }
+            Ok(metadata)
+        }
     }
-    let metadata = video_metadata(&input).await;
-    let seconds = video_frame_index(&job.variant)
-        .zip(metadata.as_ref().and_then(video_duration))
-        .map_or(0.0, |(frame, duration)| video_sample_times(duration)[frame]);
-    render_video_frame(&input, output, seconds).await?;
-    if seconds > 0.0 && !fs::metadata(output).await.is_ok_and(|file| file.len() > 0) {
-        // Some containers report a longer duration than the video track.
-        render_video_frame(&input, output, 0.0).await?;
-    }
-    Ok(metadata)
 }
 
 async fn render_video_frame(input: &Path, output: &Path, seconds: f64) -> Result<()> {
@@ -518,7 +514,7 @@ async fn evict(state: &State) -> Result<()> {
     while total > limit {
         let batch: Vec<Cached> = sqlx::query_as!(
             Cached,
-            "SELECT media_id,version,variant,bytes FROM cached_previews ORDER BY touched LIMIT 128 FOR UPDATE SKIP LOCKED"
+            "SELECT media_id,version,variant AS \"variant: _\",bytes FROM cached_previews ORDER BY touched LIMIT 128 FOR UPDATE SKIP LOCKED"
         )
         .fetch_all(&mut *transaction)
         .await?;
@@ -526,7 +522,7 @@ async fn evict(state: &State) -> Result<()> {
             break;
         }
         for item in batch {
-            let path = preview_path(state, item.media_id, item.version, &item.variant);
+            let path = preview_path(state, item.media_id, item.version, item.variant);
             match fs::remove_file(path).await {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -536,7 +532,7 @@ async fn evict(state: &State) -> Result<()> {
                 "DELETE FROM cached_previews WHERE media_id=$1 AND version=$2 AND variant=$3",
                 item.media_id,
                 item.version,
-                &item.variant
+                item.variant as _
             )
             .execute(&mut *transaction)
             .await?;

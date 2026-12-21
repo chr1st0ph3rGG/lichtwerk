@@ -397,7 +397,7 @@ async fn preview_requests_reuse_jobs_and_cached_bytes(db: PgPool) -> Result<()> 
     let path = format!("/api/preview/{id}/1/grid");
     for status in [202, 202, 200] {
         if status == 200 {
-            let cache = crate::media::preview_path(&g.state, id, 1, "grid");
+            let cache = crate::media::preview_path(&g.state, id, 1, crate::media::Variant::Grid);
             fs::create_dir_all(cache.parent().expect("cache directory"))?;
             fs::write(cache, b"preview")?;
         }
@@ -419,6 +419,37 @@ async fn preview_requests_reuse_jobs_and_cached_bytes(db: PgPool) -> Result<()> 
             .fetch_one(&g.state.db)
             .await?;
     assert_eq!(count, 1);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn typed_media_routes_preserve_invalid_input_responses(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let image = g.id("2.jpg").await?;
+    let video = g.id("clip.mp4").await?;
+    for path in [
+        format!("/api/preview/{image}/1/video-start"),
+        format!("/api/preview/{video}/1/large"),
+        format!("/api/preview/{video}/1/animated"),
+        format!("/api/preview/{video}/1/unknown"),
+        format!("/api/unknown/{image}/label"),
+    ] {
+        let response = g
+            .request(
+                Request::get(&path)
+                    .header("cookie", &g.cookie)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), 404, "{path}");
+        assert_eq!(decode(response).await?["code"], "not_found");
+    }
+    let unknown = g.get("/api/media?kind=unknown").await?;
+    assert_eq!(unknown["items"], json!([]));
+    assert!(unknown["next"].is_null());
+    let videos = g.get("/api/media?kind=video").await?;
+    assert_eq!(videos["items"][0]["id"], video);
+    assert_eq!(videos["items"][0]["kind"], "video");
     Ok(())
 }
 
