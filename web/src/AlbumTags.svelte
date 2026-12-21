@@ -1,7 +1,8 @@
 <script>
   import { text } from './i18n.js';
   import { api } from './api.svelte.js';
-  import { tagTone } from './tagAppearance.js';
+  import TagLabel from './TagLabel.svelte';
+  import { tagNamespaceStyle, tagTone } from './tagAppearance.js';
 
   let { albumId, revision = 0, onopen } = $props();
   let groups = $state([]);
@@ -18,7 +19,9 @@
   });
 
   function label(namespace) {
-    if (namespace === 'person') return text.people;
+    // Styled namespaces already carry their icon and tone on the chip, so
+    // their group needs no extra text label.
+    if (tagNamespaceStyle(namespace)) return null;
     if (namespace === '') return text.tags;
     return namespace;
   }
@@ -28,10 +31,12 @@
   <div class="album-tags">
     {#each groups as group (group.namespace)}
       <div class="album-tag-group">
-        <span class="album-tag-label">{label(group.namespace)}</span>
+        {#if label(group.namespace)}<span class="album-tag-label">{label(group.namespace)}</span>{/if}
         <div class="chips">
           {#each group.tags as tag (tag.id)}
-            <button class="chip" data-tag-tone={tagTone(group.namespace)} onclick={() => onopen(tag)}>{tag.name}</button>
+            <button class="chip" data-tag-tone={tagTone(group.namespace)} onclick={() => onopen(tag)}>
+              <TagLabel tag={tag} showNamespace={!label(group.namespace)} />
+            </button>
           {/each}
         </div>
       </div>
