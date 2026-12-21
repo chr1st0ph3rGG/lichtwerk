@@ -152,6 +152,16 @@ try {
   await initials.getByRole('button', { name: 'P', exact: true }).click();
   await personCard.waitFor();
   assert.equal(await page.getByRole('button', { name: /Guest person/ }).count(), 0);
+  // Returning from a profile restores the letter filter and scroll position of All people.
+  const peopleScroll = await page.addStyleTag({ content: '.content { min-height: 1800px; }' });
+  await page.evaluate(() => window.scrollTo(0, 400));
+  await personCard.evaluate(card => card.click());
+  await page.getByRole('heading', { name: 'Person B', exact: true }).waitFor();
+  await page.getByRole('banner').getByRole('button', { name: 'All people', exact: true }).click();
+  await page.getByRole('heading', { name: 'People', exact: true }).waitFor();
+  assert.equal(await initials.getByRole('button', { name: 'P', exact: true }).getAttribute('aria-pressed'), 'true');
+  await page.waitForFunction(() => window.scrollY === 400);
+  await peopleScroll.evaluate(style => style.remove());
   await personCard.click();
   const albumCard = page.getByRole('button', { name: 'Open Studio · Person A/Studio', exact: true });
   await albumCard.getByRole('img', { name: '4 photos', exact: true }).waitFor();

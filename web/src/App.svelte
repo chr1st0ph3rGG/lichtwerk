@@ -3,6 +3,7 @@
   import { onMount, tick } from 'svelte';
   import { Album, ArrowDown, ArrowLeft, ChevronRight, CircleAlert, Database, FolderOpen, Grid2X2, Images, LogOut, Menu, RefreshCw, Search, Settings, Settings2, Tag, Users, X } from 'lucide-svelte';
   import { api, session } from './api.svelte.js';
+  import { peopleDirectory, resetPeopleDirectory } from './peopleDirectory.svelte.js';
   import { createGallery } from './gallery.svelte.js';
   import { createScanMonitor } from './scan.svelte.js';
   import { createSelection } from './selection.svelte.js';
@@ -203,6 +204,9 @@
 
   function openPage(destination) {
     const refreshImport = destination === 'import' && page === 'import';
+    // Returning to All people from a profile keeps the saved directory state;
+    // every other page navigation starts the people directory fresh.
+    if (!(page === 'people' && destination === 'people')) resetPeopleDirectory();
     navigate('/' + destination);
     mobileMenu = false;
     error = '';
@@ -242,6 +246,8 @@
 
   function openProfile(person) {
     remember(person);
+    if (route.page === 'people' && route.person === null) peopleDirectory.scroll = window.scrollY;
+    else resetPeopleDirectory();
     navigate(pagePath({ page: 'people', id: person.id }));
     window.scrollTo(0, 0);
   }

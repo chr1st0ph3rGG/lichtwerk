@@ -1,7 +1,9 @@
 <script>
+  import { untrack } from 'svelte';
   import { Album, ArrowDown, ChevronRight, CirclePlay, Images, Plus, Search } from 'lucide-svelte';
   import { text } from './i18n.js';
   import { api } from './api.svelte.js';
+  import { peopleDirectory } from './peopleDirectory.svelte.js';
   import IconCount from './IconCount.svelte';
   import SortSelect from './SortSelect.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
@@ -14,13 +16,19 @@
     { id: 'album', label: text.albums },
   ];
   const initials = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ', '#'];
-  let query = $state('');
+  // A profile holds the people directory in peopleDirectory; keep the saved
+  // listing when the catalog has not changed since it was captured.
+  const restoring = untrack(() => peopleOnly && peopleDirectory.scroll !== null);
+  const reuseEntries = restoring && untrack(() => peopleDirectory.scanRevision === scanRevision);
+  let query = $state(restoring ? peopleDirectory.query : '');
   let scope = $state('');
-  let initial = $state('');
-  let sort = $state('');
-  let entries = $state([]);
-  let next = $state(null);
-  let loading = $state(true);
+  let initial = $state(restoring ? peopleDirectory.initial : '');
+  let sort = $state(restoring ? peopleDirectory.sort : '');
+  let entries = $state(reuseEntries ? peopleDirectory.entries : []);
+  let next = $state(reuseEntries ? peopleDirectory.next : null);
+  let restoreScroll = restoring ? peopleDirectory.scroll : null;
+  let restoringEntries = reuseEntries;
+  let loading = $state(!restoringEntries);
   let error = $state('');
   let creating = $state(false);
   let newName = $state('');
@@ -58,11 +66,32 @@
     request = current;
     // Refresh the directory after a scan imports new entries.
     scanRevision;
+    if (restoringEntries) {
+      restoringEntries = false;
+      return () => current.abort();
+    }
     entries = [];
     next = null;
     loading = true;
     const timer = setTimeout(() => load(search, namespace, letter, order, null, current.signal), search ? 220 : 0);
     return () => { clearTimeout(timer); current.abort(); };
+  });
+
+  $effect(() => {
+    if (restoreScroll === null || loading) return;
+    const target = restoreScroll;
+    restoreScroll = null;
+    window.scrollTo(0, target);
+  });
+
+  $effect(() => {
+    if (!peopleOnly) return;
+    peopleDirectory.query = query;
+    peopleDirectory.initial = initial;
+    peopleDirectory.sort = sort;
+    peopleDirectory.entries = entries;
+    peopleDirectory.next = next;
+    peopleDirectory.scanRevision = scanRevision;
   });
 
   $effect(() => { if (creating) nameInput?.focus(); });
