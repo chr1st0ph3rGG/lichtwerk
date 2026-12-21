@@ -1,6 +1,6 @@
 use crate::{State, scan};
 use anyhow::{Context, Result, ensure};
-use sqlx::FromRow;
+use sqlx::{FromRow, PgConnection};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -115,6 +115,83 @@ pub async fn preview(state: &State, id: i64, version: i64, variant: &str) -> Res
     } else {
         Preview::Pending
     })
+}
+
+// Keep the media upsert and preview jobs in one statement so that a new
+// media version and its preview job are committed together.
+pub(crate) async fn reconcile_scan_batch(
+    connection: &mut PgConnection,
+    scan: i64,
+    person: Option<i64>,
+    album: Option<i64>,
+    files: &[scan::FileEntry],
+) -> sqlx::Result<()> {
+    let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
+    let names: Vec<String> = files.iter().map(|file| file.name.clone()).collect();
+    let kinds: Vec<String> = files.iter().map(|file| file.kind.to_string()).collect();
+    let sizes: Vec<_> = files.iter().map(|file| file.bytes).collect();
+    let keys: Vec<_> = files
+        .iter()
+        .map(|file| crate::filename::sort_key(&file.name))
+        .collect();
+    let times: Vec<_> = files.iter().map(|file| file.modified).collect();
+    sqlx::query!(
+        "WITH imported AS (
+           INSERT INTO media(path,name,kind,size,modified_ns,filename_order,person_id,album_id,last_scan)
+           SELECT path,name,kind,size,mtime,filename_order,$7,$8,$9
+           FROM unnest($1::text[],$2::text[],$3::text[],$4::bigint[],$5::bigint[],$6::bytea[]) AS source(path,name,kind,size,mtime,filename_order)
+           ON CONFLICT(path) DO UPDATE SET
+             version=media.version+CASE WHEN (media.size,media.modified_ns)<>(excluded.size,excluded.modified_ns) THEN 1 ELSE 0 END,
+             video_metadata=CASE WHEN (media.size,media.modified_ns)<>(excluded.size,excluded.modified_ns)
+                                 THEN NULL ELSE media.video_metadata END,
+             size=excluded.size, modified_ns=excluded.modified_ns, last_scan=excluded.last_scan, available=true
+           RETURNING id,version,kind
+         ), memberships AS (
+           INSERT INTO media_tags(media_id,tag_id,imported)
+           SELECT id,t.tag,true FROM imported CROSS JOIN (VALUES ($7::bigint),($8::bigint)) t(tag)
+           WHERE t.tag IS NOT NULL ON CONFLICT DO NOTHING
+         ), obsolete AS (
+           DELETE FROM previews p USING imported i WHERE p.media_id=i.id AND p.version<>i.version
+         )
+         INSERT INTO previews (media_id,version,variant)
+         SELECT id,version,CASE WHEN kind='video' THEN 'video-start' ELSE 'grid' END FROM imported i
+         WHERE NOT EXISTS (SELECT 1 FROM media m WHERE m.id=i.id AND m.version=i.version)
+         ON CONFLICT DO NOTHING",
+        &paths,
+        &names,
+        &kinds,
+        &sizes,
+        &times,
+        &keys,
+        person,
+        album,
+        scan
+    )
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+pub async fn failures(state: &State) -> sqlx::Result<Vec<(String, String, Option<String>)>> {
+    let rows = sqlx::query!(
+        "SELECT m.name,p.variant,p.error FROM previews p JOIN media m ON m.id=p.media_id AND m.available
+         WHERE p.attempts>=3 ORDER BY p.next_at DESC LIMIT 50"
+    )
+    .fetch_all(&state.db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.name, row.variant, row.error))
+        .collect())
+}
+
+pub async fn retry_previews(state: &State) -> sqlx::Result<u64> {
+    Ok(
+        sqlx::query!("UPDATE previews SET attempts=0,next_at=now(),error=NULL WHERE attempts>=3")
+            .execute(&state.db)
+            .await?
+            .rows_affected(),
+    )
 }
 
 pub async fn run(state: State) -> Result<()> {

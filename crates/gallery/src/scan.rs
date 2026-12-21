@@ -1,14 +1,22 @@
 mod plugin;
+mod source;
 
-use crate::State;
+pub(crate) use source::MountCache;
+pub use source::{
+    check_media_source, check_media_source_live, check_source, safe_path, setup_mounts,
+};
+
+use crate::{State, media};
 use anyhow::{Context, Result, ensure};
 use plugin::{Tag, TagScripts};
+use source::{
+    Mounts, cached_check_mounts, check_mounts, configured_mounts, directory_identity,
+    discover_mounts, mount_label,
+};
 use sqlx::{Connection, PgConnection, types::Json};
 use std::{
-    collections::{BTreeMap, HashMap},
-    path::{Component, Path},
-    sync::{Arc, Mutex, PoisonError},
-    time::{Duration, Instant, UNIX_EPOCH},
+    path::Path,
+    time::{Duration, UNIX_EPOCH},
 };
 use tokio::{
     fs,
@@ -17,277 +25,6 @@ use tokio::{
 
 const SCAN_LOCK: i64 = 709_470_041;
 const BATCH: usize = 256;
-const MOUNT_CACHE_TTL: Duration = Duration::from_secs(5);
-
-type Mounts = BTreeMap<String, String>;
-
-struct Slot<V> {
-    value: Mutex<Option<(Instant, V)>>,
-    flight: tokio::sync::Mutex<()>,
-}
-
-impl<V> Default for Slot<V> {
-    fn default() -> Self {
-        Self {
-            value: Mutex::new(None),
-            flight: tokio::sync::Mutex::new(()),
-        }
-    }
-}
-
-impl<V: Clone> Slot<V> {
-    fn fresh(&self) -> Option<V> {
-        let value = self.value.lock().unwrap_or_else(PoisonError::into_inner);
-        value
-            .as_ref()
-            .filter(|(at, _)| at.elapsed() < MOUNT_CACHE_TTL)
-            .map(|(_, value)| value.clone())
-    }
-
-    fn store(&self, value: V) {
-        *self.value.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), value));
-    }
-
-    fn clear(&self) {
-        *self.value.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    }
-}
-
-type Probe = Result<(), String>;
-type MediaProbes = Mutex<HashMap<String, Arc<Slot<Probe>>>>;
-
-/// Short-lived cache for filesystem probes on request paths. Successful scans
-/// and setup checks observe the live filesystem and invalidate it.
-#[derive(Clone, Default)]
-pub(crate) struct MountCache {
-    source: Arc<Slot<Probe>>,
-    mounts: Arc<Slot<Result<Mounts, String>>>,
-    media: Arc<MediaProbes>,
-}
-
-impl MountCache {
-    pub(crate) fn invalidate(&self) {
-        self.source.clear();
-        self.mounts.clear();
-        self.media
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-    }
-}
-
-async fn probe_source(state: &State) -> Result<()> {
-    let _ = timeout(Duration::from_secs(5), fs::read_dir(&state.settings.source))
-        .await
-        .context("Opening the media directory timed out")?
-        .context("Media directory is unavailable")?;
-    Ok(())
-}
-
-pub async fn check_source(state: &State) -> Result<()> {
-    if let Some(result) = state.mounts.source.fresh() {
-        return result.map_err(anyhow::Error::msg);
-    }
-    let _flight = state.mounts.source.flight.lock().await;
-    if let Some(result) = state.mounts.source.fresh() {
-        return result.map_err(anyhow::Error::msg);
-    }
-    let result = probe_source(state).await;
-    state.mounts.source.store(
-        result
-            .as_ref()
-            .map(|_| ())
-            .map_err(|error| format!("{error:#}")),
-    );
-    result
-}
-
-fn mount_names(mountinfo: &[u8], root: &Path) -> Vec<String> {
-    let mut names = Vec::new();
-    for line in mountinfo.split(|byte| *byte == b'\n') {
-        let Some(target) = line.split(|byte| *byte == b' ').nth(4) else {
-            continue;
-        };
-        let Ok(target) = std::str::from_utf8(target) else {
-            continue;
-        };
-        // mountinfo escapes whitespace and backslashes in path fields.
-        let target = target
-            .replace(r"\040", " ")
-            .replace(r"\011", "\t")
-            .replace(r"\012", "\n")
-            .replace(r"\134", "\\");
-        let target = Path::new(&target);
-        if target.parent() == Some(root)
-            && let Some(name) = target.file_name().and_then(|name| name.to_str())
-        {
-            names.push(name.to_owned());
-        }
-    }
-    names.sort_unstable();
-    names.dedup();
-    names
-}
-
-async fn directory_identity(state: &State, name: &str) -> Result<String> {
-    let path = safe_path(state, name).await?;
-    tokio::task::spawn_blocking(move || {
-        let directory = std::fs::File::open(path)?;
-        let metadata = rustix::fs::fstat(&directory)?;
-        ensure!(
-            rustix::fs::FileType::from_raw_mode(metadata.st_mode)
-                == rustix::fs::FileType::Directory,
-            "Media mount is not a directory"
-        );
-        let filesystem = rustix::fs::fstatvfs(&directory)?;
-        Ok(format!("{:x}:{:x}", filesystem.f_fsid, metadata.st_ino))
-    })
-    .await?
-}
-
-async fn discover_mounts(state: &State) -> Result<Mounts> {
-    timeout(Duration::from_secs(5), async {
-        let root = fs::canonicalize(&state.settings.source)
-            .await
-            .context("Media directory is unavailable")?;
-        let mountinfo = if cfg!(target_os = "linux") {
-            fs::read("/proc/self/mountinfo").await?
-        } else {
-            Vec::new()
-        };
-        #[cfg(test)]
-        let mountinfo = if let Some(path) = &state.settings.mountinfo {
-            fs::read(path).await?
-        } else {
-            mountinfo
-        };
-        let mut names = mount_names(&mountinfo, &root);
-        if names.is_empty() {
-            names.push(String::new());
-        }
-        let mut mounts = Mounts::new();
-        for name in names {
-            let identity = directory_identity(state, &name)
-                .await
-                .with_context(|| format!("Media mount is unavailable: {}", mount_label(&name)))?;
-            mounts.insert(name, identity);
-        }
-        Ok(mounts)
-    })
-    .await
-    .context("Checking media mounts timed out")?
-}
-
-fn mount_label(name: &str) -> &str {
-    if name.is_empty() {
-        "/media/originals"
-    } else {
-        name
-    }
-}
-
-fn verify_mounts(expected: &Mounts, mounts: &Mounts) -> Result<()> {
-    for (name, identity) in expected {
-        let actual = mounts
-            .get(name)
-            .with_context(|| format!("Media mount is unavailable: {}", mount_label(name)))?;
-        ensure!(
-            actual == identity,
-            "Media mount has changed: {}",
-            mount_label(name)
-        );
-    }
-    Ok(())
-}
-
-async fn check_mounts(state: &State, expected: &Mounts) -> Result<Mounts> {
-    let mounts = discover_mounts(state).await?;
-    verify_mounts(expected, &mounts)?;
-    Ok(mounts)
-}
-
-async fn cached_discover_mounts(state: &State) -> Result<Mounts> {
-    if let Some(result) = state.mounts.mounts.fresh() {
-        return result.map_err(anyhow::Error::msg);
-    }
-    let _flight = state.mounts.mounts.flight.lock().await;
-    if let Some(result) = state.mounts.mounts.fresh() {
-        return result.map_err(anyhow::Error::msg);
-    }
-    let result = discover_mounts(state).await;
-    state.mounts.mounts.store(
-        result
-            .as_ref()
-            .map(Clone::clone)
-            .map_err(|error| format!("{error:#}")),
-    );
-    result
-}
-
-async fn cached_check_mounts(state: &State, expected: &Mounts) -> Result<Mounts> {
-    let mounts = cached_discover_mounts(state).await?;
-    verify_mounts(expected, &mounts)?;
-    Ok(mounts)
-}
-
-async fn configured_mounts<'e>(
-    db: impl sqlx::PgExecutor<'e>,
-) -> sqlx::Result<Option<Json<Mounts>>> {
-    sqlx::query_scalar!("SELECT mounts AS \"mounts: Json<Mounts>\" FROM gallery_setup",)
-        .fetch_optional(db)
-        .await
-}
-
-pub async fn check_media_source(state: &State, path: &str) -> Result<()> {
-    let name = path.split('/').next().unwrap_or_default().to_owned();
-    let slot = {
-        let mut media = state
-            .mounts
-            .media
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        media.entry(name).or_default().clone()
-    };
-    if let Some(result) = slot.fresh() {
-        return result.map_err(anyhow::Error::msg);
-    }
-    let _flight = slot.flight.lock().await;
-    if let Some(result) = slot.fresh() {
-        return result.map_err(anyhow::Error::msg);
-    }
-    let result = check_media_source_live(state, path).await;
-    slot.store(
-        result
-            .as_ref()
-            .map(|_| ())
-            .map_err(|error| format!("{error:#}")),
-    );
-    result
-}
-
-pub async fn check_media_source_live(state: &State, path: &str) -> Result<()> {
-    let first = path.split('/').next().unwrap_or_default();
-    // The mount keys are verified by the WHERE clauses, so the identities
-    // are never NULL and the COALESCE only satisfies compile-time checks.
-    let mount = sqlx::query!(
-        "SELECT '' AS \"name!\", COALESCE(mounts->>'' ,'') AS \"identity!\" FROM gallery_setup WHERE mounts ? ''
-         UNION ALL SELECT $1, COALESCE(mounts->>$1,'') FROM gallery_setup WHERE mounts ? $1",
-        first
-    )
-    .fetch_optional(&state.db)
-    .await?;
-    let mount = mount.context("Media mount has not been verified by a scan")?;
-    let (name, expected) = (mount.name, mount.identity);
-    let actual = timeout(Duration::from_secs(5), directory_identity(state, &name))
-        .await
-        .context("Checking the media mount timed out")??;
-    ensure!(
-        actual == expected,
-        "Media mount has changed: {}",
-        mount_label(&name)
-    );
-    Ok(())
-}
 
 pub async fn is_configured<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<bool> {
     sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM gallery_setup) AS \"configured!\"")
@@ -305,16 +42,6 @@ async fn is_due<'e>(db: impl sqlx::PgExecutor<'e>, interval: Duration) -> sqlx::
     )
     .fetch_one(db)
     .await
-}
-
-pub async fn setup_mounts(state: &State) -> Result<Mounts> {
-    let expected = configured_mounts(&state.db)
-        .await?
-        .map(|mounts| mounts.0)
-        .unwrap_or_default();
-    let result = check_mounts(state, &expected).await;
-    state.mounts.invalidate();
-    result
 }
 
 pub async fn complete_setup(state: &State, mounts: &Mounts) -> sqlx::Result<()> {
@@ -558,12 +285,12 @@ async fn publish_lua_covers(
     Ok(())
 }
 
-struct FileEntry {
-    path: String,
-    name: String,
-    kind: &'static str,
-    bytes: i64,
-    modified: i64,
+pub(crate) struct FileEntry {
+    pub(crate) path: String,
+    pub(crate) name: String,
+    pub(crate) kind: &'static str,
+    pub(crate) bytes: i64,
+    pub(crate) modified: i64,
     lua_tags: Option<Vec<Tag>>,
 }
 
@@ -738,49 +465,7 @@ async fn flush(
     if files.is_empty() {
         return Ok(());
     }
-    let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
-    let names: Vec<String> = files.iter().map(|file| file.name.clone()).collect();
-    let kinds: Vec<String> = files.iter().map(|file| file.kind.to_string()).collect();
-    let sizes: Vec<_> = files.iter().map(|file| file.bytes).collect();
-    let keys: Vec<_> = files
-        .iter()
-        .map(|file| crate::filename::sort_key(&file.name))
-        .collect();
-    let times: Vec<_> = files.iter().map(|file| file.modified).collect();
-    sqlx::query!(
-        "WITH imported AS (
-           INSERT INTO media(path,name,kind,size,modified_ns,filename_order,person_id,album_id,last_scan)
-           SELECT path,name,kind,size,mtime,filename_order,$7,$8,$9
-           FROM unnest($1::text[],$2::text[],$3::text[],$4::bigint[],$5::bigint[],$6::bytea[]) AS source(path,name,kind,size,mtime,filename_order)
-           ON CONFLICT(path) DO UPDATE SET
-             version=media.version+CASE WHEN (media.size,media.modified_ns)<>(excluded.size,excluded.modified_ns) THEN 1 ELSE 0 END,
-             video_metadata=CASE WHEN (media.size,media.modified_ns)<>(excluded.size,excluded.modified_ns)
-                                 THEN NULL ELSE media.video_metadata END,
-             size=excluded.size, modified_ns=excluded.modified_ns, last_scan=excluded.last_scan, available=true
-           RETURNING id,version,kind
-         ), memberships AS (
-           INSERT INTO media_tags(media_id,tag_id,imported)
-           SELECT id,t.tag,true FROM imported CROSS JOIN (VALUES ($7::bigint),($8::bigint)) t(tag)
-           WHERE t.tag IS NOT NULL ON CONFLICT DO NOTHING
-         ), obsolete AS (
-           DELETE FROM previews p USING imported i WHERE p.media_id=i.id AND p.version<>i.version
-         )
-         INSERT INTO previews (media_id,version,variant)
-         SELECT id,version,CASE WHEN kind='video' THEN 'video-start' ELSE 'grid' END FROM imported i
-         WHERE NOT EXISTS (SELECT 1 FROM media m WHERE m.id=i.id AND m.version=i.version)
-         ON CONFLICT DO NOTHING",
-        &paths,
-        &names,
-        &kinds,
-        &sizes,
-        &times,
-        &keys,
-        person,
-        album,
-        scan
-    )
-    .execute(&mut *connection)
-    .await?;
+    media::reconcile_scan_batch(connection, scan, person, album, files).await?;
     if files[0].lua_tags.is_some() {
         apply_lua_tags(connection, scan, files).await?;
     }
@@ -857,23 +542,6 @@ async fn apply_lua_tags(
     Ok(())
 }
 
-pub async fn safe_path(state: &State, relative: &str) -> Result<std::path::PathBuf> {
-    // Clone the shared source root into a mutable PathBuf so each validated
-    // relative component can be pushed and returned.
-    let mut path = state.settings.source.clone();
-    for component in Path::new(relative).components() {
-        let Component::Normal(name) = component else {
-            anyhow::bail!("Invalid relative media path")
-        };
-        path.push(name);
-        ensure!(
-            !fs::symlink_metadata(&path).await?.is_symlink(),
-            "Symbolic link in media path"
-        );
-    }
-    Ok(path)
-}
-
 pub async fn status(state: &State) -> Result<serde_json::Value> {
     let row =
         sqlx::query!("SELECT id,state,files,directories,error FROM scans ORDER BY id DESC LIMIT 1")
@@ -900,22 +568,7 @@ pub async fn status(state: &State) -> Result<serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{kind, mount_names};
-    use std::path::Path;
-
-    #[test]
-    fn finds_only_direct_mounts_and_decodes_mountinfo_paths() {
-        let mounts = br"10 1 0:1 / /media/originals ro - ext4 /dev/one ro
-11 10 0:2 / /media/originals/m1 ro - ext4 /dev/one ro
-12 10 0:3 / /media/originals/with\040space\011tab\012line\134slash ro - ext4 /dev/two ro
-13 11 0:4 / /media/originals/m1/nested ro - ext4 /dev/three ro
-14 1 0:2 / /media/originals-other/m2 ro - ext4 /dev/one ro
-15 10 0:5 / /media/originals/m1 ro - ext4 /dev/four ro";
-        assert_eq!(
-            mount_names(mounts, Path::new("/media/originals")),
-            ["m1", "with space\ttab\nline\\slash"]
-        );
-    }
+    use super::kind;
 
     #[test]
     fn classifies_supported_extensions_case_insensitively() {
