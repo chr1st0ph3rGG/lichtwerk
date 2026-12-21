@@ -161,6 +161,18 @@ pub async fn is_configured<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<bo
         .await
 }
 
+async fn is_due<'e>(db: impl sqlx::PgExecutor<'e>, interval: Duration) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM scans WHERE state IN ('queued','running'))
+          OR ($1::double precision > 0 AND COALESCE(
+               (SELECT EXTRACT(epoch FROM now() - max(finished_at))::double precision FROM scans),
+               $1) >= $1)",
+    )
+    .bind(interval.as_secs_f64())
+    .fetch_one(db)
+    .await
+}
+
 pub async fn setup_mounts(state: &State) -> Result<Mounts> {
     let expected = configured_mounts(&state.db)
         .await?
@@ -206,6 +218,13 @@ pub async fn run(state: State) -> Result<()> {
 
 async fn tick(state: &State) -> Result<()> {
     if !is_configured(&state.db).await? {
+        return Ok(());
+    }
+    // Check for pending work over the pool before detaching: a detached
+    // connection is closed afterwards to release the advisory lock, so
+    // probing the lock on every tick would force the pool to rebuild a
+    // connection every two seconds even while idle.
+    if !is_due(&state.db, state.settings.scan_interval).await? {
         return Ok(());
     }
     let mut connection = state.db.acquire().await?.detach();
