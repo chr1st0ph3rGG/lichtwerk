@@ -1,5 +1,5 @@
 use super::{queue, tick};
-use crate::{Settings, State, catalog, http, tag_media};
+use crate::{Settings, State, auth, catalog, http, tag_media};
 use anyhow::Result;
 use axum::{
     body::{Body, to_bytes},
@@ -7,7 +7,6 @@ use axum::{
     response::Response,
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 use tower::ServiceExt;
@@ -35,6 +34,7 @@ impl Gallery {
     pub(crate) async fn unconfigured(db: PgPool) -> Result<Self> {
         let root = std::env::temp_dir().join(format!("lichtwerk-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
+        let password = uuid::Uuid::new_v4().to_string();
         let state = State {
             db,
             mounts: Default::default(),
@@ -44,7 +44,7 @@ impl Gallery {
                 cache: root.join("cache"),
                 cache_bytes: 1024 * 1024,
                 web: root.join("web"),
-                password: Some(Sha256::digest(b"test-password").into()),
+                password: Some(auth::hash_password(&password)?),
                 secure_cookie: true,
                 scan_interval: Duration::ZERO,
                 tag_script: None,
@@ -71,7 +71,7 @@ impl Gallery {
             fs::write(source.join(file), b"0123456789")?;
         }
         let login = gallery
-            .post("/api/login", json!({"password":"test-password"}))
+            .post("/api/login", json!({"password":password}))
             .await?;
         assert_eq!(login.status(), 200);
         gallery.cookie = login.headers()["set-cookie"]

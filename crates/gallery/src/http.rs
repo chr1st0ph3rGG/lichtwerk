@@ -1,4 +1,4 @@
-use crate::{State, catalog, media, scan, tag_media};
+use crate::{State, auth, catalog, media, scan, tag_media};
 use anyhow::Result;
 use axum::{
     Json, Router,
@@ -11,20 +11,18 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::time::Duration;
-use subtle::ConstantTimeEq;
 use tower::ServiceExt;
 use tower_http::{
     services::{ServeDir, ServeFile},
     trace::TraceLayer,
 };
-use uuid::Uuid;
 
-const SESSION: &str = "gallery_session";
-
-struct Error(StatusCode, &'static str, &'static str);
-type Api<T> = std::result::Result<T, Error>;
+pub(super) struct Error(
+    pub(super) StatusCode,
+    pub(super) &'static str,
+    pub(super) &'static str,
+);
+pub(super) type Api<T> = std::result::Result<T, Error>;
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -47,7 +45,7 @@ impl From<sqlx::Error> for Error {
     }
 }
 
-fn internal(error: impl std::fmt::Display) -> Error {
+pub(super) fn internal(error: impl std::fmt::Display) -> Error {
     tracing::error!(%error, "HTTP request failed");
     Error(
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -102,8 +100,8 @@ fn narrow<T>(
 
 pub(crate) fn router(state: State) -> Router {
     let protected = Router::new()
-        .route("/session", get(session))
-        .route("/logout", post(logout))
+        .route("/session", get(auth::session))
+        .route("/logout", post(auth::logout))
         .route("/media", get(list_media))
         .route("/media/labels", post(bulk_labels))
         .route("/albums", get(list_albums))
@@ -124,9 +122,12 @@ pub(crate) fn router(state: State) -> Router {
         .route("/original/{id}", get(original))
         // Clone the cheap Arc/PgPool-backed State handle because the auth
         // middleware and the router each take ownership of State.
-        .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::authenticate,
+        ));
     let api = protected
-        .route("/login", post(login))
+        .route("/login", post(auth::login))
         .fallback(|| async { missing() })
         .layer(middleware::from_fn(protect_writes));
     let assets = ServeDir::new(&state.settings.web)
@@ -166,126 +167,6 @@ async fn protect_writes(request: Request, next: Next) -> Api<Response> {
         .entry(header::CACHE_CONTROL)
         .or_insert(HeaderValue::from_static("private, no-store"));
     Ok(response)
-}
-
-fn session_token(request: &Request) -> Option<&str> {
-    request
-        .headers()
-        .get(header::COOKIE)?
-        .to_str()
-        .ok()?
-        .split(';')
-        .filter_map(|part| part.trim().split_once('='))
-        .find_map(|(name, token)| (name == SESSION && token.len() == 64).then_some(token))
-}
-
-async fn authenticate(
-    AppState(state): AppState<State>,
-    request: Request,
-    next: Next,
-) -> Api<Response> {
-    if state.settings.password.is_none() {
-        return Ok(next.run(request).await);
-    }
-    let denied = || {
-        Error(
-            StatusCode::UNAUTHORIZED,
-            "sign_in_required",
-            "Sign in to continue",
-        )
-    };
-    let token = session_token(&request).ok_or_else(denied)?;
-    let digest = Sha256::digest(token.as_bytes()).to_vec();
-    // The database reports EXISTS as nullable, so a NULL result counts as invalid.
-    let valid = sqlx::query_scalar!(
-        "SELECT EXISTS(SELECT 1 FROM sessions WHERE token=$1 AND expires_at>now())",
-        digest
-    )
-    .fetch_one(&state.db)
-    .await?
-    .unwrap_or(false);
-    if !valid {
-        return Err(denied());
-    }
-    Ok(next.run(request).await)
-}
-
-#[derive(Deserialize)]
-struct Credentials {
-    password: String,
-}
-
-fn cookie(token: &str, seconds: u32, secure: bool) -> Api<HeaderValue> {
-    let secure = if secure { "; Secure" } else { "" };
-    HeaderValue::from_str(&format!(
-        "{SESSION}={token}; Path=/; Max-Age={seconds}; HttpOnly; SameSite=Strict{secure}"
-    ))
-    .map_err(internal)
-}
-
-async fn login(
-    AppState(state): AppState<State>,
-    Json(credentials): Json<Credentials>,
-) -> Api<Response> {
-    let Some(password) = state.settings.password.as_ref() else {
-        return Ok(session_body(false).into_response());
-    };
-    let digest = Sha256::digest(credentials.password.as_bytes());
-    if !bool::from(digest.as_slice().ct_eq(password)) {
-        tokio::time::sleep(Duration::from_millis(650)).await;
-        return Err(Error(
-            StatusCode::UNAUTHORIZED,
-            "invalid_password",
-            "Incorrect password",
-        ));
-    }
-    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let digest = Sha256::digest(token.as_bytes()).to_vec();
-    sqlx::query!(
-        "WITH expired AS (DELETE FROM sessions WHERE expires_at<=now())
-         INSERT INTO sessions(token,expires_at) VALUES($1,now()+interval '7 days')",
-        digest
-    )
-    .execute(&state.db)
-    .await?;
-    Ok((
-        [(
-            header::SET_COOKIE,
-            cookie(&token, 604800, state.settings.secure_cookie)?,
-        )],
-        session_body(true),
-    )
-        .into_response())
-}
-
-fn session_body(auth_required: bool) -> Json<Value> {
-    Json(json!({"authenticated":true,"auth_required":auth_required}))
-}
-
-async fn session(AppState(state): AppState<State>) -> Json<Value> {
-    session_body(state.settings.password.is_some())
-}
-
-async fn logout(AppState(state): AppState<State>, request: Request) -> Api<Response> {
-    if state.settings.password.is_none() {
-        return Ok(session_body(false).into_response());
-    }
-    if let Some(token) = session_token(&request) {
-        sqlx::query!(
-            "DELETE FROM sessions WHERE token=$1",
-            Sha256::digest(token.as_bytes()).to_vec()
-        )
-        .execute(&state.db)
-        .await?;
-    }
-    Ok((
-        [(
-            header::SET_COOKIE,
-            cookie("", 0, state.settings.secure_cookie)?,
-        )],
-        Json(json!({"authenticated":false})),
-    )
-        .into_response())
 }
 
 async fn list_media(
@@ -529,25 +410,11 @@ async fn start_scan(AppState(state): AppState<State>) -> Api<Json<Value>> {
 }
 
 async fn failures(AppState(state): AppState<State>) -> Api<Json<Value>> {
-    let rows = sqlx::query!(
-        "SELECT m.name,p.variant,p.error FROM previews p JOIN media m ON m.id=p.media_id AND m.available
-         WHERE p.attempts>=3 ORDER BY p.next_at DESC LIMIT 50"
-    )
-    .fetch_all(&state.db)
-    .await?;
-    let entries: Vec<(String, String, Option<String>)> = rows
-        .into_iter()
-        .map(|row| (row.name, row.variant, row.error))
-        .collect();
-    Ok(Json(json!(entries)))
+    Ok(Json(json!(media::failures(&state).await?)))
 }
 
 async fn retry_previews(AppState(state): AppState<State>) -> Api<Json<Value>> {
-    let updated =
-        sqlx::query!("UPDATE previews SET attempts=0,next_at=now(),error=NULL WHERE attempts>=3")
-            .execute(&state.db)
-            .await?
-            .rows_affected();
+    let updated = media::retry_previews(&state).await?;
     Ok(Json(json!({ "queued": updated })))
 }
 

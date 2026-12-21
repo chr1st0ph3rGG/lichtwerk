@@ -1,3 +1,4 @@
+mod auth;
 mod catalog;
 mod filename;
 mod http;
@@ -6,7 +7,7 @@ mod scan;
 mod tag_media;
 
 use anyhow::{Context, Result};
-use sha2::{Digest, Sha256};
+use argon2::password_hash::PasswordHashString;
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -27,7 +28,7 @@ struct Settings {
     cache: PathBuf,
     cache_bytes: u64,
     web: PathBuf,
-    password: Option<[u8; 32]>,
+    password: Option<PasswordHashString>,
     secure_cookie: bool,
     scan_interval: Duration,
     tag_script: Option<PathBuf>,
@@ -64,7 +65,7 @@ async fn start(role: &str, read: impl Fn(&str) -> Result<String, env::VarError>)
     };
     sqlx::migrate!().run(&db).await?;
     let password = match read("GALLERY_ADMIN_PASSWORD") {
-        Ok(value) if !value.is_empty() => Some(Sha256::digest(value.as_bytes()).into()),
+        Ok(value) if !value.is_empty() => Some(auth::hash_password(&value)?),
         Ok(_) | Err(env::VarError::NotPresent) => None,
         Err(error) => return Err(error).context("Could not read GALLERY_ADMIN_PASSWORD"),
     };

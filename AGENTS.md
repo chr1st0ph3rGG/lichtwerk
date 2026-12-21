@@ -6,12 +6,13 @@ Lichtwerk is a self-hosted media gallery. Rust owns the API, scanner, and previe
 
 - `Cargo.toml` and `crates/gallery/Cargo.toml` define the Cargo workspace, crate layout, and declared Rust dependencies.
 - `crates/gallery/src/main.rs` configures the `web`, `indexer`, and `worker` roles.
-- `crates/gallery/src/catalog.rs` owns queries, pagination, tags, and assignments. Database migrations live in `crates/gallery/migrations/`.
+- `crates/gallery/src/catalog/` owns catalog queries and pagination. The `media`, `albums`, `directory`, and `labels` modules cover media listings, album listings, the tag directory, and tag assignments. Database migrations live in `crates/gallery/migrations/`.
 - `crates/gallery/src/filename.rs` owns number-aware filename sort keys.
 - `crates/gallery/src/tag_media.rs` owns tag covers and manual tag gallery ordering.
-- `crates/gallery/src/scan.rs` owns source validation, scan recovery, and file reconciliation.
+- `crates/gallery/src/scan.rs` owns scan scheduling, recovery, and traversal. `crates/gallery/src/scan/source.rs` owns source and mount validation.
 - `crates/gallery/src/media.rs` owns preview jobs, preview versions, and the cache.
-- `crates/gallery/src/http.rs` owns authentication, API responses, and original-file streaming.
+- `crates/gallery/src/auth.rs` owns login, logout, and session validation.
+- `crates/gallery/src/http.rs` owns routing, API responses, and original-file streaming.
 - `web/src/` contains the Svelte interface. Put UI copy and accessibility labels in `web/src/locales/en.js`. Write documentation and operator diagnostics in English.
 - `docs/superpowers/specs/2026-12-18-lichtwerk-design.md` documents the system architecture and design decisions.
 

@@ -1,0 +1,245 @@
+mod albums;
+mod directory;
+mod labels;
+mod media;
+
+use base64::Engine as _;
+use serde::{Deserialize, Serialize, de::Error as _};
+use sqlx::{Postgres, QueryBuilder};
+
+pub use albums::{Album, albums};
+pub use directory::{
+    DirectoryEntry, Options, Term, create_person, create_tag, describe, directory, get_tag,
+    normalize_description, options, tag_parts,
+};
+pub use labels::{Label, Labels, Target, bulk_label, label, labels};
+pub use media::{Asset, media};
+
+/// Position where a paged list continues. Each list kind emits and accepts
+/// only its own cursor variants; on the API the cursor travels as URL-safe
+/// base64 so callers treat it as an opaque string instead of a signed id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cursor {
+    /// An album card of the album overview, addressed by its tag id.
+    Album(i64),
+    /// A standalone video card of the album overview, addressed by its media id.
+    Video(i64),
+    /// A row of the media list, addressed by its media id.
+    Media(i64),
+    /// A row of the tag directory, addressed by its tag id.
+    Tag(i64),
+}
+
+impl Cursor {
+    const fn kind(self) -> char {
+        match self {
+            Self::Album(_) => 'a',
+            Self::Video(_) => 'v',
+            Self::Media(_) => 'm',
+            Self::Tag(_) => 't',
+        }
+    }
+
+    const fn id(self) -> i64 {
+        match self {
+            Self::Album(id) | Self::Video(id) | Self::Media(id) | Self::Tag(id) => id,
+        }
+    }
+
+    /// Encodes the cursor as URL-safe unpadded base64 of a kind letter plus
+    /// the row id, for example `a42` for album 42.
+    pub fn encode(self) -> String {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!(
+            "{}{}",
+            self.kind(),
+            self.id()
+        ))
+    }
+
+    /// Reverses [`Self::encode`], rejecting anything that is not a cursor
+    /// this API issued.
+    pub fn decode(value: &str) -> Option<Self> {
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(value)
+            .ok()?;
+        let text = std::str::from_utf8(&bytes).ok()?;
+        let mut chars = text.chars();
+        let kind = chars.next()?;
+        let id = chars.as_str().parse().ok()?;
+        match kind {
+            'a' => Some(Self::Album(id)),
+            'v' => Some(Self::Video(id)),
+            'm' => Some(Self::Media(id)),
+            't' => Some(Self::Tag(id)),
+            _ => None,
+        }
+    }
+
+    /// Media id for [`Self::Media`] cursors; other kinds belong to other lists.
+    pub fn media_id(self) -> Option<i64> {
+        match self {
+            Self::Media(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Tag id for [`Self::Tag`] cursors; other kinds belong to other lists.
+    pub fn tag_id(self) -> Option<i64> {
+        match self {
+            Self::Tag(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Passes album overview cursors through and rejects other kinds.
+    pub fn into_album_page(self) -> Option<Self> {
+        matches!(self, Self::Album(_) | Self::Video(_)).then_some(self)
+    }
+}
+
+impl Serialize for Cursor {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.encode())
+    }
+}
+
+impl<'de> Deserialize<'de> for Cursor {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Self::decode(&value).ok_or_else(|| D::Error::custom("invalid page cursor"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sort {
+    NameAsc,
+    NameDesc,
+    DateAsc,
+    DateDesc,
+}
+
+impl Sort {
+    fn by_name(self) -> bool {
+        matches!(self, Self::NameAsc | Self::NameDesc)
+    }
+
+    fn direction(self) -> &'static str {
+        match self {
+            Self::NameAsc | Self::DateAsc => " ASC",
+            Self::NameDesc | Self::DateDesc => " DESC",
+        }
+    }
+
+    fn after(self) -> &'static str {
+        match self {
+            Self::NameAsc | Self::DateAsc => ">",
+            Self::NameDesc | Self::DateDesc => "<",
+        }
+    }
+
+    fn order(self, builder: &mut QueryBuilder<'_, Postgres>, columns: &[&str]) {
+        let mut separated = builder.push(" ORDER BY ").separated(",");
+        for column in columns {
+            separated.push(*column).push_unseparated(self.direction());
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct Filter {
+    pub before: Option<Cursor>,
+    pub sort: Option<Sort>,
+    pub person: Option<i64>,
+    pub album: Option<i64>,
+    pub gallery: Option<i64>,
+    pub kind: Option<String>,
+    pub tags: Option<String>,
+    pub q: Option<String>,
+    pub scope: Option<String>,
+    pub initial: Option<char>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Serialize)]
+pub struct Page<T> {
+    items: Vec<T>,
+    next: Option<Cursor>,
+}
+
+fn add_filters(builder: &mut QueryBuilder<'_, Postgres>, filter: &Filter, target: Target) {
+    let (_, owner, links) = target.relations();
+    if let Some(text) = filter.q.as_deref().filter(|text| !text.trim().is_empty()) {
+        builder.push(" AND a.name ILIKE ").push_bind(pattern(text));
+    }
+    let selected = filter
+        .tags
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .take(12)
+        .filter_map(|id| id.parse::<i64>().ok());
+    for id in filter.person.into_iter().chain(selected) {
+        builder
+            .push(format!(
+                " AND a.id IN (SELECT {owner} FROM {links} WHERE tag_id="
+            ))
+            .push_bind(id)
+            .push(")");
+    }
+}
+
+fn pattern(text: &str) -> String {
+    format!(
+        "%{}%",
+        text.trim()
+            .chars()
+            .take(120)
+            .collect::<String>()
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cursor;
+    use base64::Engine as _;
+
+    #[test]
+    fn cursors_round_trip_through_url_safe_base64() {
+        for cursor in [
+            Cursor::Album(42),
+            Cursor::Video(i64::MAX),
+            Cursor::Media(1),
+            Cursor::Tag(1234567890),
+        ] {
+            let encoded = cursor.encode();
+            assert_eq!(Cursor::decode(&encoded), Some(cursor), "{encoded:?}");
+            assert!(
+                encoded
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+                "{encoded:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_cursor_values_the_api_never_issues() {
+        let encoded = |text: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text);
+        for value in [
+            String::new(),
+            "!!!".into(),
+            "42".into(),
+            encoded(""),
+            encoded("42"),
+            encoded("x1"),
+            encoded("media"),
+            encoded("a9223372036854775808"),
+        ] {
+            assert_eq!(Cursor::decode(&value), None, "{value:?}");
+        }
+    }
+}
