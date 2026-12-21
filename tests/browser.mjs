@@ -40,7 +40,11 @@ try {
   await tagSelect.waitFor();
   const choices = await tagSelect.locator('option').allTextContents();
   assert.ok(choices.includes('Browser-Test'));
-  assert.ok(choices.includes('person::Person A'));
+  assert.ok(choices.includes('Person A'));
+  assert.deepEqual(
+    await tagSelect.locator('optgroup[label="Person"] option').allTextContents(),
+    ['Person A'],
+  );
   assert.ok(!choices.includes('Batch existing'));
   await tagSelect.selectOption({ label: 'Browser-Test' });
   const coverResponse = page.waitForResponse(response => response.request().method() === 'POST'
