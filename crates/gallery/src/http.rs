@@ -36,7 +36,7 @@ impl IntoResponse for Error {
 impl From<sqlx::Error> for Error {
     fn from(error: sqlx::Error) -> Self {
         match error {
-            sqlx::Error::RowNotFound => Self(StatusCode::NOT_FOUND, "not_found", "Entry not found"),
+            sqlx::Error::RowNotFound => missing(),
             sqlx::Error::Database(ref cause) if cause.is_foreign_key_violation() => Self(
                 StatusCode::BAD_REQUEST,
                 "invalid_assignment",
@@ -74,6 +74,18 @@ fn bad_cursor() -> Error {
         "invalid_cursor",
         "The page cursor does not belong to this list",
     )
+}
+
+fn invalid_tag() -> Error {
+    Error(
+        StatusCode::BAD_REQUEST,
+        "invalid_tag",
+        "Enter a tag name or namespace::name",
+    )
+}
+
+fn invalid_crop() -> Error {
+    Error(StatusCode::BAD_REQUEST, "invalid_cover", "Invalid crop")
 }
 
 /// Narrows the query cursor to the id its list accepts. A cursor issued by
@@ -331,11 +343,7 @@ async fn create_tag(
     AppState(state): AppState<State>,
     Json(input): Json<NewPerson>,
 ) -> Api<Json<catalog::Term>> {
-    let (namespace, name) = catalog::tag_parts(&input.name).ok_or(Error(
-        StatusCode::BAD_REQUEST,
-        "invalid_tag",
-        "Enter a tag name or namespace::name",
-    ))?;
+    let (namespace, name) = catalog::tag_parts(&input.name).ok_or_else(invalid_tag)?;
     Ok(Json(catalog::create_tag(&state, &namespace, name).await?))
 }
 
@@ -435,18 +443,14 @@ async fn save_tag_cover(
         .as_deref()
         .map(serde_json::from_str::<[u16; 4]>)
         .transpose()
-        .map_err(|_| Error(StatusCode::BAD_REQUEST, "invalid_cover", "Invalid crop"))?;
+        .map_err(|_| invalid_crop())?;
     if crop.is_some_and(|[x, y, width, height]| {
         width == 0
             || height == 0
             || u32::from(x) + u32::from(width) > 1000
             || u32::from(y) + u32::from(height) > 1000
     }) {
-        return Err(Error(
-            StatusCode::BAD_REQUEST,
-            "invalid_cover",
-            "Invalid crop",
-        ));
+        return Err(invalid_crop());
     }
     tag_media::save_cover(
         &state,
@@ -572,11 +576,7 @@ async fn label(
         .as_deref()
         .is_some_and(|tag| catalog::tag_parts(tag).is_none())
     {
-        return Err(Error(
-            StatusCode::BAD_REQUEST,
-            "invalid_tag",
-            "Enter a tag name or namespace::name",
-        ));
+        return Err(invalid_tag());
     }
     Ok(Json(
         catalog::label(&state, target(&kind)?, id, label).await?,
@@ -619,13 +619,7 @@ async fn bulk_labels(
     let new_tag = input
         .new_tag
         .as_deref()
-        .map(|name| {
-            catalog::tag_parts(name).ok_or(Error(
-                StatusCode::BAD_REQUEST,
-                "invalid_tag",
-                "Enter a tag name or namespace::name",
-            ))
-        })
+        .map(|name| catalog::tag_parts(name).ok_or_else(invalid_tag))
         .transpose()?;
     let changed = catalog::bulk_label(
         &state,
