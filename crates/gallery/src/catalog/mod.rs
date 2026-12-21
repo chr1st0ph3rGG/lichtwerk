@@ -8,7 +8,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize, de::Error as _};
 use sqlx::{Postgres, QueryBuilder};
 
-pub use albums::{Album, albums};
+pub use albums::{Album, AlbumTagGroup, album_tags, albums};
 pub use directory::{
     DirectoryEntry, Options, Term, create_person, create_tag, describe, directory, get_tag,
     normalize_description, options, tag_parts,

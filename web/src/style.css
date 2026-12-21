@@ -223,6 +223,11 @@ select, .editor-row input, .editor-search, .login-card input { padding: 8px 10px
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; min-height: 27px; border: 1px solid var(--line); border-radius: 20px; background: var(--wash-2); font-size: 12px; overflow-wrap: anywhere; }
 .chip.chosen, button.chip:hover { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent-line); }
 .chip button { display: grid; place-items: center; border: 0; background: transparent; padding: 1px; }
+.chip .chip-link { display: inline; place-items: normal; padding: 0; font: inherit; text-align: left; }
+.chip .chip-link:hover { color: var(--accent-ink); text-decoration: underline; }
+.album-tags { display: grid; gap: 7px; margin-top: 12px; }
+.album-tag-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.album-tag-label { color: var(--muted); font-size: 12px; font-weight: 650; }
 .selected-filters { margin: 0 0 12px; }
 .gallery-grid { display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); gap: 0 16px; grid-auto-rows: var(--row-height); }
 .media-card {

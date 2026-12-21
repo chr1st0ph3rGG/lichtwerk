@@ -2,7 +2,7 @@
   import { text, format } from './i18n.js';
   import { api } from './api.svelte.js';
   import { Plus, X } from 'lucide-svelte';
-  let { target, id, people, allTags, onupdate } = $props();
+  let { target, id, people, allTags, onupdate, onopen } = $props();
   let labels = $state(null);
   let tag = $state('');
   let person = $state('');
@@ -64,9 +64,9 @@
   <section class="label-section">
     <h3>{text.people}</h3>
     <div class="chips">
-      {#if labels.inferred_person}<span class="chip" title={text.importedPerson}>{labels.inferred_person.name}</span>{/if}
+      {#if labels.inferred_person}<span class="chip" title={text.importedPerson}><button class="chip-link" onclick={() => onopen?.(labels.inferred_person)}>{labels.inferred_person.name}</button></span>{/if}
       {#each labels.people as entry (entry.id)}
-        <span class="chip">{entry.name}<button disabled={busy} aria-label={format(text.removePerson, { name: entry.name })} onclick={() => save({person_id: entry.id, remove: true})}><X size={13} /></button></span>
+        <span class="chip"><button class="chip-link" onclick={() => onopen?.(entry)}>{entry.name}</button><button disabled={busy} aria-label={format(text.removePerson, { name: entry.name })} onclick={() => save({person_id: entry.id, remove: true})}><X size={13} /></button></span>
       {/each}
     </div>
     <input class="editor-search" type="search" placeholder={text.searchPeople} aria-label={text.searchPeople} bind:value={personSearch} />
@@ -90,7 +90,7 @@
       <div class="chips">
         {#each labels.tags as entry (entry.id)}
           <span class="chip" title={entry.imported ? text.importFolder : undefined}>
-            {entry.namespace ? entry.namespace + '::' : ''}{entry.name}
+            <button class="chip-link" onclick={() => onopen?.(entry)}>{entry.namespace ? entry.namespace + '::' : ''}{entry.name}</button>
             {#if !entry.imported}<button disabled={busy} aria-label={format(text.removeTag, { name: entry.name })} onclick={() => save({tag_id: entry.id, remove: true})}><X size={13} /></button>{/if}
           </span>
         {/each}

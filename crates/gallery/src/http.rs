@@ -118,6 +118,7 @@ pub(crate) fn router(state: State) -> Router {
         .route("/media", get(list_media))
         .route("/media/labels", post(bulk_labels))
         .route("/albums", get(list_albums))
+        .route("/albums/{id}/tags", get(album_tags))
         .route("/people", post(create_person))
         .route("/options", get(options))
         .route("/tags", get(list_tags).post(create_tag))
@@ -204,6 +205,13 @@ async fn list_tags(
 ) -> Api<Json<catalog::Page<catalog::DirectoryEntry>>> {
     let cursor = narrow(filter.cursor, catalog::Cursor::tag_id)?;
     Ok(Json(catalog::directory(&state, filter, cursor).await?))
+}
+
+async fn album_tags(
+    AppState(state): AppState<State>,
+    Path(id): Path<i64>,
+) -> Api<Json<Vec<catalog::AlbumTagGroup>>> {
+    Ok(Json(catalog::album_tags(&state, id).await?))
 }
 
 async fn options(
