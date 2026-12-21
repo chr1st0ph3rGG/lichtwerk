@@ -4,6 +4,7 @@
   import { Album, ArrowDown, ArrowLeft, ChevronRight, CircleAlert, Database, FolderOpen, Grid2X2, Images, LogOut, Menu, RefreshCw, Search, Settings, Settings2, Tag, Users, X } from 'lucide-svelte';
   import { api, session } from './api.svelte.js';
   import { peopleDirectory, resetPeopleDirectory } from './peopleDirectory.svelte.js';
+  import { profileView, resetProfileView } from './profileView.svelte.js';
   import { createGallery } from './gallery.svelte.js';
   import { createScanMonitor } from './scan.svelte.js';
   import { createSelection } from './selection.svelte.js';
@@ -89,6 +90,7 @@
     activeTag: () => activeTag,
     onReload: selection.clear,
     setError,
+    onProfileRestored: scroll => { tick().then(() => window.scrollTo(0, scroll)); },
   });
   const items = $derived(gallery.items);
   const next = $derived(gallery.next);
@@ -115,7 +117,10 @@
   }
 
   function goToParent() {
-    if (route.album !== null) navigate(route.person !== null ? pagePath({ page: 'people', id: route.person }) : '/albums');
+    if (route.album !== null) {
+      const returnUrl = route.person !== null && profileView.person === route.person ? profileView.url : '';
+      navigate(returnUrl || (route.person !== null ? pagePath({ page: 'people', id: route.person }) : '/albums'));
+    }
     else if (route.tag !== null) navigate('/tags');
     else if (route.person !== null) navigate('/people');
     window.scrollTo(0, 0);
@@ -207,6 +212,7 @@
     // Returning to All people from a profile keeps the saved directory state;
     // every other page navigation starts the people directory fresh.
     if (!(page === 'people' && destination === 'people')) resetPeopleDirectory();
+    resetProfileView();
     navigate('/' + destination);
     mobileMenu = false;
     error = '';
@@ -219,6 +225,7 @@
   }
 
   function switchProfileView(view) {
+    resetProfileView();
     patch({ view: view === 'media' ? 'media' : null, kind: null, q: null, tags: null, person: null });
   }
 
@@ -246,6 +253,7 @@
 
   function openProfile(person) {
     remember(person);
+    resetProfileView();
     if (route.page === 'people' && route.person === null) peopleDirectory.scroll = window.scrollY;
     else resetPeopleDirectory();
     navigate(pagePath({ page: 'people', id: person.id }));
@@ -255,6 +263,9 @@
   function open(item) {
     if (albumMode && !item.video) {
       remember(item);
+      if (page === 'people' && route.person !== null && route.album === null) {
+        gallery.rememberProfile(location.pathname + location.search, window.scrollY);
+      } else resetProfileView();
       navigate(page === 'albums' ? pagePath({ page: 'albums', id: item.id })
         : pagePath({ page: 'people', id: route.person, album: item.id }));
       window.scrollTo(0, 0);
@@ -289,6 +300,7 @@
 
   function openTags(tag) {
     remember(tag);
+    resetProfileView();
     navigate(pagePath({ page: 'tags', id: tag.id }));
     window.scrollTo(0, 0);
   }
@@ -301,6 +313,7 @@
     if (tag.namespace === 'person') openProfile(tag);
     else if (tag.namespace === 'album') {
       remember(tag);
+      resetProfileView();
       navigate(pagePath({ page: 'albums', id: tag.id }));
       window.scrollTo(0, 0);
     } else openTags(tag);
