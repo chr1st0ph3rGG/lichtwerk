@@ -294,6 +294,7 @@ test('shows grouped album tags below the photo count and opens a tag page', asyn
   expect(within(tags).queryByText('People')).toBeNull();
   expect(within(tags).getByText('theme')).toBeTruthy();
   expect(within(tags).getByRole('button', { name: 'Person Ada' })).toBeTruthy();
+  expect(within(tags).getByRole('button', { name: 'Travel' }).querySelector('svg.lucide-tag')).toBeTruthy();
 
   await user.click(within(tags).getByRole('button', { name: 'Travel', exact: true }));
   await screen.findByRole('heading', { name: 'Travel' });

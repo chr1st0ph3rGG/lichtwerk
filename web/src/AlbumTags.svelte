@@ -1,6 +1,7 @@
 <script>
   import { text } from './i18n.js';
   import { api } from './api.svelte.js';
+  import { Tag } from 'lucide-svelte';
   import TagLabel from './TagLabel.svelte';
   import { tagNamespaceStyle, tagTone } from './tagAppearance.js';
 
@@ -35,7 +36,7 @@
         <div class="chips">
           {#each group.tags as tag (tag.id)}
             <button class="chip" data-tag-tone={tagTone(group.namespace)} onclick={() => onopen(tag)}>
-              <TagLabel tag={tag} showNamespace={!label(group.namespace)} />
+              <TagLabel tag={tag} icon={Tag} showNamespace={!label(group.namespace)} />
             </button>
           {/each}
         </div>
