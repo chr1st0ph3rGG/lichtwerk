@@ -57,6 +57,7 @@ function mockGallery({ signedIn = true, setupComplete = true, sourceOnline = tru
       case '/api/tags':
         return Response.json({ items: [], next: null });
       default:
+        if (/^\/api\/albums\/\d+\/tags$/.test(pathname)) return Response.json([]);
         throw Error(`Unexpected request ${path}`);
     }
   });
@@ -264,6 +265,60 @@ test('records views in the history so the back button returns to the previous vi
   history.back();
   await screen.findByRole('heading', { name: 'Albums' });
   expect(location.pathname).toBe('/albums');
+});
+
+test('shows grouped album tags below the photo count and opens a tag page', async () => {
+  const travel = { id: 12, name: 'Travel', namespace: 'theme', description: null, source_path: null, manual_order: false };
+  const ada = { id: 11, name: 'Ada', namespace: 'person', description: null, source_path: null, manual_order: false };
+  const requests = mockGallery({ responses: {
+    '/api/tags/3': Response.json({ id: 3, name: 'Trip', namespace: 'album', media_count: 2, manual_order: false }),
+    '/api/tags/12': Response.json(travel),
+    '/api/albums/3/tags': Response.json([
+      { namespace: 'person', tags: [ada] },
+      { namespace: 'theme', tags: [travel] },
+    ]),
+  } });
+  const user = userEvent.setup();
+  navigate('/albums/3', { replace: true });
+  render(App);
+
+  const heading = await screen.findByRole('heading', { name: 'Trip' });
+  const count = await within(heading.parentElement).findByRole('img', { name: '2 photos' });
+  const tags = heading.parentElement.querySelector('.album-tags');
+  expect(tags).toBeTruthy();
+  expect(count.compareDocumentPosition(tags) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(requests.some(entry => entry.pathname === '/api/albums/3/tags')).toBe(true);
+  expect(within(tags).getByText('People')).toBeTruthy();
+  expect(within(tags).getByText('theme')).toBeTruthy();
+  expect(within(tags).getByRole('button', { name: 'Ada', exact: true })).toBeTruthy();
+
+  await user.click(within(tags).getByRole('button', { name: 'Travel', exact: true }));
+  await screen.findByRole('heading', { name: 'Travel' });
+  expect(location.pathname).toBe('/tags/12');
+});
+
+test('links tags in the single media view to their tag page', async () => {
+  const travel = { id: 12, name: 'Travel', namespace: 'theme', description: null, source_path: null, manual_order: false };
+  mockGallery({ responses: {
+    '/api/asset/8/label': Response.json({
+      inferred_person: null,
+      people: [],
+      tags: [{ id: 12, name: 'Travel', namespace: 'theme', imported: false }],
+    }),
+    '/api/tags/12': Response.json(travel),
+  } });
+  const user = userEvent.setup();
+  render(App);
+
+  await screen.findByRole('heading', { name: 'All media' });
+  await user.click(await screen.findByRole('button', { name: 'Open first.jpg' }));
+  const dialog = await screen.findByRole('dialog');
+  // jsdom reports a zero-sized dialog rect, so pointer events would count as outside.
+  await fireEvent.click(await within(dialog).findByRole('button', { name: 'theme::Travel' }));
+
+  await screen.findByRole('heading', { name: 'Travel' });
+  expect(location.pathname).toBe('/tags/12');
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 test('reports a shared link to a missing entry without loading the library', async () => {

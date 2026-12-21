@@ -590,6 +590,68 @@ async fn labels_on_albums_and_assets_are_independent(db: PgPool) -> Result<()> {
 }
 
 #[sqlx::test]
+async fn album_tags_group_photo_labels_without_album_memberships(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let album = g.album().await?;
+    let photo = g.id("2.jpg").await?;
+    let other = g.id("10.jpg").await?;
+    let theme = catalog::create_tag(&g.state, "theme", "Sunset").await?.id;
+    let person = catalog::create_person(&g.state, "Sam").await?.id;
+    assert_eq!(
+        g.post(
+            &format!("/api/asset/{photo}/label"),
+            json!({"tag_id":theme,"person_id":person})
+        )
+        .await?
+        .status(),
+        200
+    );
+    assert_eq!(
+        g.post(
+            &format!("/api/asset/{other}/label"),
+            json!({"tag_id":theme})
+        )
+        .await?
+        .status(),
+        200
+    );
+    let groups = g.get(&format!("/api/albums/{album}/tags")).await?;
+    fn names(group: &Value) -> Vec<&str> {
+        group["tags"]
+            .as_array()
+            .expect("group tags")
+            .iter()
+            .map(|tag| tag["name"].as_str().expect("tag name"))
+            .collect()
+    }
+    let groups = groups.as_array().expect("tag groups");
+    assert_eq!(groups[0]["namespace"], "person");
+    assert_eq!(names(&groups[0]), vec!["Ada", "Sam"]);
+    let sunset = groups
+        .iter()
+        .find(|group| group["namespace"] == "theme")
+        .expect("theme group");
+    assert_eq!(names(sunset), vec!["Sunset"]);
+    assert!(groups.iter().all(|group| {
+        group["namespace"] != "album"
+            && group["tags"]
+                .as_array()
+                .expect("group tags")
+                .iter()
+                .all(|tag| tag["id"] != album)
+    }));
+    let not_album = g
+        .request(
+            Request::get(format!("/api/albums/{person}/tags"))
+                .header("cookie", &g.cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(not_album.status(), 404);
+    Ok(())
+}
+
+#[sqlx::test]
 async fn standalone_videos_and_album_counts_use_the_catalog_memberships(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     fs::write(g.state.settings.source.join("Ada/Trip/3.mp4"), b"fixture")?;

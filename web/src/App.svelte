@@ -8,6 +8,7 @@
   import { createSelection } from './selection.svelte.js';
   import { route, navigate, pagePath, patch } from './router.svelte.js';
   import GalleryGrid from './GalleryGrid.svelte';
+  import AlbumTags from './AlbumTags.svelte';
   import SortSelect from './SortSelect.svelte';
   import IconCount from './IconCount.svelte';
   import BulkTagEditor from './BulkTagEditor.svelte';
@@ -104,7 +105,12 @@
   const displayedOptions = $derived(filterOptions ?? options);
 
   function remember(...tags) {
-    for (const tag of tags) if (tag) known[tag.id] = { ...known[tag.id], ...tag };
+    for (const tag of tags) {
+      if (!tag) continue;
+      const existing = known[tag.id];
+      // Label chips omit the term fields; keep the full term when one is known.
+      if ('manual_order' in tag || !('imported' in tag) || existing) known[tag.id] = { ...existing, ...tag };
+    }
   }
 
   function goToParent() {
@@ -415,6 +421,9 @@
         {#if album?.media_count != null}
           <p><IconCount icon={Images} labels={text.photoTotal} count={album.media_count} /></p>
         {/if}
+        {#if album}
+          <AlbumTags albumId={album.id} revision={scanRevision} onopen={openDirectoryTag} />
+        {/if}
         {#if activeTag?.description}<p class="tag-description">{activeTag.description}</p>{/if}
         {#if page === 'media'}<p>{text.mediaDescription}</p>{/if}
         {#if profile && route.album === null}
@@ -558,7 +567,7 @@
 
   {#if selected?.target === 'asset'}
     <MediaViewer item={selected} people={options.people} allTags={[...options.tags, ...options.albums]}
-      onupdate={refreshOptions} onclose={() => selected = null} onstep={stepMedia}
+      onupdate={refreshOptions} onclose={() => selected = null} onstep={stepMedia} onopen={openDirectoryTag}
       onthumbnail={item => thumbnailAsset = item}
       previous={mediaIndex > 0} next={mediaIndex >= 0 && (mediaIndex < viewerItems.length - 1 || !!next)} />
   {:else if selected}
@@ -573,7 +582,7 @@
             {#if selected.target === 'tag'}
               <TagEditor tag={selected} onupdate={updateTag} revision={coverRevision} />
             {:else}
-              <LabelEditor target={selected.target} id={selected.id} people={options.people} allTags={[...options.tags, ...options.albums]} onupdate={refreshOptions} />
+              <LabelEditor target={selected.target} id={selected.id} people={options.people} allTags={[...options.tags, ...options.albums]} onupdate={refreshOptions} onopen={openDirectoryTag} />
             {/if}
           {/key}
         </div>

@@ -1,4 +1,4 @@
-use super::{Asset, Cursor, Filter, Page, PageError, Sort, Target, add_filters};
+use super::{Asset, Cursor, Filter, Page, PageError, Sort, Target, Term, add_filters, get_tag};
 use crate::State;
 use serde::Serialize;
 use sqlx::{FromRow, Postgres, QueryBuilder, types::Json};
@@ -238,6 +238,53 @@ fn album_cursor<'a>(
         .push(",")
         .push_bind(cursor_id)
         .push(")");
+}
+
+#[derive(Serialize)]
+pub struct AlbumTagGroup {
+    namespace: String,
+    tags: Vec<Term>,
+}
+
+/// Tags assigned to the photos of an album, grouped by namespace. Album tags
+/// themselves are memberships rather than labels and stay out of the list.
+pub async fn album_tags(state: &State, id: i64) -> sqlx::Result<Vec<AlbumTagGroup>> {
+    if get_tag(state, id).await?.namespace != "album" {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    let tags: Vec<Term> = sqlx::query_as(
+        "SELECT t.id,t.name,t.namespace,COALESCE(t.description,t.lua_description) AS description,
+                t.source_path,t.manual_order
+         FROM media_tags album
+         JOIN media m ON m.id=album.media_id AND m.available AND m.kind='image'
+         JOIN media_tags r ON r.media_id=m.id
+         JOIN tags t ON t.id=r.tag_id
+         WHERE album.tag_id=$1 AND t.namespace<>'album'
+         GROUP BY t.id
+         ORDER BY t.namespace,t.name,t.id",
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?;
+    let mut groups: Vec<AlbumTagGroup> = Vec::new();
+    for tag in tags {
+        match groups
+            .iter_mut()
+            .find(|group| group.namespace == tag.namespace)
+        {
+            Some(group) => group.tags.push(tag),
+            None => groups.push(AlbumTagGroup {
+                namespace: tag.namespace.clone(),
+                tags: vec![tag],
+            }),
+        }
+    }
+    groups.sort_by_key(|group| match group.namespace.as_str() {
+        "person" => (0, String::new()),
+        "" => (1, String::new()),
+        namespace => (2, namespace.to_owned()),
+    });
+    Ok(groups)
 }
 
 pub(super) const ALBUM_PHOTOS: &str = "FROM media_tags r JOIN media m ON m.id=r.media_id
