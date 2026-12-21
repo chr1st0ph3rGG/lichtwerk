@@ -37,6 +37,7 @@ impl Gallery {
         fs::create_dir(&root)?;
         let state = State {
             db,
+            mounts: Default::default(),
             settings: Arc::new(Settings {
                 source: root.join("source"),
                 mountinfo: None,
