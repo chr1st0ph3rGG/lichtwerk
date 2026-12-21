@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { session } from '../src/api.svelte.js';
 import { navigate } from '../src/router.svelte.js';
@@ -22,12 +22,15 @@ beforeEach(() => {
   session.status = 'loading';
 });
 
+afterEach(() => vi.useRealTimers());
+
 function mockGallery({ signedIn = true, setupComplete = true, sourceOnline = true, authRequired = true,
   albums = [], responses = {} } = {}) {
   const requests = [];
   const fetch = vi.fn(async (path, init) => {
     const { pathname, searchParams } = new URL(path, 'http://localhost');
     requests.push({ pathname, searchParams, init });
+    if (typeof responses[pathname] === 'function') return responses[pathname]();
     if (responses[pathname]) return responses[pathname];
     switch (pathname) {
       case '/api/session':
@@ -276,4 +279,100 @@ test('reports a shared link to a missing entry without loading the library', asy
   await user.click(within(heading.closest('section')).getByRole('button', { name: 'Tags' }));
   await screen.findByRole('heading', { name: 'Tags' });
   expect(screen.queryByRole('heading', { name: 'Entry not found' })).toBeNull();
+});
+
+test('backs off idle status polling up to 30 seconds and stops on unmount', async () => {
+  vi.useFakeTimers();
+  const requests = mockGallery();
+  const count = () => requests.filter(entry => entry.pathname === '/api/status').length;
+  const app = render(App);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(count()).toBe(1);
+
+  for (const delay of [3500, 7000, 14000, 28000, 30000, 30000]) {
+    const before = count();
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(count()).toBe(before);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(count()).toBe(before + 1);
+  }
+
+  app.unmount();
+  const before = count();
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(count()).toBe(before);
+});
+
+test('waits for a slow status request and aborts it on unmount', async () => {
+  vi.useFakeTimers();
+  let respond;
+  const requests = mockGallery({ responses: {
+    '/api/status': () => new Promise(resolve => respond = resolve),
+  } });
+  const app = render(App);
+  await vi.advanceTimersByTimeAsync(30000);
+  const status = requests.filter(entry => entry.pathname === '/api/status');
+  expect(status).toHaveLength(1);
+  expect(status[0].init.signal.aborted).toBe(false);
+
+  app.unmount();
+  expect(status[0].init.signal.aborted).toBe(true);
+  respond(Response.json({ state: 'done', setup_complete: true }));
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(requests.filter(entry => entry.pathname === '/api/status')).toHaveLength(1);
+});
+
+test('refreshes immediately on import and scan start, then checks active scans every 3.5 seconds', async () => {
+  vi.useFakeTimers();
+  let state = 'done';
+  const requests = mockGallery({ responses: {
+    '/api/status': () => Response.json({ id: 2, state, setup_complete: true, source_online: true }),
+    '/api/failures': () => Response.json([]),
+    '/api/scan': () => {
+      state = 'queued';
+      return Response.json({ id: 2 });
+    },
+  } });
+  const count = path => requests.filter(entry => entry.pathname === '/api/' + path).length;
+  render(App);
+  await vi.advanceTimersByTimeAsync(24500);
+  expect(count('status')).toBe(4);
+  expect(count('failures')).toBe(0);
+
+  navigate('/import');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(count('status')).toBe(5);
+  expect(count('failures')).toBe(1);
+
+  const start = button('Start scan');
+  await fireEvent.click(start);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(count('scan')).toBe(1);
+  expect(count('status')).toBe(6);
+  expect(start.disabled).toBe(true);
+
+  state = 'running';
+  await vi.advanceTimersByTimeAsync(3500);
+  expect(count('status')).toBe(7);
+  state = 'done';
+  await vi.advanceTimersByTimeAsync(3500);
+  expect(count('status')).toBe(8);
+  expect(start.disabled).toBe(false);
+});
+
+test('reloads the gallery when a scan starts and finishes between status checks', async () => {
+  vi.useFakeTimers();
+  let id = 1;
+  const requests = mockGallery({ responses: {
+    '/api/status': () => Response.json({ id, state: 'done', setup_complete: true, source_online: true }),
+  } });
+  const count = path => requests.filter(entry => entry.pathname === '/api/' + path).length;
+  render(App);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(count('media')).toBe(1);
+
+  id = 2;
+  await vi.advanceTimersByTimeAsync(3500);
+  expect(count('media')).toBe(2);
+  expect(count('options')).toBe(2);
 });
