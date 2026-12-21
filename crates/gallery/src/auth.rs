@@ -2,6 +2,13 @@ use crate::{
     State,
     http::{Api, Error, internal},
 };
+use anyhow::Context;
+use argon2::{
+    Argon2,
+    password_hash::{
+        PasswordHashString, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng,
+    },
+};
 use axum::{
     Json,
     extract::{Request, State as AppState},
@@ -13,10 +20,19 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
-use subtle::ConstantTimeEq;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 const SESSION: &str = "gallery_session";
+static PASSWORD_CHECKS: Semaphore = Semaphore::const_new(2);
+
+pub(super) fn hash_password(password: &str) -> anyhow::Result<PasswordHashString> {
+    let salt = SaltString::generate(&mut OsRng);
+    let hash = Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .context("Could not hash the gallery admin password")?;
+    Ok(hash.serialize())
+}
 
 fn session_token(request: &Request) -> Option<&str> {
     request
@@ -80,8 +96,18 @@ pub(super) async fn login(
     let Some(password) = state.settings.password.as_ref() else {
         return Ok(session_body(false).into_response());
     };
-    let digest = Sha256::digest(credentials.password.as_bytes());
-    if !bool::from(digest.as_slice().ct_eq(password)) {
+    let password = password.clone();
+    let permit = PASSWORD_CHECKS.acquire().await.map_err(internal)?;
+    // Keep the permit until the blocking work finishes, even if the request is cancelled.
+    let valid = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        Argon2::default()
+            .verify_password(credentials.password.as_bytes(), &password.password_hash())
+            .is_ok()
+    })
+    .await
+    .map_err(internal)?;
+    if !valid {
         tokio::time::sleep(Duration::from_millis(650)).await;
         return Err(Error(
             StatusCode::UNAUTHORIZED,
@@ -136,4 +162,21 @@ pub(super) async fn logout(AppState(state): AppState<State>, request: Request) -
         Json(json!({"authenticated":false})),
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admin_password_hashes_use_argon2id_and_unique_salts() -> anyhow::Result<()> {
+        let first = hash_password("test-password")?;
+        let second = hash_password("test-password")?;
+        let first = first.password_hash();
+        let second = second.password_hash();
+
+        assert_eq!(first.algorithm, argon2::Algorithm::Argon2id.ident());
+        assert_ne!(first.salt, second.salt);
+        Ok(())
+    }
 }

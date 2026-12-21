@@ -1,13 +1,12 @@
 use crate::scan::integration::{Gallery, decode};
 use crate::scan::tick;
-use crate::{catalog, tag_media};
+use crate::{auth, catalog, tag_media};
 use anyhow::Result;
 use axum::{
     body::{Body, to_bytes},
     http::Request,
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::{fs, sync::Arc};
 
@@ -864,7 +863,7 @@ async fn one_character_admin_password_still_requires_login(db: PgPool) -> Result
     let mut g = Gallery::unconfigured(db).await?;
     Arc::get_mut(&mut g.state.settings)
         .expect("fixture owns settings")
-        .password = Some(Sha256::digest(b"x").into());
+        .password = Some(auth::hash_password("x")?);
     g.cookie.clear();
     let denied = g
         .request(Request::get("/api/session").body(Body::empty())?)
