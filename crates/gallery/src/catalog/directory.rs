@@ -47,6 +47,11 @@ pub async fn directory(
         Some("general") => builder.push(" AND namespace NOT IN ('person','album')"),
         _ => &mut builder,
     };
+    if let Some(namespace) = filter.namespace.as_deref() {
+        builder
+            .push(" AND namespace=")
+            .push_bind(namespace.to_owned());
+    }
     if filter.scope.as_deref() == Some("person") {
         match filter.initial {
             Some('#') => {
