@@ -1,7 +1,7 @@
 <script>
   import { text, countLabel } from './i18n.js';
   import { onMount, tick } from 'svelte';
-  import { Album, ArrowDown, ArrowLeft, ChevronRight, CircleAlert, Database, FolderOpen, Grid2X2, Images, LogOut, Menu, RefreshCw, Search, Settings2, Tag, Users, X } from 'lucide-svelte';
+  import { Album, ArrowDown, ArrowLeft, ChevronRight, CircleAlert, Database, FolderOpen, Grid2X2, Images, LogOut, Menu, RefreshCw, Search, Settings, Settings2, Tag, Users, X } from 'lucide-svelte';
   import GalleryGrid from './GalleryGrid.svelte';
   import SortSelect from './SortSelect.svelte';
   import IconCount from './IconCount.svelte';
@@ -9,9 +9,11 @@
   import LabelEditor from './LabelEditor.svelte';
   import AssignThumbnail from './AssignThumbnail.svelte';
   import MediaViewer from './MediaViewer.svelte';
+  import SettingsModal from './SettingsModal.svelte';
   import TagDirectory from './TagDirectory.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
   import TagEditor from './TagEditor.svelte';
+  import BrandMark from './BrandMark.svelte';
 
   const navigation = [
     { id: 'media', label: text.media, icon: Grid2X2 },
@@ -61,6 +63,7 @@
   let dialog = $state();
   let thumbnailAsset = $state(null);
   let mobileMenu = $state(false);
+  let settingsOpen = $state(false);
   let controller;
 
   const setupComplete = $derived(scan?.setup_complete === true);
@@ -416,11 +419,11 @@
 <svelte:window onkeydown={selectionKeys} />
 
 {#if auth === 'loading'}
-  <div class="splash"><img src="/mark.svg" alt="" /><span>{text.loadingApp}</span></div>
+  <div class="splash"><BrandMark size={46} /><span>{text.loadingApp}</span></div>
 {:else if auth !== 'active'}
   <main class="login-layout">
     <form class="login-card" onsubmit={login}>
-      <img src="/mark.svg" alt="" width="50" height="50" />
+      <BrandMark size={50} />
       <h1>Lichtwerk</h1>
       <p>{text.loginHelp}</p>
       <label for="password">{text.password}</label>
@@ -432,7 +435,7 @@
 {:else if !setupComplete}
   <main class="login-layout">
     <section class="login-card" aria-labelledby="setup-title">
-      <img src="/mark.svg" alt="" width="50" height="50" />
+      <BrandMark size={50} />
       <h1 id="setup-title">{scan ? text.initialSetup : text.loadingApp}</h1>
       {#if scan}
         <p>{text.setupHelp}</p>
@@ -450,7 +453,7 @@
 {:else}
   <header class="topbar">
     <button class="icon-button mobile-toggle" aria-label={text.openMenu} aria-expanded={mobileMenu} onclick={() => mobileMenu = !mobileMenu}><Menu size={21} /></button>
-    <button class="brand" onclick={() => navigate('media')}><img src="/mark.svg" alt="" width="36" height="36" />Lichtwerk</button>
+    <button class="brand" onclick={() => navigate('media')}><BrandMark size={36} />Lichtwerk</button>
     {#if activeTag}
       <button class="back" onclick={goToParent}>
         <ArrowLeft size={17} /><span class="back-label">{parentLabel}</span>
@@ -460,6 +463,7 @@
       <button class="connection" class:offline={scan?.source_online === false} aria-label={sourceLabel} title={sourceLabel} onclick={() => navigate('import')}>
         <span class="connection-dot"></span><span class="connection-label">{sourceLabel}</span>
       </button>
+      <button class="icon-button" title={text.settings} aria-label={text.openSettings} aria-haspopup="dialog" onclick={() => settingsOpen = true}><Settings size={18} /></button>
       {#if authRequired}<button class="icon-button logout" title={text.signOut} aria-label={text.signOut} onclick={logout}><LogOut size={18} /></button>{/if}
     </div>
   </header>
@@ -658,5 +662,8 @@
   {/if}
   {#if thumbnailAsset}
     <AssignThumbnail asset={thumbnailAsset} {api} onclose={() => thumbnailAsset = null} onsaved={thumbnailSaved} />
+  {/if}
+  {#if settingsOpen}
+    <SettingsModal onclose={() => settingsOpen = false} />
   {/if}
 {/if}
