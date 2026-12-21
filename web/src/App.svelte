@@ -72,7 +72,6 @@
   const mediaIndex = $derived(selected?.target === 'asset' ? viewerItems.findIndex(item => item.id === selected.id) : -1);
   const activeTag = $derived(album ?? openedTag ?? profile);
   const parentLabel = $derived(album && profile ? profile.name : album ? text.allAlbums : openedTag ? text.tags : text.allPeople);
-  const sourceLabel = $derived(scan?.source_online === false ? text.sourceUnavailable : scan?.source_online ? text.sourceAvailable : text.sourceStatus);
   const isGallery = $derived(page === 'media' || page === 'albums' || !!profile || !!openedTag);
   const sortScope = $derived(albumMode ? 'albums' : album ? 'album' : 'media');
   const currentSort = $derived(gallerySorts[sortScope]);
@@ -460,9 +459,6 @@
       </button>
     {/if}
     <div class="topbar-actions">
-      <button class="connection" class:offline={scan?.source_online === false} aria-label={sourceLabel} title={sourceLabel} onclick={() => navigate('import')}>
-        <span class="connection-dot"></span><span class="connection-label">{sourceLabel}</span>
-      </button>
       <button class="icon-button" title={text.settings} aria-label={text.openSettings} aria-haspopup="dialog" onclick={() => settingsOpen = true}><Settings size={18} /></button>
       {#if authRequired}<button class="icon-button logout" title={text.signOut} aria-label={text.signOut} onclick={logout}><LogOut size={18} /></button>{/if}
     </div>

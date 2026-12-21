@@ -25,7 +25,6 @@ export default {
   "accentGray": "Gray",
   "accentOrange": "Orange",
   "sourceAvailable": "Source available",
-  "sourceStatus": "Source status",
   "signOut": "Sign out",
   "tags": "Tags",
   "checkStatus": "Check status",
