@@ -12,6 +12,13 @@ Separate background processes let operators scale or throttle scans and media pr
 
 The browser interface uses Svelte with Vite. The Rust web service serves the built files and API from the same origin. Node.js is used during the image build.
 
+## Web interface
+
+- The URL is the source of truth for the visible view. Paths name the page and its opened entity, such as `/media`, `/albums/3`, `/people/7`, `/people/7/albums/3`, `/tags/5`, and `/import`. Query parameters carry the gallery filters (`kind`, `q`, `tags`, `person`, `sort`) and the person profile tab (`view`). A reload restores the view and links to albums, people, and tags can be shared. The web service answers every application path with the built `index.html`.
+- Opening a view pushes a history entry, so the browser buttons move between views. Changing a filter replaces the current entry, so the back button steps through views rather than through every keystroke.
+- A link that names an album, person, or tag the browser has not seen yet resolves it through `GET /api/tags/{id}` before the gallery loads. A missing entry shows a not-found state with a link back to its list.
+- Components import the shared `api()` request helper from a module instead of receiving it as a prop. A rejected session is shared module state, so every caller observes it.
+
 ## Source and storage
 
 - Compose mounts the media root read-only and requires the host source path to exist.

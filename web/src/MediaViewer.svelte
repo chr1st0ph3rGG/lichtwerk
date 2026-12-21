@@ -6,7 +6,7 @@
   import PhotoActions from './PhotoActions.svelte';
   import Preview from './Preview.svelte';
 
-  let { item, people, allTags, api, onupdate, onclose, onthumbnail, onstep, previous, next } = $props();
+  let { item, people, allTags, onupdate, onclose, onthumbnail, onstep, previous, next } = $props();
   let dialog;
   let closeButton;
   let failedVideo = $state(null);
@@ -69,7 +69,7 @@
       <div class="media-details-content">
         <a class="secondary" href={'/api/original/' + item.id + '?download=true'}><Download size={17} /> {text.downloadOriginal}</a>
         {#key item.id}
-          <LabelEditor target="asset" id={item.id} {people} {allTags} {api} {onupdate} />
+          <LabelEditor target="asset" id={item.id} {people} {allTags} {onupdate} />
         {/key}
       </div>
     </div>

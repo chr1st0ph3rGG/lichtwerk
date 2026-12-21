@@ -2,8 +2,9 @@
   import { onMount } from 'svelte';
   import { Search, X } from 'lucide-svelte';
   import { countLabel, text } from './i18n.js';
+  import { api } from './api.svelte.js';
 
-  let { ids, options, api, onclose, onapplied } = $props();
+  let { ids, options, onclose, onapplied } = $props();
   let dialog = $state();
   let search = $state('');
   let matches = $state(null);

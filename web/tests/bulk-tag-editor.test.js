@@ -1,37 +1,51 @@
 import { render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import BulkTagEditor from '../src/BulkTagEditor.svelte';
 
 const tag = { id: 4, name: 'Blue', namespace: 'color' };
 const options = { people: [], albums: [], tags: [tag] };
 
-function setup(api = vi.fn().mockResolvedValue({ changed: 2 })) {
+// The editor sends requests through the shared api() module, so the tests
+// record what it passes to fetch instead of injecting a request helper.
+function setup(respond = () => Response.json({ changed: 2 })) {
+  const requests = [];
+  vi.stubGlobal('fetch', vi.fn((path, init) => {
+    requests.push({ path, init });
+    return respond(path, requests.length);
+  }));
   const onapplied = vi.fn();
   const onclose = vi.fn();
-  const view = render(BulkTagEditor, { ids: [7, 8], options, api, onapplied, onclose });
-  return { ...view, api, onapplied, onclose, user: userEvent.setup() };
+  const view = render(BulkTagEditor, { ids: [7, 8], options, onapplied, onclose });
+  return { ...view, requests, onapplied, onclose, user: userEvent.setup() };
 }
+
+afterEach(() => vi.unstubAllGlobals());
 
 const button = name => screen.getByRole('button', { name, exact: true });
 
 test('adds an existing tag and a trimmed new tag in one request', async () => {
-  const { user, api, onapplied, onclose } = setup();
+  const { user, requests, onapplied, onclose } = setup();
   expect(button('Add tags').disabled).toBe(true);
   await user.click(screen.getByRole('checkbox', { name: 'color::Blue' }));
   await user.type(screen.getByRole('textbox', { name: 'Create a tag' }), '  theme::Sea  ');
   expect(button('Remove tags').disabled).toBe(true);
   await user.click(button('Add tags'));
-  expect(api).toHaveBeenCalledWith('/media/labels', {
-    body: { media_ids: [7, 8], tag_ids: [4], new_tag: 'theme::Sea', remove: false },
+  expect(requests).toHaveLength(1);
+  expect(requests[0].path).toBe('/api/media/labels');
+  expect(requests[0].init.method).toBe('POST');
+  expect(requests[0].init.headers['X-Gallery-Request']).toBe('1');
+  expect(JSON.parse(requests[0].init.body)).toEqual({
+    media_ids: [7, 8], tag_ids: [4], new_tag: 'theme::Sea', remove: false,
   });
   expect(onapplied).toHaveBeenCalledWith(2);
   expect(onclose).toHaveBeenCalledOnce();
 });
 
 test('keeps selection on failure and lets the user retry removal', async () => {
-  const api = vi.fn().mockRejectedValueOnce(Error('Database unavailable')).mockResolvedValueOnce({ changed: 1 });
-  const { user, onapplied, onclose } = setup(api);
+  const { user, requests, onapplied, onclose } = setup((path, count) => count === 1
+    ? Response.json({ error: 'Database unavailable' }, { status: 500 })
+    : Response.json({ changed: 1 }));
   const choice = screen.getByRole('checkbox', { name: 'color::Blue' });
   await user.click(choice);
   await user.click(button('Remove tags'));
@@ -39,37 +53,34 @@ test('keeps selection on failure and lets the user retry removal', async () => {
   expect(choice.checked).toBe(true);
   expect(onclose).not.toHaveBeenCalled();
   await user.click(button('Remove tags'));
-  expect(api).toHaveBeenLastCalledWith('/media/labels', {
-    body: { media_ids: [7, 8], tag_ids: [4], new_tag: null, remove: true },
-  });
+  expect(requests[1].init.body).toBe(JSON.stringify({
+    media_ids: [7, 8], tag_ids: [4], new_tag: null, remove: true,
+  }));
   expect(onapplied).toHaveBeenCalledWith(1);
 });
 
 test('search preserves picked tags and aborts the request when the editor closes', async () => {
   const remote = { id: 5, name: 'Ada', namespace: 'person' };
-  const api = vi.fn().mockResolvedValue({ people: [remote], albums: [], tags: [] });
-  const { user, unmount } = setup(api);
+  const { user, requests, unmount } = setup(() => Response.json({ people: [remote], albums: [], tags: [] }));
   await user.click(screen.getByRole('checkbox', { name: 'color::Blue' }));
   await user.type(screen.getByRole('searchbox'), 'Ada &');
   await screen.findByRole('checkbox', { name: 'person::Ada' });
   expect(button('color::Blue')).toBeTruthy();
-  expect(api.mock.calls[0][0]).toBe('/options?q=Ada%20%26');
-  const { signal } = api.mock.calls[0][1];
-  expect(signal.aborted).toBe(false);
+  expect(requests[0].path).toBe('/api/options?q=Ada%20%26');
+  expect(requests[0].init.signal.aborted).toBe(false);
   unmount();
-  expect(signal.aborted).toBe(true);
+  expect(requests[0].init.signal.aborted).toBe(true);
 });
 
 test('prevents a second submit or dismiss while saving', async () => {
   let complete;
-  const api = vi.fn(() => new Promise(resolve => { complete = resolve; }));
-  const { user, onapplied } = setup(api);
+  const { user, requests, onapplied } = setup(() => new Promise(resolve => { complete = resolve; }));
   await user.click(screen.getByRole('checkbox', { name: 'color::Blue' }));
   await user.click(button('Add tags'));
   expect(button('Applying…').disabled).toBe(true);
   expect(button('Close').disabled).toBe(true);
   await user.click(button('Applying…'));
-  expect(api).toHaveBeenCalledOnce();
-  complete({ changed: 1 });
+  expect(requests).toHaveLength(1);
+  complete(Response.json({ changed: 1 }));
   await waitFor(() => expect(onapplied).toHaveBeenCalledWith(1));
 });

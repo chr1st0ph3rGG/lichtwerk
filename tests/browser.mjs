@@ -114,9 +114,15 @@ try {
   await page.getByRole('button', { name: 'Load more', exact: true }).click();
   await waitForCards(4);
   assert.equal((await albumPhotoCount.innerText()).trim(), '4');
+  // Album links are shareable: the URL names the album and a reload returns to it.
+  assert.match(new URL(page.url()).pathname, /^\/albums\/\d+$/);
+  await page.reload();
+  await page.getByRole('heading', { name: 'Studio', exact: true }).waitFor();
+  await waitForCards(4);
   const sortBy = page.getByRole('combobox', { name: 'Sort by', exact: true });
   await sortBy.selectOption('name_asc');
   await page.waitForFunction(() => document.querySelector('.media-card strong')?.textContent === '001');
+  assert.equal(new URL(page.url()).searchParams.get('sort'), 'name_asc');
   await library.getByRole('button', { name: 'Albums', exact: true }).click();
   await sortBy.selectOption('name_asc');
   await page.waitForFunction(() => document.querySelector('.media-card strong')?.textContent === 'clip');
