@@ -14,6 +14,7 @@ FROM rust:1.93-slim-bookworm AS backend
 RUN --mount=type=bind,source=Cargo.toml,target=/src/Cargo.toml \
     --mount=type=bind,source=Cargo.lock,target=/src/Cargo.lock \
     --mount=type=bind,source=crates,target=/src/crates \
+    --mount=type=bind,source=.sqlx,target=/src/.sqlx \
     --mount=type=tmpfs,target=/build \
     --mount=type=secret,id=build_ca \
     set -eu; \
