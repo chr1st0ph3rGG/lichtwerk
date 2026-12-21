@@ -37,7 +37,8 @@
     const width = grid.clientWidth;
     const minimum = width < 470 ? 144 : 205;
     columns = Math.max(1, Math.min(7, Math.floor((width + 16) / (minimum + 16))));
-    rowHeight = Math.round(((width - 16 * (columns - 1)) / columns) * 0.76 + 72);
+    // Classic 2:3 portrait photo cards, plus the 55px copy row and 16px grid gap.
+    rowHeight = Math.round(((width - 16 * (columns - 1)) / columns) * 1.5 + 72);
     const top = grid.getBoundingClientRect().top;
     first = Math.max(0, Math.floor(-top / rowHeight) - 2);
     visibleRows = Math.ceil(window.innerHeight / rowHeight) + 6;
