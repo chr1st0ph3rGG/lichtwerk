@@ -184,3 +184,14 @@ test('opens the settings dialog from the header on any page', async () => {
 
   expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy();
 });
+
+test('renders the brand mark inline instead of a static image file', async () => {
+  mockGallery();
+  render(App);
+
+  await screen.findByRole('heading', { name: 'All media' });
+  const brand = screen.getByRole('button', { name: 'Lichtwerk' });
+  expect(brand.querySelector('svg.brand-mark')).toBeTruthy();
+  expect(brand.querySelector('svg.brand-mark rect')).toBeTruthy();
+  expect(brand.querySelector('img')).toBeNull();
+});

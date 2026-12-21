@@ -13,6 +13,7 @@
   import TagDirectory from './TagDirectory.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
   import TagEditor from './TagEditor.svelte';
+  import BrandMark from './BrandMark.svelte';
 
   const navigation = [
     { id: 'media', label: text.media, icon: Grid2X2 },
@@ -418,11 +419,11 @@
 <svelte:window onkeydown={selectionKeys} />
 
 {#if auth === 'loading'}
-  <div class="splash"><img src="/mark.svg" alt="" /><span>{text.loadingApp}</span></div>
+  <div class="splash"><BrandMark size={46} /><span>{text.loadingApp}</span></div>
 {:else if auth !== 'active'}
   <main class="login-layout">
     <form class="login-card" onsubmit={login}>
-      <img src="/mark.svg" alt="" width="50" height="50" />
+      <BrandMark size={50} />
       <h1>Lichtwerk</h1>
       <p>{text.loginHelp}</p>
       <label for="password">{text.password}</label>
@@ -434,7 +435,7 @@
 {:else if !setupComplete}
   <main class="login-layout">
     <section class="login-card" aria-labelledby="setup-title">
-      <img src="/mark.svg" alt="" width="50" height="50" />
+      <BrandMark size={50} />
       <h1 id="setup-title">{scan ? text.initialSetup : text.loadingApp}</h1>
       {#if scan}
         <p>{text.setupHelp}</p>
@@ -452,7 +453,7 @@
 {:else}
   <header class="topbar">
     <button class="icon-button mobile-toggle" aria-label={text.openMenu} aria-expanded={mobileMenu} onclick={() => mobileMenu = !mobileMenu}><Menu size={21} /></button>
-    <button class="brand" onclick={() => navigate('media')}><img src="/mark.svg" alt="" width="36" height="36" />Lichtwerk</button>
+    <button class="brand" onclick={() => navigate('media')}><BrandMark size={36} />Lichtwerk</button>
     {#if activeTag}
       <button class="back" onclick={goToParent}>
         <ArrowLeft size={17} /><span class="back-label">{parentLabel}</span>
