@@ -17,6 +17,7 @@ use std::{env, path::PathBuf, sync::Arc, time::Duration};
 struct State {
     db: PgPool,
     settings: Arc<Settings>,
+    mounts: scan::MountCache,
 }
 
 struct Settings {
@@ -69,6 +70,7 @@ async fn start(role: &str, read: impl Fn(&str) -> Result<String, env::VarError>)
     };
     let state = State {
         db,
+        mounts: scan::MountCache::default(),
         settings: Arc::new(Settings {
             source: setting("GALLERY_SOURCE", "/media/originals").into(),
             #[cfg(test)]

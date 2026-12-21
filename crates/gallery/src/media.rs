@@ -178,15 +178,17 @@ async fn next(state: &State) -> Result<bool> {
     let temporary =
         output.with_extension(format!("{lease}.part.{}", preview_extension(&job.variant)));
     let result = async {
-        scan::check_media_source(state, &job.path).await?;
+        scan::check_media_source_live(state, &job.path).await?;
         let metadata = render(state, &job, &temporary).await?;
-        scan::check_media_source(state, &job.path).await?;
+        scan::check_media_source_live(state, &job.path).await?;
         Ok::<_, anyhow::Error>(metadata)
     }
     .await;
     if let Err(error) = &result {
         let _ = fs::remove_file(&temporary).await;
-        let online = scan::check_media_source(state, &job.path).await.is_ok();
+        let online = scan::check_media_source_live(state, &job.path)
+            .await
+            .is_ok();
         sqlx::query!(
             "UPDATE previews SET attempts=attempts+$5,error=$6,lease=NULL,
              next_at=now()+make_interval(secs=>$7) WHERE media_id=$1 AND version=$2 AND variant=$3 AND lease=$4",

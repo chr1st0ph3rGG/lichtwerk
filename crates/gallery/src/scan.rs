@@ -5,9 +5,10 @@ use anyhow::{Context, Result, ensure};
 use plugin::{Tag, TagScripts};
 use sqlx::{Connection, PgConnection, types::Json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::{Component, Path},
-    time::{Duration, UNIX_EPOCH},
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 use tokio::{
     fs,
@@ -16,8 +17,66 @@ use tokio::{
 
 const SCAN_LOCK: i64 = 709_470_041;
 const BATCH: usize = 256;
+const MOUNT_CACHE_TTL: Duration = Duration::from_secs(5);
 
-pub async fn check_source(state: &State) -> Result<()> {
+type Mounts = BTreeMap<String, String>;
+
+struct Slot<V> {
+    value: Mutex<Option<(Instant, V)>>,
+    flight: tokio::sync::Mutex<()>,
+}
+
+impl<V> Default for Slot<V> {
+    fn default() -> Self {
+        Self {
+            value: Mutex::new(None),
+            flight: tokio::sync::Mutex::new(()),
+        }
+    }
+}
+
+impl<V: Clone> Slot<V> {
+    fn fresh(&self) -> Option<V> {
+        let value = self.value.lock().unwrap_or_else(PoisonError::into_inner);
+        value
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < MOUNT_CACHE_TTL)
+            .map(|(_, value)| value.clone())
+    }
+
+    fn store(&self, value: V) {
+        *self.value.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), value));
+    }
+
+    fn clear(&self) {
+        *self.value.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+type Probe = Result<(), String>;
+type MediaProbes = Mutex<HashMap<String, Arc<Slot<Probe>>>>;
+
+/// Short-lived cache for filesystem probes on request paths. Successful scans
+/// and setup checks observe the live filesystem and invalidate it.
+#[derive(Clone, Default)]
+pub(crate) struct MountCache {
+    source: Arc<Slot<Probe>>,
+    mounts: Arc<Slot<Result<Mounts, String>>>,
+    media: Arc<MediaProbes>,
+}
+
+impl MountCache {
+    pub(crate) fn invalidate(&self) {
+        self.source.clear();
+        self.mounts.clear();
+        self.media
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+}
+
+async fn probe_source(state: &State) -> Result<()> {
     let _ = timeout(Duration::from_secs(5), fs::read_dir(&state.settings.source))
         .await
         .context("Opening the media directory timed out")?
@@ -25,7 +84,23 @@ pub async fn check_source(state: &State) -> Result<()> {
     Ok(())
 }
 
-type Mounts = BTreeMap<String, String>;
+pub async fn check_source(state: &State) -> Result<()> {
+    if let Some(result) = state.mounts.source.fresh() {
+        return result.map_err(anyhow::Error::msg);
+    }
+    let _flight = state.mounts.source.flight.lock().await;
+    if let Some(result) = state.mounts.source.fresh() {
+        return result.map_err(anyhow::Error::msg);
+    }
+    let result = probe_source(state).await;
+    state.mounts.source.store(
+        result
+            .as_ref()
+            .map(|_| ())
+            .map_err(|error| format!("{error:#}")),
+    );
+    result
+}
 
 fn mount_names(mountinfo: &[u8], root: &Path) -> Vec<String> {
     let mut names = Vec::new();
@@ -111,8 +186,7 @@ fn mount_label(name: &str) -> &str {
     }
 }
 
-async fn check_mounts(state: &State, expected: &Mounts) -> Result<Mounts> {
-    let mounts = discover_mounts(state).await?;
+fn verify_mounts(expected: &Mounts, mounts: &Mounts) -> Result<()> {
     for (name, identity) in expected {
         let actual = mounts
             .get(name)
@@ -123,6 +197,36 @@ async fn check_mounts(state: &State, expected: &Mounts) -> Result<Mounts> {
             mount_label(name)
         );
     }
+    Ok(())
+}
+
+async fn check_mounts(state: &State, expected: &Mounts) -> Result<Mounts> {
+    let mounts = discover_mounts(state).await?;
+    verify_mounts(expected, &mounts)?;
+    Ok(mounts)
+}
+
+async fn cached_discover_mounts(state: &State) -> Result<Mounts> {
+    if let Some(result) = state.mounts.mounts.fresh() {
+        return result.map_err(anyhow::Error::msg);
+    }
+    let _flight = state.mounts.mounts.flight.lock().await;
+    if let Some(result) = state.mounts.mounts.fresh() {
+        return result.map_err(anyhow::Error::msg);
+    }
+    let result = discover_mounts(state).await;
+    state.mounts.mounts.store(
+        result
+            .as_ref()
+            .map(Clone::clone)
+            .map_err(|error| format!("{error:#}")),
+    );
+    result
+}
+
+async fn cached_check_mounts(state: &State, expected: &Mounts) -> Result<Mounts> {
+    let mounts = cached_discover_mounts(state).await?;
+    verify_mounts(expected, &mounts)?;
     Ok(mounts)
 }
 
@@ -135,6 +239,33 @@ async fn configured_mounts<'e>(
 }
 
 pub async fn check_media_source(state: &State, path: &str) -> Result<()> {
+    let name = path.split('/').next().unwrap_or_default().to_owned();
+    let slot = {
+        let mut media = state
+            .mounts
+            .media
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        media.entry(name).or_default().clone()
+    };
+    if let Some(result) = slot.fresh() {
+        return result.map_err(anyhow::Error::msg);
+    }
+    let _flight = slot.flight.lock().await;
+    if let Some(result) = slot.fresh() {
+        return result.map_err(anyhow::Error::msg);
+    }
+    let result = check_media_source_live(state, path).await;
+    slot.store(
+        result
+            .as_ref()
+            .map(|_| ())
+            .map_err(|error| format!("{error:#}")),
+    );
+    result
+}
+
+pub async fn check_media_source_live(state: &State, path: &str) -> Result<()> {
     let first = path.split('/').next().unwrap_or_default();
     // The mount keys are verified by the WHERE clauses, so the identities
     // are never NULL and the COALESCE only satisfies compile-time checks.
@@ -181,7 +312,9 @@ pub async fn setup_mounts(state: &State) -> Result<Mounts> {
         .await?
         .map(|mounts| mounts.0)
         .unwrap_or_default();
-    check_mounts(state, &expected).await
+    let result = check_mounts(state, &expected).await;
+    state.mounts.invalidate();
+    result
 }
 
 pub async fn complete_setup(state: &State, mounts: &Mounts) -> sqlx::Result<()> {
@@ -197,7 +330,9 @@ pub async fn complete_setup(state: &State, mounts: &Mounts) -> sqlx::Result<()> 
         // Record setup and queue its first job together, even in manual scan mode.
         queue(&mut *tx).await?;
     }
-    tx.commit().await
+    tx.commit().await?;
+    state.mounts.invalidate();
+    Ok(())
 }
 
 pub async fn queue<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<i64> {
@@ -252,23 +387,25 @@ async fn tick(state: &State) -> Result<()> {
             active = Some(queue(&mut connection).await?);
         }
     }
-    if let Some(id) = active
-        && let Err(error) = scan(state, &mut connection, id).await
-    {
-        if error.downcast_ref::<sqlx::Error>().is_some() {
-            return Err(error);
-        }
-        tracing::warn!(id, %error, "Media scan failed");
-        sqlx::query!(
-            "WITH discarded AS (DELETE FROM scan_dirs WHERE scan_id=$1),
+    if let Some(id) = active {
+        let result = scan(state, &mut connection, id).await;
+        state.mounts.invalidate();
+        if let Err(error) = result {
+            if error.downcast_ref::<sqlx::Error>().is_some() {
+                return Err(error);
+            }
+            tracing::warn!(id, %error, "Media scan failed");
+            sqlx::query!(
+                "WITH discarded AS (DELETE FROM scan_dirs WHERE scan_id=$1),
                   discarded_covers AS (DELETE FROM scan_lua_covers WHERE scan_id=$1),
                   discarded_descriptions AS (DELETE FROM scan_lua_descriptions WHERE scan_id=$1)
              UPDATE scans SET state='failed', error=$2, finished_at=now() WHERE id=$1",
-            id,
-            format!("{error:#}")
-        )
-        .execute(&mut connection)
-        .await?;
+                id,
+                format!("{error:#}")
+            )
+            .execute(&mut connection)
+            .await?;
+        }
     }
     Ok(())
 }
@@ -748,7 +885,7 @@ pub async fn status(state: &State) -> Result<serde_json::Value> {
     let expected = configured_mounts(&state.db).await?;
     status["setup_complete"] = expected.is_some().into();
     status["source_online"] =
-        check_mounts(state, &expected.map(|mounts| mounts.0).unwrap_or_default())
+        cached_check_mounts(state, &expected.map(|mounts| mounts.0).unwrap_or_default())
             .await
             .is_ok()
             .into();
