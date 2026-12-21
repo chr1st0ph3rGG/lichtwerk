@@ -2,6 +2,17 @@
 
 The harness runs against a generated three-file library and a fresh PostgreSQL 17 cluster. It exercises the same Rust entry points configured in `compose.yaml`. The native run is the functional check. Use the Docker build and Compose checks when changing packaging or deployment.
 
+## Land changes through a pull request
+
+Never commit or push directly to `main`. Every change, including documentation and small fixes, starts on a short-lived branch and merges through a pull request, so the checks run on the change before it reaches the default branch.
+
+1. Start from the latest `main` and create a branch named after the change, such as `fix/scan-recovery`.
+2. Commit with a conventional message and push the branch.
+3. Open a pull request, for example with `gh pr create --fill`. CI runs the same checks for every pull request.
+4. Merge once the checks pass, then delete the branch.
+
+The `main` branch requires a pull request before merging, including for administrators, and rejects direct pushes and force pushes. A merged pull request still triggers the push workflow on `main`, including Docker Hub publishing.
+
 ## Choose checks by change
 
 | Change | Checks and expected results |
