@@ -52,6 +52,23 @@ cargo llvm-cov --locked --workspace --features postgres-tests --ignore-filename-
 
 Open `target/llvm-cov/html/index.html` locally or download the `rust-coverage` artifact from GitHub Actions. The workflow summary shows per-file results. CI requires at least 90% Rust line coverage. Coverage excludes the integration test files and includes inline unit tests. The Python and browser harness runs separately.
 
+## Compile-time checked SQL
+
+Every static SQL statement goes through a `sqlx` macro, which verifies it
+against a live schema at compile time. That verification metadata lives in the
+committed `.sqlx/` directory, so builds without a reachable database — the
+Docker backend stage and every CI compile step — verify from the cache instead
+of connecting. After changing any SQL statement or migration, regenerate the
+cache against a migrated disposable server and commit the result.
+
+```bash
+cargo sqlx prepare --workspace -- --all-targets
+```
+
+The CI coverage step sets `SQLX_OFFLINE=true` while it compiles, because the
+service database carries no schema; the integration tests still connect to it
+at runtime and apply the migrations per test.
+
 ## Frontend tests and coverage
 
 Vitest runs the Svelte component tests with jsdom. The tests replace API responses and browser layout observers. The Chromium harness exercises the application with the real services.
