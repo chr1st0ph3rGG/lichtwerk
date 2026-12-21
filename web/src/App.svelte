@@ -3,6 +3,9 @@
   import { onMount, tick } from 'svelte';
   import { Album, ArrowDown, ArrowLeft, ChevronRight, CircleAlert, Database, FolderOpen, Grid2X2, Images, LogOut, Menu, RefreshCw, Search, Settings, Settings2, Tag, Users, X } from 'lucide-svelte';
   import { api, session } from './api.svelte.js';
+  import { createGallery } from './gallery.svelte.js';
+  import { createScanMonitor } from './scan.svelte.js';
+  import { createSelection } from './selection.svelte.js';
   import { route, navigate, pagePath, patch } from './router.svelte.js';
   import GalleryGrid from './GalleryGrid.svelte';
   import SortSelect from './SortSelect.svelte';
@@ -49,38 +52,51 @@
   let scanRevision = $state(0);
   let reordering = $state(false);
   let moving = $state(false);
-  let selecting = $state(false);
-  let selectedIds = $state(new Set());
-  let selectionAnchor = null;
   let bulkEditorIds = $state(null);
   let bulkMessage = $state('');
   let filters = $state(false);
   let filterSearch = $state('');
   let options = $state(blankOptions);
   let filterOptions = $state(null);
-  let items = $state([]);
-  let next = $state(null);
-  let loading = $state(false);
   let error = $state('');
-  let scan = $state(null);
-  let failures = $state([]);
-  let scanBusy = $state(false);
   let selected = $state(null);
   let dialog = $state();
   let thumbnailAsset = $state(null);
   let mobileMenu = $state(false);
   let settingsOpen = $state(false);
-  let controller;
-
-  const setupComplete = $derived(scan?.setup_complete === true);
-  const albumMode = $derived((page === 'albums' && route.album === null)
-    || (page === 'people' && route.person !== null && route.album === null && route.view === 'albums'));
-  const viewerItems = $derived(albumMode ? items.flatMap(item => item.video ? [item.video] : []) : items);
-  const mediaIndex = $derived(selected?.target === 'asset' ? viewerItems.findIndex(item => item.id === selected.id) : -1);
+  const selection = createSelection();
+  const selecting = $derived(selection.active);
+  const selectedIds = $derived(selection.ids);
   const activeTag = $derived(album ?? openedTag ?? profile);
+  const setError = message => error = message;
+  const monitor = createScanMonitor({
+    enabled: () => auth === 'active',
+    showFailures: () => page === 'import',
+    onComplete: previous => {
+      scanRevision += 1;
+      coverRevision += 1;
+      refreshOptions().catch(cause => setError(cause.message));
+      if (previous.setup_complete && isGallery && !selecting && !pending && !missing) gallery.load(false);
+    },
+    setError,
+  });
+  const scan = $derived(monitor.status);
+  const setupComplete = $derived(scan?.setup_complete === true);
+  const gallery = createGallery({
+    enabled: () => auth === 'active' && setupComplete && !pending && !missing,
+    activeTag: () => activeTag,
+    onReload: selection.clear,
+    setError,
+  });
+  const items = $derived(gallery.items);
+  const next = $derived(gallery.next);
+  const loading = $derived(gallery.loading);
+  const albumMode = $derived(gallery.albumMode);
+  const isGallery = $derived(gallery.visible);
+  const viewerItems = $derived(gallery.viewerItems);
+  const mediaIndex = $derived(selected?.target === 'asset' ? viewerItems.findIndex(item => item.id === selected.id) : -1);
   const parentLabel = $derived(route.album !== null && route.person !== null ? profile?.name ?? text.people
     : route.album !== null ? text.allAlbums : route.tag !== null ? text.tags : text.allPeople);
-  const isGallery = $derived(page === 'media' || page === 'albums' || route.person !== null || route.tag !== null);
   const currentSort = $derived(route.sort);
   const canReorder = $derived(activeTag && !album && !albumMode
     && !currentSort && !selecting && !route.query && !route.kind && !route.tags.length && route.personFilter === null);
@@ -105,7 +121,6 @@
     }).catch(cause => {
       if (session.status === 'loading') { session.status = 'signed-out'; loginError = cause.message; }
     });
-    return () => controller?.abort();
   });
 
   async function login(event) {
@@ -125,10 +140,9 @@
     try {
       await api('/logout', { body: {} });
       session.status = 'signed-out';
-      scan = null;
       selected = null;
       thumbnailAsset = null;
-      stopSelecting();
+      selection.stop();
     } catch (cause) { error = cause.message; }
   }
 
@@ -137,34 +151,15 @@
     remember(...options.people, ...options.tags, ...options.albums);
   }
 
-  async function refreshStatus() {
-    scan = await api('/status');
-    if (page === 'import') failures = await api('/failures');
-  }
-
   $effect(() => {
-    if (auth !== 'active') return;
-    refreshOptions().catch(cause => error = cause.message);
-    const interval = setInterval(() => {
-      const wasActive = scan && ['running', 'queued'].includes(scan.state);
-      refreshStatus().then(() => {
-        if (wasActive && scan.state === 'done') {
-          scanRevision += 1;
-          coverRevision += 1;
-          refreshOptions().catch(cause => error = cause.message);
-          if (isGallery && !selecting) load(false);
-        }
-      }).catch(() => {});
-    }, 3500);
-    refreshStatus().catch(cause => error = cause.message);
-    return () => clearInterval(interval);
+    if (auth === 'active') refreshOptions().catch(cause => setError(cause.message));
   });
 
   // Another view leaves selection mode and closes overlays. This also covers
   // the browser buttons, which change the route without calling a handler.
   $effect(() => {
     void [route.page, route.album, route.person, route.tag, route.view];
-    stopSelecting();
+    selection.stop();
     bulkMessage = '';
     reordering = false;
     filterSearch = '';
@@ -188,45 +183,6 @@
     }
   });
 
-  function searchParams(append) {
-    const params = new URLSearchParams();
-    if (albumMode && route.person !== null) params.set('person', route.person);
-    else if (route.personFilter !== null) params.set('person', route.personFilter);
-    if (!albumMode && activeTag) params.set('gallery', activeTag.id);
-    if (route.kind && !albumMode) params.set('kind', route.kind);
-    if (route.query.trim()) params.set('q', route.query.trim());
-    if (route.tags.length) params.set('tags', route.tags.join(','));
-    if (currentSort) params.set('sort', currentSort);
-    if (append && next) params.set('before', next);
-    return params;
-  }
-
-  async function load(append, path = (albumMode ? '/albums?' : '/media?') + searchParams(append)) {
-    controller?.abort();
-    const current = new AbortController();
-    controller = current;
-    loading = true;
-    error = '';
-    if (!append) { items = []; next = null; }
-    try {
-      const result = await api(path, { signal: current.signal });
-      if (!current.signal.aborted) {
-        items = append ? [...items, ...result.items] : result.items;
-        next = result.next;
-      }
-    } catch (cause) {
-      if (!current.signal.aborted) error = cause.message;
-    } finally { if (!current.signal.aborted) loading = false; }
-  }
-
-  $effect(() => {
-    if (auth !== 'active' || !setupComplete || !isGallery || pending || missing) return;
-    const path = (albumMode ? '/albums?' : '/media?') + searchParams(false);
-    clearSelection();
-    const timer = setTimeout(() => load(false, path), route.query ? 220 : 0);
-    return () => { clearTimeout(timer); controller?.abort(); };
-  });
-
   $effect(() => {
     const text = filterSearch.trim();
     if (!text || auth !== 'active') { filterOptions = null; return; }
@@ -240,10 +196,11 @@
   });
 
   function openPage(destination) {
+    const refreshImport = destination === 'import' && page === 'import';
     navigate('/' + destination);
     mobileMenu = false;
     error = '';
-    if (destination === 'import') refreshStatus().catch(cause => error = cause.message);
+    if (refreshImport) monitor.refresh();
     window.scrollTo(0, 0);
   }
 
@@ -255,61 +212,25 @@
     patch({ view: view === 'media' ? 'media' : null, kind: null, q: null, tags: null, person: null });
   }
 
-  function clearSelection() {
-    selectedIds = new Set();
-    selectionAnchor = null;
-  }
-
-  function stopSelecting() {
-    selecting = false;
-    clearSelection();
-  }
-
   function toggleSelectionMode() {
-    if (selecting) stopSelecting();
+    if (selecting) selection.stop();
     else {
       reordering = false;
       bulkMessage = '';
-      selecting = true;
+      selection.start();
     }
-  }
-
-  function selectMedia(item, extend) {
-    const updated = new Set(selectedIds);
-    const from = selectionAnchor === null ? -1 : items.findIndex(entry => entry.id === selectionAnchor);
-    if (extend && from !== -1) {
-      const to = items.findIndex(entry => entry.id === item.id);
-      for (const entry of items.slice(Math.min(from, to), Math.max(from, to) + 1)) updated.add(entry.id);
-    } else {
-      if (updated.has(item.id)) updated.delete(item.id);
-      else updated.add(item.id);
-      selectionAnchor = item.id;
-    }
-    selectedIds = updated;
-  }
-
-  function selectLoaded() {
-    selectedIds = new Set(items.map(item => item.id));
-    selectionAnchor = null;
   }
 
   function selectionKeys(event) {
-    if (!selecting || bulkEditorIds || selected || thumbnailAsset || loading) return;
-    if (event.key === 'Escape') {
-      stopSelecting();
-    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a'
-      && !event.target.closest?.('input, textarea, select, [contenteditable]')) {
-      event.preventDefault();
-      selectLoaded();
-    }
+    if (!bulkEditorIds && !selected && !thumbnailAsset && !loading) selection.handleKey(event, items);
   }
 
   async function bulkApplied(changed) {
     bulkMessage = countLabel(text.bulkChanged, changed);
     bulkEditorIds = null;
-    clearSelection();
+    selection.clear();
     coverRevision += 1;
-    await load(false);
+    await gallery.load(false);
     refreshOptions().catch(cause => error = cause.message);
   }
 
@@ -343,7 +264,7 @@
     const index = mediaIndex + direction;
     if (index === viewerItems.length && next) {
       if (loading) return;
-      await load(true);
+      await gallery.load(true);
       if (selected !== current || thumbnailAsset) return;
     }
     const item = viewerItems[index];
@@ -390,7 +311,7 @@
     moving = true;
     try {
       remember(await api(`/tags/${activeTag.id}/order`, { body: { media_id: item.id, direction } }));
-      await load(false);
+      await gallery.load(false);
     } catch (cause) { error = cause.message; }
     finally { moving = false; }
   }
@@ -399,7 +320,7 @@
     try {
       remember(await api(`/tags/${activeTag.id}/order`, { body: {} }));
       reordering = false;
-      await load(false);
+      await gallery.load(false);
     } catch (cause) { error = cause.message; }
   }
 
@@ -411,31 +332,6 @@
     }
   }
 
-  async function completeSetup() {
-    scanBusy = true;
-    error = '';
-    try {
-      await api('/setup', { body: {} });
-      await refreshStatus();
-    } catch (cause) { error = cause.message; }
-    finally { scanBusy = false; }
-  }
-
-  async function scanNow() {
-    scanBusy = true;
-    try {
-      await api('/scan', { body: {} });
-      await refreshStatus();
-    } catch (cause) { error = cause.message; }
-    finally { scanBusy = false; }
-  }
-
-  async function retry() {
-    try {
-      await api('/retry-previews', { body: {} });
-      await refreshStatus();
-    } catch (cause) { error = cause.message; }
-  }
 </script>
 
 <svelte:window onkeydown={selectionKeys} />
@@ -462,8 +358,8 @@
       {#if scan}
         <p>{text.setupHelp}</p>
         <p role="status">{scan.source_online ? text.sourceAvailable : text.setupSourceHelp}</p>
-        <button class="primary" disabled={scanBusy || !scan.source_online} onclick={completeSetup}>
-          {scanBusy ? text.loading : text.completeSetup}
+        <button class="primary" disabled={monitor.busy || !scan.source_online} onclick={monitor.setup}>
+          {monitor.busy ? text.loading : text.completeSetup}
         </button>
       {:else}
         <p role="status">{text.checkStatus}</p>
@@ -534,7 +430,7 @@
           <button class="secondary" onclick={() => show({ ...activeTag, target: 'tag' })}><Settings2 size={17} /> {text.editTag}</button>
         </div>
       {:else if page === 'import'}
-        <button class="primary" onclick={scanNow} disabled={scanBusy || ['queued','running'].includes(scan?.state)}><RefreshCw size={17} /> {text.startScan}</button>
+        <button class="primary" onclick={monitor.start} disabled={monitor.busy || monitor.active}><RefreshCw size={17} /> {text.startScan}</button>
       {/if}
     </div>
 
@@ -602,8 +498,8 @@
       {#if selecting && !albumMode && items.length}
         <div class="bulk-selection-bar">
           <strong aria-live="polite">{countLabel(text.selectionCount, selectedIds.size)}</strong>
-          <button class="secondary" onclick={selectLoaded} disabled={loading}>{text.selectLoaded}</button>
-          <button class="secondary" onclick={clearSelection} disabled={!selectedIds.size}>{text.clearSelection}</button>
+          <button class="secondary" onclick={() => selection.selectLoaded(items)} disabled={loading}>{text.selectLoaded}</button>
+          <button class="secondary" onclick={selection.clear} disabled={!selectedIds.size}>{text.clearSelection}</button>
           <button class="primary" onclick={() => bulkEditorIds = [...selectedIds]} disabled={!selectedIds.size || loading}>{text.tagSelection}</button>
         </div>
       {/if}
@@ -615,10 +511,10 @@
           </div>
         {/if}
         <GalleryGrid {items} {albumMode} {open} revision={coverRevision}
-          select={selecting && !albumMode ? selectMedia : null} {selectedIds}
+          select={selecting && !albumMode ? (item, extend) => selection.select(items, item, extend) : null} {selectedIds}
           move={canReorder && reordering ? moveItem : null} {moving} />
         {#if next}
-          <div class="load-more"><button class="secondary" disabled={loading} onclick={() => load(true)}><ArrowDown size={16} /> {loading ? text.loading : text.loadMore}</button></div>
+          <div class="load-more"><button class="secondary" disabled={loading} onclick={() => gallery.load(true)}><ArrowDown size={16} /> {loading ? text.loading : text.loadMore}</button></div>
         {/if}
       {:else if loading || pending}
         <p class="empty" aria-live="polite">{text.loadingGallery}</p>
@@ -648,9 +544,9 @@
       {#if scan?.error}<p class="error" role="alert"><CircleAlert size={18} /> {scan.error}</p>{/if}
       <section class="failures">
         <h2>{text.previewFailures}</h2>
-        {#if failures.length}
-          <button class="secondary" onclick={retry}><RefreshCw size={16} /> {text.retry}</button>
-          <ul>{#each failures as entry}<li><strong>{entry[0]}</strong><span>{entry[2]}</span></li>{/each}</ul>
+        {#if monitor.failures.length}
+          <button class="secondary" onclick={monitor.retry}><RefreshCw size={16} /> {text.retry}</button>
+          <ul>{#each monitor.failures as entry}<li><strong>{entry[0]}</strong><span>{entry[2]}</span></li>{/each}</ul>
         {:else}<p>{text.noPreviewFailures}</p>{/if}
       </section>
     {/if}
