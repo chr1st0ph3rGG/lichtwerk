@@ -29,7 +29,7 @@ for label, query in [
     ("two tags", "tags=10001,10002"),
     ("person and two tags", "person=1&tags=10001,10002"),
     ("filename", "q=Photo%205671"),
-    ("deep cursor page", f"tags=10001,10002&before={media_cursor(min(500000, rows // 4))}"),
+    ("deep cursor page", f"tags=10001,10002&cursor={media_cursor(min(500000, rows // 4))}"),
 ]:
     timings = []
     for _ in range(24):

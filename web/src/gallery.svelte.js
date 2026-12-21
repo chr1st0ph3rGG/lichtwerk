@@ -22,7 +22,7 @@ export function createGallery({ enabled, activeTag, onReload, setError }) {
     if (route.query.trim()) params.set('q', route.query.trim());
     if (route.tags.length) params.set('tags', route.tags.join(','));
     if (route.sort) params.set('sort', route.sort);
-    if (append && next) params.set('before', next);
+    if (append && next) params.set('cursor', next);
     return (albumMode ? '/albums?' : '/media?') + params;
   }
 

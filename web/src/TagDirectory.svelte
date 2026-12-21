@@ -39,7 +39,7 @@
       if (namespace) params.set('scope', namespace);
       if (letter) params.set('initial', letter);
       if (order) params.set('sort', order);
-      if (cursor) params.set('before', cursor);
+      if (cursor) params.set('cursor', cursor);
       const result = await api('/tags?' + params, { signal });
       if (signal.aborted) return;
       entries = cursor ? [...entries, ...result.items] : result.items;

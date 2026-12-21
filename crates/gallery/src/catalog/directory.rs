@@ -1,4 +1,4 @@
-use super::{Cursor, Filter, Page, Sort, albums::ALBUM_PHOTOS, pattern};
+use super::{Cursor, Filter, Page, PageError, Sort, albums::ALBUM_PHOTOS, pattern};
 use crate::State;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, QueryBuilder};
@@ -34,8 +34,8 @@ pub struct Options {
 pub async fn directory(
     state: &State,
     filter: Filter,
-    before: Option<i64>,
-) -> sqlx::Result<Page<DirectoryEntry>> {
+    cursor: Option<i64>,
+) -> Result<Page<DirectoryEntry>, PageError> {
     let limit = filter.limit.unwrap_or(72).clamp(1, 100);
     let mut builder = QueryBuilder::new(
         "WITH page AS (
@@ -74,24 +74,32 @@ pub async fn directory(
         None => "name",
         Some(_) => "lower(name)",
     };
-    if let Some(before) = before {
+    if let Some(id) = cursor {
         if sort.by_name() {
+            let mut lookup = QueryBuilder::new("SELECT ");
+            lookup.push(name_order).push(" FROM tags WHERE id=");
+            lookup.push_bind(id);
+            let key: Option<String> = lookup
+                .build_query_scalar()
+                .fetch_optional(&state.db)
+                .await?;
+            let key = key.ok_or(PageError::StaleCursor)?;
             builder
                 .push(" AND (")
                 .push(name_order)
                 .push(",id) ")
                 .push(sort.after())
-                .push(" (SELECT ")
-                .push(name_order)
-                .push(",id FROM tags WHERE id=")
-                .push_bind(before)
+                .push(" (")
+                .push_bind(key)
+                .push(",")
+                .push_bind(id)
                 .push(")");
         } else {
             builder
                 .push(" AND id ")
                 .push(sort.after())
                 .push(" ")
-                .push_bind(before);
+                .push_bind(id);
         }
     }
     if sort.by_name() {

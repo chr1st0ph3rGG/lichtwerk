@@ -1,4 +1,4 @@
-use super::{Cursor, Filter, KindFilter, Page, Target, add_filters, get_tag};
+use super::{Cursor, Filter, KindFilter, Page, PageError, Target, add_filters, get_tag};
 use crate::{State, media::MediaKind};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, QueryBuilder};
@@ -16,8 +16,8 @@ pub struct Asset {
 pub async fn media(
     state: &State,
     filter: Filter,
-    before: Option<i64>,
-) -> sqlx::Result<Page<Asset>> {
+    cursor: Option<i64>,
+) -> Result<Page<Asset>, PageError> {
     let limit = filter.limit.unwrap_or(72).clamp(1, 100);
     let anchor = if let Some(id) = filter.gallery.or(filter.album) {
         Some(get_tag(state, id).await?)
@@ -56,48 +56,84 @@ pub async fn media(
         } else {
             "modified_ns"
         };
-        if let Some(before) = before {
+        if let Some(id) = cursor {
+            // Resolve the sort key before comparing so a vanished anchor row
+            // reports a stale cursor instead of turning the comparison NULL.
+            let mut lookup =
+                QueryBuilder::new("SELECT filename_order,modified_ns FROM media WHERE id=");
+            lookup.push_bind(id);
+            let row: Option<(Vec<u8>, i64)> =
+                lookup.build_query_as().fetch_optional(&state.db).await?;
+            let (filename_order, modified_ns) = row.ok_or(PageError::StaleCursor)?;
             builder
                 .push(" AND (a.")
                 .push(key)
                 .push(",a.id) ")
                 .push(sort.after())
-                .push(" (SELECT ")
-                .push(key)
-                .push(",id FROM media WHERE id=")
-                .push_bind(before)
-                .push(")");
+                .push(" (");
+            if sort.by_name() {
+                builder.push_bind(filename_order);
+            } else {
+                builder.push_bind(modified_ns);
+            }
+            builder.push(",").push_bind(id).push(")");
         }
         let column = format!("a.{key}");
         sort.order(&mut builder, &[&column, "a.id"]);
     } else {
         match anchor {
             Some(tag) if tag.manual_order => {
-                if let Some(before) = before {
-                    builder.push(" AND (COALESCE(g.position,9223372036854775807),a.filename_order,a.path COLLATE \"C\",a.id) >
-                    (SELECT COALESCE(c.position,9223372036854775807),b.filename_order,b.path COLLATE \"C\",b.id
-                     FROM media b JOIN media_tags c ON c.media_id=b.id WHERE c.tag_id=")
-                    .push_bind(tag.id).push(" AND b.id=").push_bind(before).push(")");
+                if let Some(id) = cursor {
+                    let mut lookup = QueryBuilder::new(
+                        "SELECT COALESCE(c.position,9223372036854775807),b.filename_order,b.path
+                         FROM media_tags c JOIN media b ON b.id=c.media_id WHERE c.tag_id=",
+                    );
+                    lookup
+                        .push_bind(tag.id)
+                        .push(" AND c.media_id=")
+                        .push_bind(id);
+                    let row: Option<(i64, Vec<u8>, String)> =
+                        lookup.build_query_as().fetch_optional(&state.db).await?;
+                    let (position, filename_order, path) = row.ok_or(PageError::StaleCursor)?;
+                    builder
+                        .push(
+                            " AND (COALESCE(g.position,9223372036854775807),a.filename_order,a.path COLLATE \"C\",a.id) > (",
+                        )
+                        .push_bind(position)
+                        .push(",")
+                        .push_bind(filename_order)
+                        .push(",")
+                        .push_bind(path)
+                        .push(",")
+                        .push_bind(id)
+                        .push(")");
                 }
                 builder.push(
                     " ORDER BY g.position NULLS LAST,a.filename_order,a.path COLLATE \"C\",a.id",
                 );
             }
             Some(tag) if tag.namespace == "album" => {
-                if let Some(before) = before {
+                if let Some(id) = cursor {
+                    let mut lookup =
+                        QueryBuilder::new("SELECT filename_order,path FROM media WHERE id=");
+                    lookup.push_bind(id);
+                    let row: Option<(Vec<u8>, String)> =
+                        lookup.build_query_as().fetch_optional(&state.db).await?;
+                    let (filename_order, path) = row.ok_or(PageError::StaleCursor)?;
                     builder
-                        .push(
-                            " AND (a.filename_order,a.path COLLATE \"C\",a.id) >
-                    (SELECT filename_order,path COLLATE \"C\",id FROM media WHERE id=",
-                        )
-                        .push_bind(before)
+                        .push(" AND (a.filename_order,a.path COLLATE \"C\",a.id) > (")
+                        .push_bind(filename_order)
+                        .push(",")
+                        .push_bind(path)
+                        .push(",")
+                        .push_bind(id)
                         .push(")");
                 }
                 builder.push(" ORDER BY a.filename_order,a.path COLLATE \"C\",a.id");
             }
             _ => {
-                if let Some(before) = before {
-                    builder.push(" AND a.id<").push_bind(before);
+                if let Some(id) = cursor {
+                    builder.push(" AND a.id<").push_bind(id);
                 }
                 builder.push(" ORDER BY a.id DESC");
             }

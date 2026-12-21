@@ -90,7 +90,7 @@ async fn album_cursor_follows_numeric_order(db: PgPool) -> Result<()> {
     let first = g.get(&path).await?;
     assert_eq!(first["items"][0]["name"], "2.jpg");
     let cursor = first["next"].as_str().expect("media cursor");
-    let last = g.get(&format!("{path}&before={cursor}")).await?;
+    let last = g.get(&format!("{path}&cursor={cursor}")).await?;
     assert_eq!(last["items"][0]["name"], "10.jpg");
     assert_eq!(last["next"], Value::Null);
     Ok(())
@@ -104,13 +104,61 @@ async fn manual_order_and_reset_restore_album_sequence(db: PgPool) -> Result<()>
     tag_media::move_item(&g.state, album, id, -1).await?;
     let path = format!("/api/media?gallery={album}&limit=1");
     assert_eq!(g.get(&path).await?["items"][0]["id"], id);
-    let before = catalog::Cursor::Media(id).encode();
+    let cursor = catalog::Cursor::Media(id).encode();
     assert_eq!(
-        g.get(&format!("{path}&before={before}")).await?["items"][0]["name"],
+        g.get(&format!("{path}&cursor={cursor}")).await?["items"][0]["name"],
         "2.jpg"
     );
     tag_media::reset_order(&g.state, album).await?;
     assert_eq!(g.get(&path).await?["items"][0]["name"], "2.jpg");
+    Ok(())
+}
+
+#[sqlx::test]
+async fn stale_page_cursors_are_rejected_instead_of_ending_the_list(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let album = g.album().await?;
+    let id = g.id("10.jpg").await?;
+    tag_media::move_item(&g.state, album, id, -1).await?;
+    let path = format!("/api/media?gallery={album}&limit=1");
+    let first = g.get(&path).await?;
+    assert_eq!(first["items"][0]["id"], id);
+    let cursor = first["next"].as_str().expect("media cursor");
+    sqlx::query("DELETE FROM media_tags WHERE tag_id=$1 AND media_id=$2")
+        .bind(album)
+        .bind(id)
+        .execute(&g.state.db)
+        .await?;
+    let response = g
+        .request(
+            Request::get(format!("{path}&cursor={cursor}"))
+                .header("cookie", &g.cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), 400);
+    assert_eq!(decode(response).await?["code"], "invalid_cursor");
+
+    let missing_media = catalog::Cursor::Media(i64::MAX).encode();
+    let missing_tag = catalog::Cursor::Tag(i64::MAX).encode();
+    let missing_album = catalog::Cursor::Album(i64::MAX).encode();
+    for path in [
+        format!("/api/media?sort=name_asc&cursor={missing_media}"),
+        format!("/api/media?sort=date_desc&cursor={missing_media}"),
+        format!("/api/tags?cursor={missing_tag}"),
+        format!("/api/albums?sort=name_asc&cursor={missing_album}"),
+        format!("/api/albums?sort=date_asc&cursor={missing_album}"),
+    ] {
+        let response = g
+            .request(
+                Request::get(&path)
+                    .header("cookie", &g.cookie)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), 400, "{path}");
+        assert_eq!(decode(response).await?["code"], "invalid_cursor", "{path}");
+    }
     Ok(())
 }
 
@@ -316,7 +364,7 @@ async fn people_directory_paginates_beyond_the_options_limit_and_searches_all_na
     assert_eq!(first_items[99]["name"], "P099");
     let cursor = first["next"].as_str().expect("cursor");
     let remaining = g
-        .get(&format!("/api/tags?scope=person&limit=100&before={cursor}"))
+        .get(&format!("/api/tags?scope=person&limit=100&cursor={cursor}"))
         .await?;
     assert_eq!(remaining["items"].as_array().expect("second page").len(), 7);
     assert_eq!(remaining["items"][0]["name"], "P100");
@@ -586,7 +634,7 @@ async fn standalone_videos_and_album_counts_use_the_catalog_memberships(db: PgPo
         photo
     );
     let album_cursor = first["next"].as_str().expect("album cursor");
-    let videos = g.get(&format!("{path}&before={album_cursor}")).await?;
+    let videos = g.get(&format!("{path}&cursor={album_cursor}")).await?;
     assert_eq!(videos["items"][0]["media_count"], 1);
     let video = g.id("3.mp4").await?;
     assert_eq!(videos["items"][0]["video"]["id"], video);
@@ -597,7 +645,7 @@ async fn standalone_videos_and_album_counts_use_the_catalog_memberships(db: PgPo
         catalog::Cursor::decode(video_cursor),
         Some(catalog::Cursor::Video(video))
     );
-    let last = g.get(&format!("{path}&before={video_cursor}")).await?;
+    let last = g.get(&format!("{path}&cursor={video_cursor}")).await?;
     assert_eq!(last["items"][0]["video"]["id"], g.id("clip.mp4").await?);
     assert!(last["next"].is_null());
 
@@ -670,7 +718,7 @@ async fn explicit_sort_orders_are_stable_across_all_catalog_pages(db: PgPool) ->
                 assert!(page["next"].is_null(), "{path}");
             } else {
                 path = format!(
-                    "{url}&limit=1&before={}",
+                    "{url}&limit=1&cursor={}",
                     page["next"].as_str().expect("next page")
                 );
             }
@@ -697,7 +745,7 @@ async fn album_overview_omits_empty_and_video_only_folders(db: PgPool) -> Result
     assert_eq!(page["items"][0]["source_path"], "Ada/Trip");
     let cursor = page["next"].as_str().expect("album cursor");
     let following = g
-        .get(&format!("/api/albums?limit=1&before={cursor}"))
+        .get(&format!("/api/albums?limit=1&cursor={cursor}"))
         .await?;
     assert_eq!(following["items"][0]["video"]["name"], "Only.mp4");
     let folders = g.get("/api/tags?scope=album&q=Empty").await?;
@@ -713,12 +761,12 @@ async fn gallery_intersection_and_album_cursor_keep_membership(db: PgPool) -> Re
     let first = g.get("/api/albums?limit=1").await?;
     let cursor = first["next"].as_str().expect("album cursor");
     let second = g
-        .get(&format!("/api/albums?limit=1&before={cursor}"))
+        .get(&format!("/api/albums?limit=1&cursor={cursor}"))
         .await?;
     assert_ne!(first["items"][0]["id"], second["items"][0]["id"]);
     let cursor = second["next"].as_str().expect("video cursor");
     let last = g
-        .get(&format!("/api/albums?limit=1&before={cursor}"))
+        .get(&format!("/api/albums?limit=1&cursor={cursor}"))
         .await?;
     assert_eq!(last["items"][0]["video"]["id"], g.id("clip.mp4").await?);
     assert_eq!(last["next"], Value::Null);
@@ -738,9 +786,9 @@ async fn gallery_intersection_and_album_cursor_keep_membership(db: PgPool) -> Re
         .await?;
     assert_eq!(page["items"][0]["id"], id);
     assert_eq!(page["next"], Value::Null);
-    let before = catalog::Cursor::Media(id).encode();
+    let cursor = catalog::Cursor::Media(id).encode();
     assert!(
-        g.get(&format!("/api/media?before={before}")).await?["items"]
+        g.get(&format!("/api/media?cursor={cursor}")).await?["items"]
             .as_array()
             .expect("media")
             .iter()

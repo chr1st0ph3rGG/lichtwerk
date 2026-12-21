@@ -49,6 +49,15 @@ impl From<sqlx::Error> for Error {
     }
 }
 
+impl From<catalog::PageError> for Error {
+    fn from(error: catalog::PageError) -> Self {
+        match error {
+            catalog::PageError::Database(error) => error.into(),
+            catalog::PageError::StaleCursor => bad_cursor(),
+        }
+    }
+}
+
 pub(super) fn internal(error: impl std::fmt::Display) -> Error {
     tracing::error!(%error, "HTTP request failed");
     Error(
@@ -74,7 +83,7 @@ fn bad_cursor() -> Error {
     Error(
         StatusCode::BAD_REQUEST,
         "invalid_cursor",
-        "The page cursor does not belong to this list",
+        "The page cursor is invalid or no longer valid",
     )
 }
 
@@ -177,24 +186,24 @@ async fn list_media(
     AppState(state): AppState<State>,
     Query(filter): Query<catalog::Filter>,
 ) -> Api<Json<catalog::Page<catalog::Asset>>> {
-    let before = narrow(filter.before, catalog::Cursor::media_id)?;
-    Ok(Json(catalog::media(&state, filter, before).await?))
+    let cursor = narrow(filter.cursor, catalog::Cursor::media_id)?;
+    Ok(Json(catalog::media(&state, filter, cursor).await?))
 }
 
 async fn list_albums(
     AppState(state): AppState<State>,
     Query(filter): Query<catalog::Filter>,
 ) -> Api<Json<catalog::Page<catalog::Album>>> {
-    let before = narrow(filter.before, catalog::Cursor::into_album_page)?;
-    Ok(Json(catalog::albums(&state, filter, before).await?))
+    let cursor = narrow(filter.cursor, catalog::Cursor::into_album_page)?;
+    Ok(Json(catalog::albums(&state, filter, cursor).await?))
 }
 
 async fn list_tags(
     AppState(state): AppState<State>,
     Query(filter): Query<catalog::Filter>,
 ) -> Api<Json<catalog::Page<catalog::DirectoryEntry>>> {
-    let before = narrow(filter.before, catalog::Cursor::tag_id)?;
-    Ok(Json(catalog::directory(&state, filter, before).await?))
+    let cursor = narrow(filter.cursor, catalog::Cursor::tag_id)?;
+    Ok(Json(catalog::directory(&state, filter, cursor).await?))
 }
 
 async fn options(
