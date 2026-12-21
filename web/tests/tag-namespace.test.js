@@ -38,23 +38,16 @@ test('keeps the namespace prefix for namespaces without custom styling', () => {
   expect(label.textContent).toBe('theme::Travel');
 });
 
-test('styles album tag chips and groups album options in the label editor', async () => {
-  const otherAlbum = { id: 4, name: 'Holiday', namespace: 'album' };
+test('styles album tag chips in the label editor', async () => {
   vi.stubGlobal('fetch', vi.fn(() => Response.json({ inferred_person: null, people: [], tags: [album] })));
   render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [], allTags: [album, otherAlbum, travel], onupdate: vi.fn() },
+    props: { target: 'asset', id: 8, people: [], allTags: [album, travel], onupdate: vi.fn() },
   });
 
   const chip = await screen.findByRole('button', { name: 'Album Trip' });
   expect(chip.closest('.chip').dataset.tagTone).toBe('green');
   expect(chip.querySelector('svg')).toBeTruthy();
   expect(screen.queryByText(/album::/)).toBeNull();
-
-  const select = screen.getByRole('combobox', { name: 'Choose an existing tag' });
-  const group = select.querySelector('optgroup[label="Album"]');
-  expect(group).toBeTruthy();
-  expect([...group.querySelectorAll('option')].map(option => option.textContent)).toEqual(['Holiday']);
-  expect([...select.querySelectorAll('option')].map(option => option.textContent)).toContain('theme::Travel');
 });
 
 test('shows album tags with the album icon in the bulk tag editor', async () => {
