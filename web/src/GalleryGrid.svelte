@@ -26,6 +26,12 @@
   let end = $derived(Math.min(totalRows, start + visibleRows));
   let visible = $derived(items.slice(start * columns, end * columns));
 
+  // Album tag ids and standalone video media ids can coincide, so the grid
+  // keys by the card kind to keep album and video cards distinguishable.
+  function key(item) {
+    return (item.video ? 'v' : 'a') + item.id;
+  }
+
   function measure() {
     if (!grid) return;
     const width = grid.clientWidth;
@@ -55,7 +61,7 @@
 <div class="gallery-grid" bind:this={grid}
   style:--columns={columns} style:--row-height={rowHeight + 'px'}
   style:padding-top={start * rowHeight + 'px'} style:padding-bottom={(totalRows - end) * rowHeight + 'px'}>
-  {#each visible as item (item.id)}
+  {#each visible as item (key(item))}
     {@const title = !albumMode || item.video ? mediaTitle(item.name) : item.name}
     {@const video = item.video ?? (item.kind === 'video' ? item : null)}
     {@const videoKey = video ? video.id + '-' + video.version : null}

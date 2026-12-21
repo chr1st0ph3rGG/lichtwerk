@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tags(namespace,name,tag_key) VALUES($1,$2,$3)\n         ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key\n         RETURNING id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "namespace",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "description",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "source_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "manual_order",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      true,
+      false
+    ]
+  },
+  "hash": "491fb78e2e8daf0fd848da8d16bcbdafe24b25a9cac725b67f251c876af9a626"
+}

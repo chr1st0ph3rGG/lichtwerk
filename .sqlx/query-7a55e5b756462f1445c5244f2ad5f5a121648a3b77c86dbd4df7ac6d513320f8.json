@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.id FROM media m JOIN media_tags r ON r.media_id=m.id\n         WHERE r.tag_id=$1 AND m.available AND m.kind='image'\n           AND cover_priority(m.name)>0 AND cover_priority(m.name)>$2\n         ORDER BY cover_priority(m.name) DESC,m.id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7a55e5b756462f1445c5244f2ad5f5a121648a3b77c86dbd4df7ac6d513320f8"
+}

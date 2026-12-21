@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE media_tags SET position=CASE WHEN media_id=$2 THEN $4::bigint ELSE $5::bigint END\n                     WHERE tag_id=$1 AND media_id IN ($2,$3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "376d79a0673c039bfbe2539d061198136904333cda4f1a8d3a0c12b0c92add53"
+}

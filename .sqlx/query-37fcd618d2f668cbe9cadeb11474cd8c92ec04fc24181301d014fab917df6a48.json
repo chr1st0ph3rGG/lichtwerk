@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tag_covers(tag_id,automatic_media_id) VALUES($1,$2)\n         ON CONFLICT(tag_id) DO UPDATE SET automatic_media_id=excluded.automatic_media_id\n         WHERE NOT EXISTS (\n           SELECT 1 FROM media_tags r JOIN media m ON m.id=r.media_id\n           WHERE r.tag_id=$1 AND r.media_id=tag_covers.automatic_media_id AND m.available AND m.kind='image'\n             AND cover_priority(m.name) >= (SELECT cover_priority(name) FROM media WHERE id=$2)\n         )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "37fcd618d2f668cbe9cadeb11474cd8c92ec04fc24181301d014fab917df6a48"
+}

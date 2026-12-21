@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.position FROM media_tags r JOIN media m ON m.id=r.media_id\n         WHERE r.tag_id=$1 AND r.media_id=$2 AND (NOT $3 OR m.kind='image')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "position",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "f33168e2ea985240b46aaad2f5ab8e8b69bc06fa55e3d3e0ea3715bb46ed56d6"
+}

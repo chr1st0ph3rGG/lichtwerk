@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH started AS (\n           UPDATE scans SET state='running', source_mounts=$2 WHERE id=$1 AND state='queued' RETURNING id\n         )\n         INSERT INTO scan_dirs (scan_id,path) SELECT id,unnest($3::text[]) FROM started",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Jsonb",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e19bd6db2f4cbf3ec9bcadc05b01190ed72e0216d7813200239051eb86c04bcc"
+}

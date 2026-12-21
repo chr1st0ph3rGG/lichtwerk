@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM media_tags WHERE media_id=$1 AND tag_id=$2 AND NOT imported",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "22b2fabd962bcdf727a4171d26d788c06d337865aedf582298b5be574d9bceb9"
+}

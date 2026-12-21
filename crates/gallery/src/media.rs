@@ -39,10 +39,13 @@ struct Cached {
 }
 
 pub async fn source(state: &State, id: i64) -> sqlx::Result<Option<Source>> {
-    sqlx::query_as("SELECT path,kind,version,video_metadata FROM media WHERE id=$1 AND available")
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await
+    sqlx::query_as!(
+        Source,
+        "SELECT path,kind,version,video_metadata AS \"video_metadata: _\" FROM media WHERE id=$1 AND available",
+        id
+    )
+    .fetch_optional(&state.db)
+    .await
 }
 
 pub fn video_frame_index(variant: &str) -> Option<usize> {
@@ -79,31 +82,31 @@ pub enum Preview {
 pub async fn preview(state: &State, id: i64, version: i64, variant: &str) -> Result<Preview> {
     let path = preview_path(state, id, version, variant);
     if let Ok(metadata) = fs::metadata(&path).await {
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO cached_previews(media_id,version,variant,bytes) VALUES($1,$2,$3,$4)
              ON CONFLICT(media_id,version,variant) DO UPDATE SET touched=now()
              WHERE cached_previews.touched<now()-interval '10 minutes'",
+            id,
+            version,
+            variant,
+            i64::try_from(metadata.len())?
         )
-        .bind(id)
-        .bind(version)
-        .bind(variant)
-        .bind(i64::try_from(metadata.len())?)
         .execute(&state.db)
         .await?;
         return Ok(Preview::Ready(path));
     }
-    let attempts: i16 = sqlx::query_scalar(
+    let attempts: i16 = sqlx::query_scalar!(
         "WITH raised AS (
            INSERT INTO previews(media_id,version,variant,priority) VALUES($1,$2,$3,10)
            ON CONFLICT(media_id,version,variant)
            DO UPDATE SET priority=excluded.priority WHERE previews.priority<excluded.priority RETURNING attempts
          )
          SELECT COALESCE((SELECT attempts FROM raised),
-           (SELECT attempts FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3),0)::smallint",
+           (SELECT attempts FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3),0)::smallint AS \"attempts!\"",
+        id,
+        version,
+        variant
     )
-    .bind(id)
-    .bind(version)
-    .bind(variant)
     .fetch_one(&state.db)
     .await?;
     Ok(if attempts >= 3 {
@@ -153,7 +156,8 @@ async fn next(state: &State) -> Result<bool> {
         return Ok(false);
     }
     let lease = Uuid::new_v4().to_string();
-    let job: Option<Job> = sqlx::query_as(
+    let job: Option<Job> = sqlx::query_as!(
+        Job,
         "WITH candidate AS (
            SELECT p.media_id,p.version,p.variant FROM previews p
            JOIN media m ON m.id=p.media_id AND m.version=p.version AND m.available
@@ -165,8 +169,8 @@ async fn next(state: &State) -> Result<bool> {
            RETURNING p.media_id,p.version,p.variant,p.attempts
          )
          SELECT l.*,m.path,m.kind FROM leased l JOIN media m ON m.id=l.media_id",
+        &lease
     )
-    .bind(&lease)
     .fetch_optional(&state.db)
     .await?;
     let Some(job) = job else { return Ok(false) };
@@ -183,30 +187,43 @@ async fn next(state: &State) -> Result<bool> {
     if let Err(error) = &result {
         let _ = fs::remove_file(&temporary).await;
         let online = scan::check_media_source(state, &job.path).await.is_ok();
-        sqlx::query(
+        sqlx::query!(
             "UPDATE previews SET attempts=attempts+$5,error=$6,lease=NULL,
              next_at=now()+make_interval(secs=>$7) WHERE media_id=$1 AND version=$2 AND variant=$3 AND lease=$4",
-        ).bind(job.media_id).bind(job.version).bind(&job.variant).bind(&lease)
-            .bind(i16::from(online)).bind(format!("{error:#}").chars().take(500).collect::<String>())
-            .bind(f64::from(15 * (job.attempts + 1)))
-            .execute(&state.db).await?;
+            job.media_id,
+            job.version,
+            &job.variant,
+            &lease,
+            i16::from(online),
+            format!("{error:#}").chars().take(500).collect::<String>(),
+            f64::from(15 * (job.attempts + 1))
+        )
+        .execute(&state.db)
+        .await?;
         return Ok(true);
     }
 
     if let Ok(Some(metadata)) = result {
-        sqlx::query("UPDATE media SET video_metadata=$3 WHERE id=$1 AND version=$2")
-            .bind(job.media_id)
-            .bind(job.version)
-            .bind(metadata)
-            .execute(&state.db)
-            .await?;
+        sqlx::query!(
+            "UPDATE media SET video_metadata=$3 WHERE id=$1 AND version=$2",
+            job.media_id,
+            job.version,
+            metadata
+        )
+        .execute(&state.db)
+        .await?;
     }
 
     let mut transaction = state.db.begin().await?;
-    let locked: Option<bool> = sqlx::query_scalar(
-        "SELECT true FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3 AND lease=$4 FOR UPDATE",
-    ).bind(job.media_id).bind(job.version).bind(&job.variant).bind(&lease)
-        .fetch_optional(&mut *transaction).await?;
+    let locked: Option<bool> = sqlx::query_scalar!(
+        "SELECT true AS \"locked!\" FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3 AND lease=$4 FOR UPDATE",
+        job.media_id,
+        job.version,
+        &job.variant,
+        &lease
+    )
+    .fetch_optional(&mut *transaction)
+    .await?;
     if locked.is_none() {
         let _ = fs::remove_file(&temporary).await;
         return Ok(true);
@@ -220,22 +237,24 @@ async fn next(state: &State) -> Result<bool> {
     fs::rename(&temporary, &output)
         .await
         .with_context(|| format!("Could not publish preview {}", output.display()))?;
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO cached_previews(media_id,version,variant,bytes) VALUES($1,$2,$3,$4)
          ON CONFLICT(media_id,version,variant) DO UPDATE SET bytes=excluded.bytes,touched=now()",
+        job.media_id,
+        job.version,
+        &job.variant,
+        bytes
     )
-    .bind(job.media_id)
-    .bind(job.version)
-    .bind(&job.variant)
-    .bind(bytes)
     .execute(&mut *transaction)
     .await?;
-    sqlx::query("DELETE FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3")
-        .bind(job.media_id)
-        .bind(job.version)
-        .bind(&job.variant)
-        .execute(&mut *transaction)
-        .await?;
+    sqlx::query!(
+        "DELETE FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3",
+        job.media_id,
+        job.version,
+        &job.variant
+    )
+    .execute(&mut *transaction)
+    .await?;
     transaction.commit().await?;
     Ok(true)
 }
@@ -403,21 +422,26 @@ async fn remove_expired_parts(state: &State) -> Result<()> {
 
 async fn evict(state: &State) -> Result<()> {
     let mut transaction = state.db.begin().await?;
-    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(709470042)")
-        .fetch_one(&mut *transaction)
-        .await?;
+    let locked: bool =
+        sqlx::query_scalar!("SELECT pg_try_advisory_xact_lock(709470042) AS \"locked!\"")
+            .fetch_one(&mut *transaction)
+            .await?;
     if !locked {
         return Ok(());
     }
-    let mut total: i64 =
-        sqlx::query_scalar("SELECT COALESCE(sum(bytes),0)::bigint FROM cached_previews")
-            .fetch_one(&mut *transaction)
-            .await?;
+    let mut total: i64 = sqlx::query_scalar!(
+        "SELECT COALESCE(sum(bytes),0)::bigint AS \"total!\" FROM cached_previews"
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
     let limit = i64::try_from(state.settings.cache_bytes).unwrap_or(i64::MAX);
     while total > limit {
-        let batch: Vec<Cached> = sqlx::query_as(
-            "SELECT media_id,version,variant,bytes FROM cached_previews ORDER BY touched LIMIT 128 FOR UPDATE SKIP LOCKED",
-        ).fetch_all(&mut *transaction).await?;
+        let batch: Vec<Cached> = sqlx::query_as!(
+            Cached,
+            "SELECT media_id,version,variant,bytes FROM cached_previews ORDER BY touched LIMIT 128 FOR UPDATE SKIP LOCKED"
+        )
+        .fetch_all(&mut *transaction)
+        .await?;
         if batch.is_empty() {
             break;
         }
@@ -428,12 +452,12 @@ async fn evict(state: &State) -> Result<()> {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
             }
-            sqlx::query(
+            sqlx::query!(
                 "DELETE FROM cached_previews WHERE media_id=$1 AND version=$2 AND variant=$3",
+                item.media_id,
+                item.version,
+                &item.variant
             )
-            .bind(item.media_id)
-            .bind(item.version)
-            .bind(item.variant)
             .execute(&mut *transaction)
             .await?;
             total -= item.bytes;

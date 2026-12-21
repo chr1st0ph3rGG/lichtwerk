@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO media_tags(media_id,tag_id) VALUES ($1,$2)\n                 ON CONFLICT(media_id,tag_id) DO UPDATE SET imported=false,lua_managed=false\n                 WHERE media_tags.lua_managed",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "23480f22c2a148309185c984d52747e49fb6f8b69b5e05b255972dfdb27fe027"
+}

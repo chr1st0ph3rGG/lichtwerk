@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH input AS (\n           SELECT * FROM jsonb_to_recordset($2::jsonb) AS a(path text,namespace text,name text,key text,image text,description text,plugin_priority integer)\n         ), tags_written AS (\n           INSERT INTO tags(namespace,name,tag_key)\n           SELECT DISTINCT ON (namespace,key) namespace,name,key FROM input\n           ORDER BY namespace,key,name COLLATE \"C\"\n           ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key\n           RETURNING id,namespace,tag_key\n         ), desired AS (\n           SELECT DISTINCT m.id AS media_id,t.id AS tag_id FROM input a\n           JOIN media m ON m.path=a.path JOIN tags_written t ON (t.namespace,t.tag_key)=(a.namespace,a.key)\n         ), covers AS (\n           INSERT INTO scan_lua_covers(scan_id,tag_id,path,plugin_priority)\n           SELECT DISTINCT ON (t.id) $3,t.id,a.image,a.plugin_priority FROM input a\n           JOIN tags_written t ON (t.namespace,t.tag_key)=(a.namespace,a.key)\n           WHERE a.image IS NOT NULL ORDER BY t.id,a.plugin_priority DESC,a.image COLLATE \"C\"\n           ON CONFLICT(scan_id,tag_id) DO UPDATE SET path=excluded.path, plugin_priority=excluded.plugin_priority\n             WHERE excluded.plugin_priority>scan_lua_covers.plugin_priority OR\n               (excluded.plugin_priority=scan_lua_covers.plugin_priority AND\n                excluded.path COLLATE \"C\"<scan_lua_covers.path COLLATE \"C\")\n         ), descriptions AS (\n           INSERT INTO scan_lua_descriptions(scan_id,tag_id,description,plugin_priority)\n           SELECT DISTINCT ON (t.id) $3,t.id,a.description,a.plugin_priority FROM input a\n           JOIN tags_written t ON (t.namespace,t.tag_key)=(a.namespace,a.key)\n           WHERE a.description IS NOT NULL\n           ORDER BY t.id,a.plugin_priority DESC,a.description COLLATE \"C\"\n           ON CONFLICT(scan_id,tag_id) DO UPDATE SET\n             description=excluded.description, plugin_priority=excluded.plugin_priority\n             WHERE excluded.plugin_priority>scan_lua_descriptions.plugin_priority OR\n               (excluded.plugin_priority=scan_lua_descriptions.plugin_priority AND\n                excluded.description COLLATE \"C\"<scan_lua_descriptions.description COLLATE \"C\")\n         ), stale AS (\n           DELETE FROM media_tags mt USING media m\n           WHERE mt.media_id=m.id AND m.path=ANY($1) AND mt.lua_managed\n           AND NOT EXISTS (SELECT 1 FROM desired d WHERE (d.media_id,d.tag_id)=(mt.media_id,mt.tag_id))\n         )\n         INSERT INTO media_tags(media_id,tag_id,imported,lua_managed)\n         SELECT media_id,tag_id,true,true FROM desired ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cd151a8a8b90734176fd5364691c6e26809873f01c9ee28bac90ff080c2b0143"
+}

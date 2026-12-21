@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE media_tags SET position=NULL WHERE tag_id=$1 AND position IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4635a514be9e68444cff8db429edd7841087830fdee3bf4c8d6f17aab432eab6"
+}

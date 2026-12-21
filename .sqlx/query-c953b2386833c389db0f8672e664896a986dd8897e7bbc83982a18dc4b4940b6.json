@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE previews SET attempts=0,next_at=now(),error=NULL WHERE attempts>=3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "c953b2386833c389db0f8672e664896a986dd8897e7bbc83982a18dc4b4940b6"
+}

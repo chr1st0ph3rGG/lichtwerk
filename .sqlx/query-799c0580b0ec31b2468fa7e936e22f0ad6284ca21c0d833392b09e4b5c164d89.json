@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT mounts AS \"mounts: Json<Mounts>\" FROM gallery_setup",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "mounts: Json<Mounts>",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "799c0580b0ec31b2468fa7e936e22f0ad6284ca21c0d833392b09e4b5c164d89"
+}

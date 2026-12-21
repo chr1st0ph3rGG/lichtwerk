@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "694f5d72572dd8d474623a8233a869e9cb082ddb5032d264c4cf7262f81abf45"
+}

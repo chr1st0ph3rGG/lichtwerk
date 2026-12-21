@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT image,selected_media_id FROM (\n           SELECT image,selected_media_id,0 AS priority FROM tag_covers c\n           WHERE tag_id=$1 AND image IS NOT NULL AND\n             (selected_media_id IS NULL OR EXISTS (SELECT 1 FROM media WHERE id=c.selected_media_id AND available))\n           UNION ALL\n           SELECT lua_image,NULL,1 FROM tag_covers WHERE tag_id=$1 AND lua_image IS NOT NULL\n         ) covers ORDER BY priority LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "image",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 1,
+        "name": "selected_media_id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "05bcbb274db6ef5f96b02f36d3b0d2141e4579176043e2a6fc6090994580caab"
+}

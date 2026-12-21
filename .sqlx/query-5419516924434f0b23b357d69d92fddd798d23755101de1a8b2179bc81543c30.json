@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH raised AS (\n           INSERT INTO previews(media_id,version,variant,priority) VALUES($1,$2,$3,10)\n           ON CONFLICT(media_id,version,variant)\n           DO UPDATE SET priority=excluded.priority WHERE previews.priority<excluded.priority RETURNING attempts\n         )\n         SELECT COALESCE((SELECT attempts FROM raised),\n           (SELECT attempts FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3),0)::smallint AS \"attempts!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "attempts!",
+        "type_info": "Int2"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "5419516924434f0b23b357d69d92fddd798d23755101de1a8b2179bc81543c30"
+}

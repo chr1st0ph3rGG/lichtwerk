@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH offset_rank AS (SELECT COALESCE(max(position),0) AS last FROM media_tags WHERE tag_id=$1),\n         ranks AS (\n           SELECT r.media_id, o.last+row_number() OVER (ORDER BY\n                 CASE WHEN $2 THEN m.filename_order END,\n                 CASE WHEN $2 THEN m.path END COLLATE \"C\",\n                 CASE WHEN NOT $2 THEN m.id END DESC, m.id) AS position\n           FROM media_tags r JOIN media m ON m.id=r.media_id CROSS JOIN offset_rank o\n           WHERE r.tag_id=$1 AND r.position IS NULL\n         )\n         UPDATE media_tags r SET position=p.position FROM ranks p\n         WHERE r.tag_id=$1 AND r.media_id=p.media_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4d35488e3d448763172f5eaa1bc4c7ef24a680de75caff2a0a40c86150af0746"
+}

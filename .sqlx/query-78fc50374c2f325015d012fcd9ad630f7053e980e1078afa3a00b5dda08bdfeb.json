@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (SELECT (to_jsonb(p) - 'lua_description') ||\n                       jsonb_build_object('description', COALESCE(p.description,p.lua_description))\n                     FROM tags p WHERE p.id=a.source_person_id) AS \"inferred_person: Json<Term>\",\n             COALESCE((SELECT jsonb_agg((to_jsonb(t) - 'lua_description') ||\n                       jsonb_build_object('description', COALESCE(t.description,t.lua_description)) ORDER BY t.name)\n                     FROM tag_links m JOIN tags t ON t.id=m.tag_id\n               WHERE m.owner_tag_id=a.id AND t.namespace='person' AND NOT m.imported),'[]') AS \"people!: Json<Vec<Term>>\",\n             COALESCE((SELECT jsonb_agg(jsonb_build_object('id',t.id,'name',t.name,\n               'namespace',t.namespace,'imported',m.imported) ORDER BY t.namespace,t.name)\n               FROM tag_links m JOIN tags t ON t.id=m.tag_id\n               WHERE m.owner_tag_id=a.id AND t.namespace<>'person'),'[]') AS \"tags!: Json<Vec<TagAssignment>>\"\n             FROM tags a WHERE a.id=$1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "inferred_person: Json<Term>",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "people!: Json<Vec<Term>>",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "tags!: Json<Vec<TagAssignment>>",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "78fc50374c2f325015d012fcd9ad630f7053e980e1078afa3a00b5dda08bdfeb"
+}

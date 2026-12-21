@@ -68,6 +68,26 @@ fn missing() -> Error {
     Error(StatusCode::NOT_FOUND, "not_found", "Entry not found")
 }
 
+fn bad_cursor() -> Error {
+    Error(
+        StatusCode::BAD_REQUEST,
+        "invalid_cursor",
+        "The page cursor does not belong to this list",
+    )
+}
+
+/// Narrows the query cursor to the id its list accepts. A cursor issued by
+/// another list is a client error rather than an empty page.
+fn narrow<T>(
+    cursor: Option<catalog::Cursor>,
+    id: impl Fn(catalog::Cursor) -> Option<T>,
+) -> Api<Option<T>> {
+    match cursor {
+        Some(cursor) => id(cursor).ok_or_else(bad_cursor).map(Some),
+        None => Ok(None),
+    }
+}
+
 pub(crate) fn router(state: State) -> Router {
     let protected = Router::new()
         .route("/session", get(session))
@@ -164,12 +184,14 @@ async fn authenticate(
     };
     let token = session_token(&request).ok_or_else(denied)?;
     let digest = Sha256::digest(token.as_bytes()).to_vec();
-    let valid: bool = sqlx::query_scalar(
+    // The database reports EXISTS as nullable, so a NULL result counts as invalid.
+    let valid = sqlx::query_scalar!(
         "SELECT EXISTS(SELECT 1 FROM sessions WHERE token=$1 AND expires_at>now())",
+        digest
     )
-    .bind(digest)
     .fetch_one(&state.db)
-    .await?;
+    .await?
+    .unwrap_or(false);
     if !valid {
         return Err(denied());
     }
@@ -207,11 +229,11 @@ async fn login(
     }
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let digest = Sha256::digest(token.as_bytes()).to_vec();
-    sqlx::query(
+    sqlx::query!(
         "WITH expired AS (DELETE FROM sessions WHERE expires_at<=now())
          INSERT INTO sessions(token,expires_at) VALUES($1,now()+interval '7 days')",
+        digest
     )
-    .bind(digest)
     .execute(&state.db)
     .await?;
     Ok((
@@ -237,10 +259,12 @@ async fn logout(AppState(state): AppState<State>, request: Request) -> Api<Respo
         return Ok(session_body(false).into_response());
     }
     if let Some(token) = session_token(&request) {
-        sqlx::query("DELETE FROM sessions WHERE token=$1")
-            .bind(Sha256::digest(token.as_bytes()).to_vec())
-            .execute(&state.db)
-            .await?;
+        sqlx::query!(
+            "DELETE FROM sessions WHERE token=$1",
+            Sha256::digest(token.as_bytes()).to_vec()
+        )
+        .execute(&state.db)
+        .await?;
     }
     Ok((
         [(
@@ -256,21 +280,24 @@ async fn list_media(
     AppState(state): AppState<State>,
     Query(filter): Query<catalog::Filter>,
 ) -> Api<Json<catalog::Page<catalog::Asset>>> {
-    Ok(Json(catalog::media(&state, filter).await?))
+    let before = narrow(filter.before, catalog::Cursor::media_id)?;
+    Ok(Json(catalog::media(&state, filter, before).await?))
 }
 
 async fn list_albums(
     AppState(state): AppState<State>,
     Query(filter): Query<catalog::Filter>,
 ) -> Api<Json<catalog::Page<catalog::Album>>> {
-    Ok(Json(catalog::albums(&state, filter).await?))
+    let before = narrow(filter.before, catalog::Cursor::into_album_page)?;
+    Ok(Json(catalog::albums(&state, filter, before).await?))
 }
 
 async fn list_tags(
     AppState(state): AppState<State>,
     Query(filter): Query<catalog::Filter>,
 ) -> Api<Json<catalog::Page<catalog::DirectoryEntry>>> {
-    Ok(Json(catalog::directory(&state, filter).await?))
+    let before = narrow(filter.before, catalog::Cursor::tag_id)?;
+    Ok(Json(catalog::directory(&state, filter, before).await?))
 }
 
 async fn options(
@@ -498,20 +525,26 @@ async fn start_scan(AppState(state): AppState<State>) -> Api<Json<Value>> {
 }
 
 async fn failures(AppState(state): AppState<State>) -> Api<Json<Value>> {
-    let entries: Vec<(String, String, Option<String>)> = sqlx::query_as(
+    let rows = sqlx::query!(
         "SELECT m.name,p.variant,p.error FROM previews p JOIN media m ON m.id=p.media_id AND m.available
-         WHERE p.attempts>=3 ORDER BY p.next_at DESC LIMIT 50",
-    ).fetch_all(&state.db).await?;
+         WHERE p.attempts>=3 ORDER BY p.next_at DESC LIMIT 50"
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let entries: Vec<(String, String, Option<String>)> = rows
+        .into_iter()
+        .map(|row| (row.name, row.variant, row.error))
+        .collect();
     Ok(Json(json!(entries)))
 }
 
 async fn retry_previews(AppState(state): AppState<State>) -> Api<Json<Value>> {
     let updated =
-        sqlx::query("UPDATE previews SET attempts=0,next_at=now(),error=NULL WHERE attempts>=3")
+        sqlx::query!("UPDATE previews SET attempts=0,next_at=now(),error=NULL WHERE attempts>=3")
             .execute(&state.db)
             .await?
             .rows_affected();
-    Ok(Json(json!({"queued":updated})))
+    Ok(Json(json!({ "queued": updated })))
 }
 
 fn target(value: &str) -> Api<catalog::Target> {

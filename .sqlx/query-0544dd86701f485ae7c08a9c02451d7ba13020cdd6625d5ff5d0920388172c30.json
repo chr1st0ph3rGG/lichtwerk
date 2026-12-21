@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH discarded AS (DELETE FROM scan_dirs WHERE scan_id=$1),\n                  discarded_covers AS (DELETE FROM scan_lua_covers WHERE scan_id=$1),\n                  discarded_descriptions AS (DELETE FROM scan_lua_descriptions WHERE scan_id=$1)\n             UPDATE scans SET state='failed', error=$2, finished_at=now() WHERE id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0544dd86701f485ae7c08a9c02451d7ba13020cdd6625d5ff5d0920388172c30"
+}

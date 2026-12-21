@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH candidate AS (\n           SELECT p.media_id,p.version,p.variant FROM previews p\n           JOIN media m ON m.id=p.media_id AND m.version=p.version AND m.available\n           WHERE p.attempts<3 AND p.next_at<=now()\n           ORDER BY p.priority DESC,p.next_at,p.media_id FOR UPDATE OF p SKIP LOCKED LIMIT 1\n         ), leased AS (\n           UPDATE previews p SET next_at=now()+interval '4 minutes', lease=$1\n           FROM candidate c WHERE (p.media_id,p.version,p.variant)=(c.media_id,c.version,c.variant)\n           RETURNING p.media_id,p.version,p.variant,p.attempts\n         )\n         SELECT l.*,m.path,m.kind FROM leased l JOIN media m ON m.id=l.media_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "media_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "version",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "variant",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "attempts",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "kind",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "689fa7016977191650cf7b4e110c5128ff5e52ed23ccc5c7d6de1bfc76214e5d"
+}

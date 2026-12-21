@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM gallery_setup) AS \"configured!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "configured!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2d5fa1c53b76c607194bd6a2e3031a4094da4ca2cebe9dc4ae6500861caeb8ed"
+}

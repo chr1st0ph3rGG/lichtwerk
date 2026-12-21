@@ -3,7 +3,7 @@ mod plugin;
 use crate::State;
 use anyhow::{Context, Result, ensure};
 use plugin::{Tag, TagScripts};
-use sqlx::{Connection, PgConnection, Row, types::Json};
+use sqlx::{Connection, PgConnection, types::Json};
 use std::{
     collections::BTreeMap,
     path::{Component, Path},
@@ -129,21 +129,24 @@ async fn check_mounts(state: &State, expected: &Mounts) -> Result<Mounts> {
 async fn configured_mounts<'e>(
     db: impl sqlx::PgExecutor<'e>,
 ) -> sqlx::Result<Option<Json<Mounts>>> {
-    sqlx::query_scalar("SELECT mounts FROM gallery_setup")
+    sqlx::query_scalar!("SELECT mounts AS \"mounts: Json<Mounts>\" FROM gallery_setup",)
         .fetch_optional(db)
         .await
 }
 
 pub async fn check_media_source(state: &State, path: &str) -> Result<()> {
     let first = path.split('/').next().unwrap_or_default();
-    let mount: Option<(String, String)> = sqlx::query_as(
-        "SELECT '', mounts->>'' FROM gallery_setup WHERE mounts ? ''
-         UNION ALL SELECT $1, mounts->>$1 FROM gallery_setup WHERE mounts ? $1",
+    // The mount keys are verified by the WHERE clauses, so the identities
+    // are never NULL and the COALESCE only satisfies compile-time checks.
+    let mount = sqlx::query!(
+        "SELECT '' AS \"name!\", COALESCE(mounts->>'' ,'') AS \"identity!\" FROM gallery_setup WHERE mounts ? ''
+         UNION ALL SELECT $1, COALESCE(mounts->>$1,'') FROM gallery_setup WHERE mounts ? $1",
+        first
     )
-    .bind(first)
     .fetch_optional(&state.db)
     .await?;
-    let (name, expected) = mount.context("Media mount has not been verified by a scan")?;
+    let mount = mount.context("Media mount has not been verified by a scan")?;
+    let (name, expected) = (mount.name, mount.identity);
     let actual = timeout(Duration::from_secs(5), directory_identity(state, &name))
         .await
         .context("Checking the media mount timed out")??;
@@ -156,19 +159,19 @@ pub async fn check_media_source(state: &State, path: &str) -> Result<()> {
 }
 
 pub async fn is_configured<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<bool> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM gallery_setup)")
+    sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM gallery_setup) AS \"configured!\"")
         .fetch_one(db)
         .await
 }
 
 async fn is_due<'e>(db: impl sqlx::PgExecutor<'e>, interval: Duration) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         "SELECT EXISTS(SELECT 1 FROM scans WHERE state IN ('queued','running'))
           OR ($1::double precision > 0 AND COALESCE(
                (SELECT EXTRACT(epoch FROM now() - max(finished_at))::double precision FROM scans),
-               $1) >= $1)",
+               $1) >= $1) AS \"due!\"",
+        interval.as_secs_f64()
     )
-    .bind(interval.as_secs_f64())
     .fetch_one(db)
     .await
 }
@@ -183,10 +186,10 @@ pub async fn setup_mounts(state: &State) -> Result<Mounts> {
 
 pub async fn complete_setup(state: &State, mounts: &Mounts) -> sqlx::Result<()> {
     let mut tx = state.db.begin().await?;
-    let inserted = sqlx::query(
+    let inserted = sqlx::query!(
         "INSERT INTO gallery_setup(mounts) VALUES ($1) ON CONFLICT(singleton) DO NOTHING",
+        Json(mounts) as _
     )
-    .bind(Json(mounts))
     .execute(&mut *tx)
     .await?;
 
@@ -198,7 +201,7 @@ pub async fn complete_setup(state: &State, mounts: &Mounts) -> sqlx::Result<()> 
 }
 
 pub async fn queue<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<i64> {
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         "INSERT INTO scans DEFAULT VALUES
          ON CONFLICT ((1)) WHERE state IN ('queued','running')
          DO UPDATE SET state = scans.state RETURNING id",
@@ -228,19 +231,19 @@ async fn tick(state: &State) -> Result<()> {
         return Ok(());
     }
     let mut connection = state.db.acquire().await?.detach();
-    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-        .bind(SCAN_LOCK)
-        .fetch_one(&mut connection)
-        .await?;
+    let locked: bool =
+        sqlx::query_scalar!("SELECT pg_try_advisory_lock($1) AS \"locked!\"", SCAN_LOCK)
+            .fetch_one(&mut connection)
+            .await?;
     if !locked {
         return Ok(());
     }
     let mut active: Option<i64> =
-        sqlx::query_scalar("SELECT id FROM scans WHERE state IN ('queued','running')")
+        sqlx::query_scalar!("SELECT id FROM scans WHERE state IN ('queued','running')")
             .fetch_optional(&mut connection)
             .await?;
     if active.is_none() && !state.settings.scan_interval.is_zero() {
-        let age: Option<f64> = sqlx::query_scalar(
+        let age: Option<f64> = sqlx::query_scalar!(
             "SELECT EXTRACT(epoch FROM now() - max(finished_at))::double precision FROM scans",
         )
         .fetch_one(&mut connection)
@@ -256,14 +259,14 @@ async fn tick(state: &State) -> Result<()> {
             return Err(error);
         }
         tracing::warn!(id, %error, "Media scan failed");
-        sqlx::query(
+        sqlx::query!(
             "WITH discarded AS (DELETE FROM scan_dirs WHERE scan_id=$1),
                   discarded_covers AS (DELETE FROM scan_lua_covers WHERE scan_id=$1),
                   discarded_descriptions AS (DELETE FROM scan_lua_descriptions WHERE scan_id=$1)
              UPDATE scans SET state='failed', error=$2, finished_at=now() WHERE id=$1",
+            id,
+            format!("{error:#}")
         )
-        .bind(id)
-        .bind(format!("{error:#}"))
         .execute(&mut connection)
         .await?;
     }
@@ -279,22 +282,23 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
     let roots: Vec<_> = mounts.keys().cloned().collect();
     let mounted_roots = !mounts.contains_key("");
     // Persist the mount layout and initial directories together for interrupted scans.
-    sqlx::query(
+    sqlx::query!(
         "WITH started AS (
            UPDATE scans SET state='running', source_mounts=$2 WHERE id=$1 AND state='queued' RETURNING id
          )
          INSERT INTO scan_dirs (scan_id,path) SELECT id,unnest($3::text[]) FROM started",
+        id,
+        Json(&mounts) as _,
+        &roots
     )
-    .bind(id)
-    .bind(Json(&mounts))
-    .bind(&roots)
     .execute(&mut *connection)
     .await?;
-    let pinned: Option<Json<Mounts>> =
-        sqlx::query_scalar("SELECT source_mounts FROM scans WHERE id=$1")
-            .bind(id)
-            .fetch_one(&mut *connection)
-            .await?;
+    let pinned: Option<Json<Mounts>> = sqlx::query_scalar!(
+        "SELECT source_mounts AS \"source_mounts: Json<Mounts>\" FROM scans WHERE id=$1",
+        id
+    )
+    .fetch_one(&mut *connection)
+    .await?;
     ensure!(
         pinned.as_ref().map(|value| &value.0) == Some(&mounts),
         "Media mounts changed during an interrupted scan. Start a new scan."
@@ -306,12 +310,12 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
         &state.settings.source,
     )
     .await?;
-    let pinned = sqlx::query(
+    let pinned = sqlx::query!(
         "UPDATE scans SET lua_revision=COALESCE(lua_revision,$2)
          WHERE id=$1 AND (lua_revision IS NULL OR lua_revision=$2)",
+        id,
+        &scripts.revision
     )
-    .bind(id)
-    .bind(&scripts.revision)
     .execute(&mut *connection)
     .await?;
     ensure!(
@@ -319,10 +323,10 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
         "Scan plugins changed during an interrupted scan. Start a new scan."
     );
     let script = scripts.active().then_some(&scripts);
-    while let Some(path) = sqlx::query_scalar::<_, String>(
+    while let Some(path) = sqlx::query_scalar!(
         "SELECT path FROM scan_dirs WHERE scan_id=$1 ORDER BY path LIMIT 1",
+        id
     )
-    .bind(id)
     .fetch_optional(&mut *connection)
     .await?
     {
@@ -351,7 +355,7 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
         discover_mounts(state).await? == mounts,
         "Media mounts changed during the scan. Start a new scan."
     );
-    sqlx::query(
+    sqlx::query!(
         "WITH missing AS (UPDATE media SET available=false WHERE available AND last_scan<>$1),
               clear_covers AS (DELETE FROM scan_lua_covers WHERE scan_id=$1),
               descriptions AS (
@@ -362,9 +366,9 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
               ),
               remember_mounts AS (UPDATE gallery_setup SET mounts=$2)
          UPDATE scans SET state='done', finished_at=now() WHERE id=$1",
+        id,
+        Json(&mounts) as _
     )
-    .bind(id)
-    .bind(Json(&mounts))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -378,32 +382,35 @@ async fn publish_lua_covers(
 ) -> Result<()> {
     let mut after = 0i64;
     loop {
-        let covers: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
-            "SELECT c.tag_id,c.path,m.id FROM scan_lua_covers c
+        let rows = sqlx::query!(
+            // The LEFT JOIN can leave m.id NULL; sqlx nullability inference
+            // misses outer joins, so the "media_id?" override is required.
+            "SELECT c.tag_id,c.path,m.id AS \"media_id?\" FROM scan_lua_covers c
              LEFT JOIN media m ON m.path=c.path AND m.last_scan=$1 AND m.available AND m.kind='image'
              WHERE c.scan_id=$1 AND c.tag_id>$2 ORDER BY c.tag_id LIMIT 128",
+            scan,
+            after
         )
-        .bind(scan)
-        .bind(after)
         .fetch_all(&mut *connection)
         .await?;
-        if covers.is_empty() {
+        if rows.is_empty() {
             break;
         }
-        for (tag, path, media) in covers {
+        for row in rows {
+            let (tag, path, media) = (row.tag_id, row.path, row.media_id);
             let image = if media.is_none() {
                 let context = format!("Could not read Lua cover {path}");
                 Some(script.cover_image(path).await.with_context(|| context)?)
             } else {
                 None
             };
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO tag_covers(tag_id,lua_media_id,lua_image) VALUES($1,$2,$3)
                  ON CONFLICT(tag_id) DO UPDATE SET lua_media_id=excluded.lua_media_id,lua_image=excluded.lua_image",
+                tag,
+                media,
+                image
             )
-            .bind(tag)
-            .bind(media)
-            .bind(image)
             .execute(&mut *connection)
             .await?;
             after = tag;
@@ -511,10 +518,15 @@ async fn visit(
         }
     }
     flush(connection, id, person_id, album_id, &files, &directories).await?;
-    sqlx::query(
+    sqlx::query!(
         "WITH removed AS (DELETE FROM scan_dirs WHERE scan_id=$1 AND path=$2 RETURNING scan_id)
          UPDATE scans SET files=files+$3,directories=directories+1 WHERE id IN (SELECT scan_id FROM removed)",
-    ).bind(id).bind(path).bind(count).execute(connection).await?;
+        id,
+        path,
+        count
+    )
+    .execute(connection)
+    .await?;
     Ok(())
 }
 
@@ -533,24 +545,33 @@ async fn classify(
     }
     let mut names = relative.split('/');
     let person = names.next().context("Person directory is missing")?;
-    let person_id = sqlx::query_scalar(
+    let person_id = sqlx::query_scalar!(
         "INSERT INTO tags(namespace,name,tag_key) VALUES('person',$1,$2) ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key RETURNING id",
-    ).bind(person).bind(format!("name:{}",person.to_lowercase())).fetch_one(&mut *connection).await?;
+        person,
+        format!("name:{}", person.to_lowercase())
+    )
+    .fetch_one(&mut *connection)
+    .await?;
     let Some(album) = names.next() else {
         return Ok((Some(person_id), None));
     };
     let album_end = path.len() - relative.len() + person.len() + 1 + album.len();
-    let album_id = sqlx::query_scalar(
+    let album_id = sqlx::query_scalar!(
         "INSERT INTO tags(namespace,tag_key,source_path,name,source_person_id) VALUES('album','path:'||$1,$1,$2,$3)
          ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key RETURNING id",
+        &path[..album_end],
+        album,
+        person_id
     )
-    .bind(&path[..album_end])
-    .bind(album)
-    .bind(person_id)
     .fetch_one(&mut *connection)
     .await?;
-    sqlx::query("INSERT INTO tag_links(owner_tag_id,tag_id,imported) VALUES($1,$2,true) ON CONFLICT DO NOTHING")
-        .bind(album_id).bind(person_id).execute(connection).await?;
+    sqlx::query!(
+        "INSERT INTO tag_links(owner_tag_id,tag_id,imported) VALUES($1,$2,true) ON CONFLICT DO NOTHING",
+        album_id,
+        person_id
+    )
+    .execute(connection)
+    .await?;
     Ok((Some(person_id), Some(album_id)))
 }
 
@@ -563,25 +584,27 @@ async fn flush(
     directories: &[String],
 ) -> Result<()> {
     if !directories.is_empty() {
-        sqlx::query("INSERT INTO scan_dirs SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING")
-            .bind(scan)
-            .bind(directories)
-            .execute(&mut *connection)
-            .await?;
+        sqlx::query!(
+            "INSERT INTO scan_dirs SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING",
+            scan,
+            directories
+        )
+        .execute(&mut *connection)
+        .await?;
     }
     if files.is_empty() {
         return Ok(());
     }
-    let paths: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
-    let names: Vec<_> = files.iter().map(|file| file.name.as_str()).collect();
-    let kinds: Vec<_> = files.iter().map(|file| file.kind).collect();
+    let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
+    let names: Vec<String> = files.iter().map(|file| file.name.clone()).collect();
+    let kinds: Vec<String> = files.iter().map(|file| file.kind.to_string()).collect();
     let sizes: Vec<_> = files.iter().map(|file| file.bytes).collect();
     let keys: Vec<_> = files
         .iter()
         .map(|file| crate::filename::sort_key(&file.name))
         .collect();
     let times: Vec<_> = files.iter().map(|file| file.modified).collect();
-    sqlx::query(
+    sqlx::query!(
         "WITH imported AS (
            INSERT INTO media(path,name,kind,size,modified_ns,filename_order,person_id,album_id,last_scan)
            SELECT path,name,kind,size,mtime,filename_order,$7,$8,$9
@@ -603,8 +626,18 @@ async fn flush(
          SELECT id,version,CASE WHEN kind='video' THEN 'video-start' ELSE 'grid' END FROM imported i
          WHERE NOT EXISTS (SELECT 1 FROM media m WHERE m.id=i.id AND m.version=i.version)
          ON CONFLICT DO NOTHING",
-    ).bind(paths).bind(names).bind(kinds).bind(sizes).bind(times).bind(keys)
-        .bind(person).bind(album).bind(scan).execute(&mut *connection).await?;
+        &paths,
+        &names,
+        &kinds,
+        &sizes,
+        &times,
+        &keys,
+        person,
+        album,
+        scan
+    )
+    .execute(&mut *connection)
+    .await?;
     if files[0].lua_tags.is_some() {
         apply_lua_tags(connection, scan, files).await?;
     }
@@ -623,7 +656,7 @@ async fn apply_lua_tags(
         tag: &'a Tag,
     }
 
-    let paths: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
+    let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
     let assignments: Vec<_> = files
         .iter()
         .flat_map(|file| {
@@ -633,7 +666,7 @@ async fn apply_lua_tags(
             })
         })
         .collect();
-    sqlx::query(
+    sqlx::query!(
         "WITH input AS (
            SELECT * FROM jsonb_to_recordset($2::jsonb) AS a(path text,namespace text,name text,key text,image text,description text,plugin_priority integer)
          ), tags_written AS (
@@ -672,10 +705,10 @@ async fn apply_lua_tags(
          )
          INSERT INTO media_tags(media_id,tag_id,imported,lua_managed)
          SELECT media_id,tag_id,true,true FROM desired ON CONFLICT DO NOTHING",
+        &paths,
+        sqlx::types::Json(assignments) as _,
+        scan
     )
-    .bind(paths)
-    .bind(sqlx::types::Json(assignments))
-    .bind(scan)
     .execute(connection)
     .await?;
     Ok(())
@@ -700,16 +733,15 @@ pub async fn safe_path(state: &State, relative: &str) -> Result<std::path::PathB
 
 pub async fn status(state: &State) -> Result<serde_json::Value> {
     let row =
-        sqlx::query("SELECT id,state,files,directories,error FROM scans ORDER BY id DESC LIMIT 1")
+        sqlx::query!("SELECT id,state,files,directories,error FROM scans ORDER BY id DESC LIMIT 1")
             .fetch_optional(&state.db)
             .await?;
     let mut status = row.map_or_else(
         || serde_json::json!({"state":"idle"}),
         |row| {
             serde_json::json!({
-                "id":row.get::<i64,_>("id"), "state":row.get::<String,_>("state"),
-                "files":row.get::<i64,_>("files"), "directories":row.get::<i64,_>("directories"),
-                "error":row.get::<Option<String>,_>("error")
+                "id":row.id, "state":row.state, "files":row.files,
+                "directories":row.directories, "error":row.error
             })
         },
     );

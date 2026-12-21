@@ -1,6 +1,102 @@
 use crate::State;
-use serde::{Deserialize, Serialize};
+use base64::Engine as _;
+use serde::{Deserialize, Serialize, de::Error as _};
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Json};
+
+/// Position where a paged list continues. Each list kind emits and accepts
+/// only its own cursor variants; on the API the cursor travels as URL-safe
+/// base64 so callers treat it as an opaque string instead of a signed id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cursor {
+    /// An album card of the album overview, addressed by its tag id.
+    Album(i64),
+    /// A standalone video card of the album overview, addressed by its media id.
+    Video(i64),
+    /// A row of the media list, addressed by its media id.
+    Media(i64),
+    /// A row of the tag directory, addressed by its tag id.
+    Tag(i64),
+}
+
+impl Cursor {
+    const fn kind(self) -> char {
+        match self {
+            Self::Album(_) => 'a',
+            Self::Video(_) => 'v',
+            Self::Media(_) => 'm',
+            Self::Tag(_) => 't',
+        }
+    }
+
+    const fn id(self) -> i64 {
+        match self {
+            Self::Album(id) | Self::Video(id) | Self::Media(id) | Self::Tag(id) => id,
+        }
+    }
+
+    /// Encodes the cursor as URL-safe unpadded base64 of a kind letter plus
+    /// the row id, for example `a42` for album 42.
+    pub fn encode(self) -> String {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!(
+            "{}{}",
+            self.kind(),
+            self.id()
+        ))
+    }
+
+    /// Reverses [`Self::encode`], rejecting anything that is not a cursor
+    /// this API issued.
+    pub fn decode(value: &str) -> Option<Self> {
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(value)
+            .ok()?;
+        let text = std::str::from_utf8(&bytes).ok()?;
+        let mut chars = text.chars();
+        let kind = chars.next()?;
+        let id = chars.as_str().parse().ok()?;
+        match kind {
+            'a' => Some(Self::Album(id)),
+            'v' => Some(Self::Video(id)),
+            'm' => Some(Self::Media(id)),
+            't' => Some(Self::Tag(id)),
+            _ => None,
+        }
+    }
+
+    /// Media id for [`Self::Media`] cursors; other kinds belong to other lists.
+    pub fn media_id(self) -> Option<i64> {
+        match self {
+            Self::Media(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Tag id for [`Self::Tag`] cursors; other kinds belong to other lists.
+    pub fn tag_id(self) -> Option<i64> {
+        match self {
+            Self::Tag(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Passes album overview cursors through and rejects other kinds.
+    pub fn into_album_page(self) -> Option<Self> {
+        matches!(self, Self::Album(_) | Self::Video(_)).then_some(self)
+    }
+}
+
+impl Serialize for Cursor {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.encode())
+    }
+}
+
+impl<'de> Deserialize<'de> for Cursor {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Self::decode(&value).ok_or_else(|| D::Error::custom("invalid page cursor"))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,7 +136,7 @@ impl Sort {
 
 #[derive(Debug, Deserialize, Default)]
 pub struct Filter {
-    pub before: Option<i64>,
+    pub before: Option<Cursor>,
     pub sort: Option<Sort>,
     pub person: Option<i64>,
     pub album: Option<i64>,
@@ -98,7 +194,7 @@ pub struct DirectoryEntry {
 #[derive(Serialize)]
 pub struct Page<T> {
     items: Vec<T>,
-    next: Option<i64>,
+    next: Option<Cursor>,
 }
 
 #[derive(Serialize)]
@@ -167,7 +263,11 @@ fn pattern(text: &str) -> String {
     )
 }
 
-pub async fn media(state: &State, filter: Filter) -> sqlx::Result<Page<Asset>> {
+pub async fn media(
+    state: &State,
+    filter: Filter,
+    before: Option<i64>,
+) -> sqlx::Result<Page<Asset>> {
     let limit = filter.limit.unwrap_or(72).clamp(1, 100);
     let anchor = if let Some(id) = filter.gallery.or(filter.album) {
         Some(get_tag(state, id).await?)
@@ -204,7 +304,7 @@ pub async fn media(state: &State, filter: Filter) -> sqlx::Result<Page<Asset>> {
         } else {
             "modified_ns"
         };
-        if let Some(before) = filter.before {
+        if let Some(before) = before {
             builder
                 .push(" AND (a.")
                 .push(key)
@@ -221,7 +321,7 @@ pub async fn media(state: &State, filter: Filter) -> sqlx::Result<Page<Asset>> {
     } else {
         match anchor {
             Some(tag) if tag.manual_order => {
-                if let Some(before) = filter.before {
+                if let Some(before) = before {
                     builder.push(" AND (COALESCE(g.position,9223372036854775807),a.filename_order,a.path COLLATE \"C\",a.id) >
                     (SELECT COALESCE(c.position,9223372036854775807),b.filename_order,b.path COLLATE \"C\",b.id
                      FROM media b JOIN media_tags c ON c.media_id=b.id WHERE c.tag_id=")
@@ -232,7 +332,7 @@ pub async fn media(state: &State, filter: Filter) -> sqlx::Result<Page<Asset>> {
                 );
             }
             Some(tag) if tag.namespace == "album" => {
-                if let Some(before) = filter.before {
+                if let Some(before) = before {
                     builder
                         .push(
                             " AND (a.filename_order,a.path COLLATE \"C\",a.id) >
@@ -244,7 +344,7 @@ pub async fn media(state: &State, filter: Filter) -> sqlx::Result<Page<Asset>> {
                 builder.push(" ORDER BY a.filename_order,a.path COLLATE \"C\",a.id");
             }
             _ => {
-                if let Some(before) = filter.before {
+                if let Some(before) = before {
                     builder.push(" AND a.id<").push_bind(before);
                 }
                 builder.push(" ORDER BY a.id DESC");
@@ -255,16 +355,22 @@ pub async fn media(state: &State, filter: Filter) -> sqlx::Result<Page<Asset>> {
     let mut items: Vec<Asset> = builder.build_query_as().fetch_all(&state.db).await?;
     let next = if items.len() > limit as usize {
         items.pop();
-        items.last().map(|item| item.id)
+        items.last().map(|item| Cursor::Media(item.id))
     } else {
         None
     };
     Ok(Page { items, next })
 }
 
-pub async fn albums(state: &State, filter: Filter) -> sqlx::Result<Page<Album>> {
+pub async fn albums(
+    state: &State,
+    filter: Filter,
+    before: Option<Cursor>,
+) -> sqlx::Result<Page<Album>> {
     let limit = i64::from(filter.limit.unwrap_or(72).clamp(1, 100));
-    // Positive cursors are tag IDs. Negative cursors identify standalone video cards.
+    // Album cards and standalone video cards share one cursor stream: the
+    // cursor kind says which row type the id addresses.
+    let before = before.filter(|cursor| matches!(cursor, Cursor::Album(_) | Cursor::Video(_)));
     let mut builder = QueryBuilder::new("WITH ");
     let sort = filter.sort;
     let by_date = sort.is_some_and(|sort| !sort.by_name());
@@ -283,11 +389,12 @@ pub async fn albums(state: &State, filter: Filter) -> sqlx::Result<Page<Album>> 
         add_filters(&mut builder, &filter, Target::Album);
         builder.push(" GROUP BY a.id), ");
     }
-    if let (Some(_), Some(before)) = (sort, filter.before) {
-        let (table, key, is_video) = if before < 0 {
-            ("media", video_key, "true")
-        } else {
-            ("tags", album_key, "false")
+    // The cursor CTE pins the row the caller last saw, resolved through the
+    // same sort key and kind marker that the page comparison uses.
+    if let (Some(_), Some(cursor)) = (sort, before) {
+        let (table, key, is_video) = match cursor {
+            Cursor::Video(_) => ("media", video_key, "true"),
+            _ => ("tags", album_key, "false"),
         };
         builder
             .push("cursor AS (SELECT ")
@@ -297,12 +404,12 @@ pub async fn albums(state: &State, filter: Filter) -> sqlx::Result<Page<Album>> 
             .push(" AS is_video,a.id FROM ")
             .push(table)
             .push(" a");
-        if by_date && before >= 0 {
+        if by_date && matches!(cursor, Cursor::Album(_)) {
             builder.push(" JOIN folder_dates d ON d.id=a.id");
         }
         builder
             .push(" WHERE a.id=")
-            .push_bind(before.saturating_abs())
+            .push_bind(cursor.id())
             .push("), ");
     }
     builder
@@ -321,20 +428,18 @@ pub async fn albums(state: &State, filter: Filter) -> sqlx::Result<Page<Album>> 
             .push(ALBUM_PHOTOS)
             .push("a.id)");
     }
-    if let Some(sort) = sort {
-        if filter.before.is_some() {
-            album_cursor(&mut builder, sort, album_key, "false");
+    match (sort, before) {
+        // Explicit sorts resume through the pinned cursor row.
+        (Some(sort), Some(_)) => album_cursor(&mut builder, sort, album_key, "false"),
+        // The default sort continues by album id after an album cursor...
+        (None, Some(Cursor::Album(id))) => {
+            builder.push(" AND a.id<").push_bind(id);
         }
-    } else {
-        match filter.before {
-            Some(id) if id < 0 => {
-                builder.push(" AND false");
-            }
-            Some(id) => {
-                builder.push(" AND a.id<").push_bind(id);
-            }
-            None => {}
+        // ...and stops once the page has moved past the albums into videos.
+        (None, Some(Cursor::Video(_))) => {
+            builder.push(" AND false");
         }
+        _ => {}
     }
     if !by_date {
         add_filters(&mut builder, &filter, Target::Album);
@@ -354,12 +459,12 @@ pub async fn albums(state: &State, filter: Filter) -> sqlx::Result<Page<Album>> 
         )
         .push(video_key)
         .push(" AS sort_key FROM media a WHERE a.available AND a.kind='video'");
-    if let Some(sort) = sort {
-        if filter.before.is_some() {
-            album_cursor(&mut builder, sort, video_key, "true");
+    match (sort, before) {
+        (Some(sort), Some(_)) => album_cursor(&mut builder, sort, video_key, "true"),
+        (None, Some(Cursor::Video(id))) => {
+            builder.push(" AND a.id<").push_bind(id);
         }
-    } else if let Some(id) = filter.before.filter(|id| *id < 0) {
-        builder.push(" AND a.id<").push_bind(id.saturating_neg());
+        _ => {}
     }
     add_filters(&mut builder, &filter, Target::Asset);
     if let Some(sort) = sort {
@@ -377,8 +482,7 @@ pub async fn albums(state: &State, filter: Filter) -> sqlx::Result<Page<Album>> 
         .push(" LIMIT ")
         .push_bind(limit + 1)
         .push(
-            ") SELECT CASE WHEN a.is_video THEN -a.id ELSE a.id END AS id,
-                      a.name,a.person_name,a.source_path,a.description,a.video,
+            ") SELECT a.id,a.name,a.person_name,a.source_path,a.description,a.video,
                       CASE WHEN a.is_video THEN 1 ELSE (",
         )
         .push("SELECT count(*) ")
@@ -392,7 +496,13 @@ pub async fn albums(state: &State, filter: Filter) -> sqlx::Result<Page<Album>> 
     let mut items: Vec<Album> = builder.build_query_as().fetch_all(&state.db).await?;
     let next = if items.len() > limit as usize {
         items.pop();
-        items.last().map(|item| item.id)
+        items.last().map(|item| {
+            if item.video.is_some() {
+                Cursor::Video(item.id)
+            } else {
+                Cursor::Album(item.id)
+            }
+        })
     } else {
         None
     };
@@ -413,7 +523,11 @@ fn album_cursor(builder: &mut QueryBuilder<'_, Postgres>, sort: Sort, key: &str,
 const ALBUM_PHOTOS: &str = "FROM media_tags r JOIN media m ON m.id=r.media_id
      WHERE m.available AND m.kind='image' AND r.tag_id=";
 
-pub async fn directory(state: &State, filter: Filter) -> sqlx::Result<Page<DirectoryEntry>> {
+pub async fn directory(
+    state: &State,
+    filter: Filter,
+    before: Option<i64>,
+) -> sqlx::Result<Page<DirectoryEntry>> {
     let limit = filter.limit.unwrap_or(72).clamp(1, 100);
     let mut builder = QueryBuilder::new(
         "WITH page AS (
@@ -452,7 +566,7 @@ pub async fn directory(state: &State, filter: Filter) -> sqlx::Result<Page<Direc
         None => "name",
         Some(_) => "lower(name)",
     };
-    if let Some(before) = filter.before {
+    if let Some(before) = before {
         if sort.by_name() {
             builder
                 .push(" AND (")
@@ -519,7 +633,7 @@ pub async fn directory(state: &State, filter: Filter) -> sqlx::Result<Page<Direc
     let mut items: Vec<DirectoryEntry> = builder.build_query_as().fetch_all(&state.db).await?;
     let next = if items.len() > limit as usize {
         items.pop();
-        items.last().map(|item| item.tag.id)
+        items.last().map(|item| Cursor::Tag(item.tag.id))
     } else {
         None
     };
@@ -528,14 +642,15 @@ pub async fn directory(state: &State, filter: Filter) -> sqlx::Result<Page<Direc
 
 pub async fn options(state: &State, filter: Filter) -> sqlx::Result<Options> {
     async fn group(state: &State, needle: &str, namespace: &str) -> sqlx::Result<Vec<Term>> {
-        sqlx::query_as(
+        sqlx::query_as!(
+            Term,
             "SELECT id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order FROM tags
              WHERE (($2 = '*' AND namespace NOT IN ('person','album')) OR namespace=$2)
                AND (name ILIKE $1 OR namespace||'::'||name ILIKE $1)
              ORDER BY name,id LIMIT 100",
+            needle,
+            namespace
         )
-        .bind(needle)
-        .bind(namespace)
         .fetch_all(&state.db)
         .await
     }
@@ -553,10 +668,11 @@ pub async fn options(state: &State, filter: Filter) -> sqlx::Result<Options> {
 }
 
 pub async fn get_tag(state: &State, id: i64) -> sqlx::Result<Term> {
-    sqlx::query_as(
+    sqlx::query_as!(
+        Term,
         "SELECT id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order FROM tags WHERE id=$1",
+        id
     )
-    .bind(id)
     .fetch_one(&state.db)
     .await
 }
@@ -583,14 +699,15 @@ async fn upsert_tag(
     namespace: &str,
     name: &str,
 ) -> sqlx::Result<Term> {
-    sqlx::query_as(
+    sqlx::query_as!(
+        Term,
         "INSERT INTO tags(namespace,name,tag_key) VALUES($1,$2,$3)
          ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key
          RETURNING id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order",
+        namespace,
+        name,
+        format!("name:{}", name.to_lowercase())
     )
-    .bind(namespace)
-    .bind(name)
-    .bind(format!("name:{}", name.to_lowercase()))
     .fetch_one(connection)
     .await
 }
@@ -609,12 +726,13 @@ pub fn normalize_description(input: &str) -> Option<&str> {
 }
 
 pub async fn describe(state: &State, id: i64, description: Option<&str>) -> sqlx::Result<Term> {
-    sqlx::query_as(
+    sqlx::query_as!(
+        Term,
         "UPDATE tags SET description=$2 WHERE id=$1
          RETURNING id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order",
+        id,
+        description
     )
-    .bind(id)
-    .bind(description)
     .fetch_one(&state.db)
     .await
 }
@@ -635,41 +753,119 @@ struct TagAssignment {
 }
 
 pub async fn labels(state: &State, target: Target, id: i64) -> sqlx::Result<Labels> {
-    let (table, owner, links) = target.relations();
-    let person = match target {
-        Target::Asset => "a.person_id",
-        Target::Album => "a.source_person_id",
-    };
-    let sql = format!(
-        "SELECT (SELECT (to_jsonb(p) - 'lua_description') ||
-                   jsonb_build_object('description', COALESCE(p.description,p.lua_description))
-                 FROM tags p WHERE p.id={person}) AS inferred_person,
-         COALESCE((SELECT jsonb_agg((to_jsonb(t) - 'lua_description') ||
-                   jsonb_build_object('description', COALESCE(t.description,t.lua_description)) ORDER BY t.name)
-                 FROM {links} m JOIN tags t ON t.id=m.tag_id
-           WHERE m.{owner}=a.id AND t.namespace='person' AND NOT m.imported),'[]') AS people,
-         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',t.id,'name',t.name,
-           'namespace',t.namespace,'imported',m.imported) ORDER BY t.namespace,t.name)
-           FROM {links} m JOIN tags t ON t.id=m.tag_id
-           WHERE m.{owner}=a.id AND t.namespace<>'person'),'[]') AS tags
-         FROM {table} a WHERE a.id=$1",
-    );
-    sqlx::query_as(&sql).bind(id).fetch_one(&state.db).await
+    match target {
+        Target::Asset => sqlx::query_as!(
+            Labels,
+            "SELECT (SELECT (to_jsonb(p) - 'lua_description') ||
+                       jsonb_build_object('description', COALESCE(p.description,p.lua_description))
+                     FROM tags p WHERE p.id=a.person_id) AS \"inferred_person: Json<Term>\",
+             COALESCE((SELECT jsonb_agg((to_jsonb(t) - 'lua_description') ||
+                       jsonb_build_object('description', COALESCE(t.description,t.lua_description)) ORDER BY t.name)
+                     FROM media_tags m JOIN tags t ON t.id=m.tag_id
+               WHERE m.media_id=a.id AND t.namespace='person' AND NOT m.imported),'[]') AS \"people!: Json<Vec<Term>>\",
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('id',t.id,'name',t.name,
+               'namespace',t.namespace,'imported',m.imported) ORDER BY t.namespace,t.name)
+               FROM media_tags m JOIN tags t ON t.id=m.tag_id
+               WHERE m.media_id=a.id AND t.namespace<>'person'),'[]') AS \"tags!: Json<Vec<TagAssignment>>\"
+             FROM media a WHERE a.id=$1",
+            id
+        )
+        .fetch_one(&state.db)
+        .await,
+        Target::Album => sqlx::query_as!(
+            Labels,
+            "SELECT (SELECT (to_jsonb(p) - 'lua_description') ||
+                       jsonb_build_object('description', COALESCE(p.description,p.lua_description))
+                     FROM tags p WHERE p.id=a.source_person_id) AS \"inferred_person: Json<Term>\",
+             COALESCE((SELECT jsonb_agg((to_jsonb(t) - 'lua_description') ||
+                       jsonb_build_object('description', COALESCE(t.description,t.lua_description)) ORDER BY t.name)
+                     FROM tag_links m JOIN tags t ON t.id=m.tag_id
+               WHERE m.owner_tag_id=a.id AND t.namespace='person' AND NOT m.imported),'[]') AS \"people!: Json<Vec<Term>>\",
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('id',t.id,'name',t.name,
+               'namespace',t.namespace,'imported',m.imported) ORDER BY t.namespace,t.name)
+               FROM tag_links m JOIN tags t ON t.id=m.tag_id
+               WHERE m.owner_tag_id=a.id AND t.namespace<>'person'),'[]') AS \"tags!: Json<Vec<TagAssignment>>\"
+             FROM tags a WHERE a.id=$1",
+            id
+        )
+        .fetch_one(&state.db)
+        .await,
+    }
+}
+
+/// Runs the one assignment mutation a label request resolves to. Selecting
+/// the exact statement here keeps all four shapes compile-time checked.
+async fn apply_label(
+    transaction: &mut PgConnection,
+    target: Target,
+    remove: bool,
+    id: i64,
+    tag: i64,
+) -> sqlx::Result<()> {
+    match (target, remove) {
+        (Target::Asset, true) => {
+            sqlx::query!(
+                "DELETE FROM media_tags WHERE media_id=$1 AND tag_id=$2 AND NOT imported",
+                id,
+                tag
+            )
+            .execute(transaction)
+            .await?;
+        }
+        (Target::Album, true) => {
+            sqlx::query!(
+                "DELETE FROM tag_links WHERE owner_tag_id=$1 AND tag_id=$2 AND NOT imported",
+                id,
+                tag
+            )
+            .execute(transaction)
+            .await?;
+        }
+        (Target::Asset, false) => {
+            sqlx::query!(
+                "INSERT INTO media_tags(media_id,tag_id) VALUES ($1,$2)
+                 ON CONFLICT(media_id,tag_id) DO UPDATE SET imported=false,lua_managed=false
+                 WHERE media_tags.lua_managed",
+                id,
+                tag
+            )
+            .execute(transaction)
+            .await?;
+        }
+        (Target::Album, false) => {
+            sqlx::query!(
+                "INSERT INTO tag_links (owner_tag_id,tag_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+                id,
+                tag
+            )
+            .execute(transaction)
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 pub async fn label(state: &State, target: Target, id: i64, label: Label) -> sqlx::Result<Labels> {
-    let (table, owner, links) = target.relations();
     let mut transaction = state.db.begin().await?;
-    let exists = format!("SELECT id FROM {table} WHERE id=$1");
-    sqlx::query_scalar::<_, i64>(&exists)
-        .bind(id)
+    match target {
+        Target::Asset => {
+            sqlx::query_scalar!("SELECT id FROM media WHERE id=$1", id)
+                .fetch_one(&mut *transaction)
+                .await?;
+        }
+        Target::Album => {
+            sqlx::query_scalar!("SELECT id FROM tags WHERE id=$1", id)
+                .fetch_one(&mut *transaction)
+                .await?;
+        }
+    }
+    if let Some(person) = label.person_id {
+        sqlx::query_scalar!(
+            "SELECT id FROM tags WHERE id=$1 AND namespace='person'",
+            person
+        )
         .fetch_one(&mut *transaction)
         .await?;
-    if let Some(person) = label.person_id {
-        sqlx::query_scalar::<_, i64>("SELECT id FROM tags WHERE id=$1 AND namespace='person'")
-            .bind(person)
-            .fetch_one(&mut *transaction)
-            .await?;
     }
     let tag = match label.tag.as_deref().and_then(tag_parts) {
         Some((namespace, name)) if !label.remove => {
@@ -677,25 +873,11 @@ pub async fn label(state: &State, target: Target, id: i64, label: Label) -> sqlx
         }
         _ => label.tag_id,
     };
-    let query = if label.remove {
-        format!("DELETE FROM {links} WHERE {owner}=$1 AND tag_id=$2 AND NOT imported")
-    } else if matches!(target, Target::Asset) {
-        "INSERT INTO media_tags(media_id,tag_id) VALUES ($1,$2)
-         ON CONFLICT(media_id,tag_id) DO UPDATE SET imported=false,lua_managed=false
-         WHERE media_tags.lua_managed"
-            .into()
-    } else {
-        format!("INSERT INTO {links} ({owner},tag_id) VALUES ($1,$2) ON CONFLICT DO NOTHING")
-    };
     for tag in label.person_id.into_iter().chain(tag) {
         if matches!(target, Target::Album) && tag == id {
             continue;
         }
-        sqlx::query(&query)
-            .bind(id)
-            .bind(tag)
-            .execute(&mut *transaction)
-            .await?;
+        apply_label(&mut transaction, target, label.remove, id, tag).await?;
     }
     transaction.commit().await?;
     labels(state, target, id).await
@@ -709,14 +891,18 @@ pub async fn bulk_label(
     remove: bool,
 ) -> sqlx::Result<u64> {
     let mut transaction = state.db.begin().await?;
-    let media_count: i64 = sqlx::query_scalar("SELECT count(*) FROM media WHERE id=ANY($1)")
-        .bind(media_ids)
-        .fetch_one(&mut *transaction)
-        .await?;
-    let tag_count: i64 = sqlx::query_scalar("SELECT count(*) FROM tags WHERE id=ANY($1)")
-        .bind(&tag_ids)
-        .fetch_one(&mut *transaction)
-        .await?;
+    let media_count: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"count!\" FROM media WHERE id=ANY($1)",
+        media_ids
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    let tag_count: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"count!\" FROM tags WHERE id=ANY($1)",
+        &tag_ids
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
     if media_count != media_ids.len() as i64 || tag_count != tag_ids.len() as i64 {
         return Err(sqlx::Error::RowNotFound);
     }
@@ -727,28 +913,72 @@ pub async fn bulk_label(
             tag_ids.push(tag.id);
         }
     }
-    let query = if remove {
-        "DELETE FROM media_tags WHERE media_id=ANY($1) AND tag_id=ANY($2) AND NOT imported"
-    } else {
-        "INSERT INTO media_tags(media_id,tag_id)
-         SELECT m.id,t.id FROM unnest($1::bigint[]) m(id)
-         CROSS JOIN unnest($2::bigint[]) t(id)
-         ORDER BY m.id,t.id
-         ON CONFLICT(media_id,tag_id) DO UPDATE SET imported=false,lua_managed=false
-         WHERE media_tags.lua_managed"
-    };
-    let result = sqlx::query(query)
-        .bind(media_ids)
-        .bind(&tag_ids)
+    let result = if remove {
+        sqlx::query!(
+            "DELETE FROM media_tags WHERE media_id=ANY($1) AND tag_id=ANY($2) AND NOT imported",
+            media_ids,
+            &tag_ids
+        )
         .execute(&mut *transaction)
-        .await?;
+        .await?
+    } else {
+        sqlx::query!(
+            "INSERT INTO media_tags(media_id,tag_id)
+             SELECT m.id,t.id FROM unnest($1::bigint[]) m(id)
+             CROSS JOIN unnest($2::bigint[]) t(id)
+             ORDER BY m.id,t.id
+             ON CONFLICT(media_id,tag_id) DO UPDATE SET imported=false,lua_managed=false
+             WHERE media_tags.lua_managed",
+            media_ids,
+            &tag_ids
+        )
+        .execute(&mut *transaction)
+        .await?
+    };
     transaction.commit().await?;
     Ok(result.rows_affected())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::tag_parts;
+    use super::{Cursor, tag_parts};
+    use base64::Engine as _;
+
+    #[test]
+    fn cursors_round_trip_through_url_safe_base64() {
+        for cursor in [
+            Cursor::Album(42),
+            Cursor::Video(i64::MAX),
+            Cursor::Media(1),
+            Cursor::Tag(1234567890),
+        ] {
+            let encoded = cursor.encode();
+            assert_eq!(Cursor::decode(&encoded), Some(cursor), "{encoded:?}");
+            assert!(
+                encoded
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+                "{encoded:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_cursor_values_the_api_never_issues() {
+        let encoded = |text: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text);
+        for value in [
+            String::new(),
+            "!!!".into(),
+            "42".into(),
+            encoded(""),
+            encoded("42"),
+            encoded("x1"),
+            encoded("media"),
+            encoded("a9223372036854775808"),
+        ] {
+            assert_eq!(Cursor::decode(&value), None, "{value:?}");
+        }
+    }
 
     #[test]
     fn normalizes_namespace_and_preserves_display_name() {

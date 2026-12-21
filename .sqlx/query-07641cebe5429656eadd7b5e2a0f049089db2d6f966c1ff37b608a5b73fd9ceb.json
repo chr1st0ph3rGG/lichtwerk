@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO scans DEFAULT VALUES\n         ON CONFLICT ((1)) WHERE state IN ('queued','running')\n         DO UPDATE SET state = scans.state RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "07641cebe5429656eadd7b5e2a0f049089db2d6f966c1ff37b608a5b73fd9ceb"
+}

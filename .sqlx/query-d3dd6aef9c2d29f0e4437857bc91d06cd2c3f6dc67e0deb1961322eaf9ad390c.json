@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.id,m.version,cover_priority(m.name) AS \"priority!\",\n               COALESCE(m.id=c.lua_media_id,false) AS \"scripted!\"\n         FROM tag_covers c\n         JOIN media m ON m.id IN (c.lua_media_id,c.automatic_media_id)\n         WHERE c.tag_id=$1 AND m.available AND m.kind='image'\n           AND (m.id=c.lua_media_id OR EXISTS (\n             SELECT 1 FROM media_tags r WHERE r.tag_id=c.tag_id AND r.media_id=m.id\n           ))\n         ORDER BY \"scripted!\" DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "version",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "priority!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "scripted!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "d3dd6aef9c2d29f0e4437857bc91d06cd2c3f6dc67e0deb1961322eaf9ad390c"
+}

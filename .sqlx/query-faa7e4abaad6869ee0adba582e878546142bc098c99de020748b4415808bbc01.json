@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE scans SET lua_revision=COALESCE(lua_revision,$2)\n         WHERE id=$1 AND (lua_revision IS NULL OR lua_revision=$2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "faa7e4abaad6869ee0adba582e878546142bc098c99de020748b4415808bbc01"
+}

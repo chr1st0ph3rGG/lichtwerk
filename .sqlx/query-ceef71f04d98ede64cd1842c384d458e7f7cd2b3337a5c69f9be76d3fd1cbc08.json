@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO media_tags(media_id,tag_id)\n             SELECT m.id,t.id FROM unnest($1::bigint[]) m(id)\n             CROSS JOIN unnest($2::bigint[]) t(id)\n             ORDER BY m.id,t.id\n             ON CONFLICT(media_id,tag_id) DO UPDATE SET imported=false,lua_managed=false\n             WHERE media_tags.lua_managed",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ceef71f04d98ede64cd1842c384d458e7f7cd2b3337a5c69f9be76d3fd1cbc08"
+}

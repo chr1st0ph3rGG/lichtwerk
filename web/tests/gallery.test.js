@@ -34,7 +34,7 @@ function mockGallery({ signedIn = true, setupComplete = true, sourceOnline = tru
       case '/api/media':
         if (searchParams.has('before')) return Response.json({ items: [last], next: null });
         if (searchParams.get('kind') === 'video') return Response.json({ items: [last], next: null });
-        return Response.json({ items: [first, middle], next: middle.id });
+        return Response.json({ items: [first, middle], next: 'bTc' });
       case '/api/media/labels':
         return Response.json({ changed: 3 });
       default:

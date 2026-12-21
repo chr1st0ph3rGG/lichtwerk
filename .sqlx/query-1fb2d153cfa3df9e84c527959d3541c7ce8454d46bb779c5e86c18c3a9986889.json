@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM (\n               SELECT m.id FROM media_tags r JOIN media m ON m.id=r.media_id\n               WHERE r.tag_id=$1 AND m.available AND m.kind='image'\n               ORDER BY r.media_id DESC LIMIT 64\n             ) recent ORDER BY random() LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1fb2d153cfa3df9e84c527959d3541c7ce8454d46bb779c5e86c18c3a9986889"
+}

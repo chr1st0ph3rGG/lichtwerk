@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE media SET video_metadata=$3 WHERE id=$1 AND version=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a79d5793c0c6d60f08a2795eb5eebb04824920e8a378b93439c6ec7f64131f05"
+}

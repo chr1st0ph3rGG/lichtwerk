@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tag_covers SET image=NULL,selected_media_id=NULL,crop=NULL WHERE tag_id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c7edc8e2b01d81f6621c8bed09562b67e54c6b158f52bcf112c6ce931d5055fe"
+}

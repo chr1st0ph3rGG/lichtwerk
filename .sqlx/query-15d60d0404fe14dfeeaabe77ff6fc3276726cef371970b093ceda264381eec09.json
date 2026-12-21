@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM cached_previews WHERE media_id=$1 AND version=$2 AND variant=$3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "15d60d0404fe14dfeeaabe77ff6fc3276726cef371970b093ceda264381eec09"
+}
