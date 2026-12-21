@@ -64,7 +64,7 @@ test('search preserves picked tags and aborts the request when the editor closes
   const { user, requests, unmount } = setup(() => Response.json({ people: [remote], albums: [], tags: [] }));
   await user.click(screen.getByRole('checkbox', { name: 'color::Blue' }));
   await user.type(screen.getByRole('searchbox'), 'Ada &');
-  await screen.findByRole('checkbox', { name: 'person::Ada' });
+  await screen.findByRole('checkbox', { name: 'Person Ada' });
   expect(button('color::Blue')).toBeTruthy();
   expect(requests[0].path).toBe('/api/options?q=Ada%20%26');
   expect(requests[0].init.signal.aborted).toBe(false);

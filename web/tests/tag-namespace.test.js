@@ -16,6 +16,20 @@ test('renders a configured namespace with an icon, accessible label, and tone in
   expect(label.textContent).not.toContain('album::');
 });
 
+test.each([
+  [{ id: 21, name: 'Release', namespace: 'releasedate' }, 'Release date', 'blue', 'lucide-calendar-clock'],
+  [{ id: 22, name: 'Example', namespace: 'site' }, 'Site', 'violet', 'lucide-globe'],
+  [{ id: 23, name: 'Ada', namespace: 'person' }, 'Person', 'amber', 'lucide-user'],
+  [{ id: 24, name: '1990s', namespace: 'age' }, 'Age', 'rose', 'lucide-cake'],
+])('renders the %s namespace with its icon, label, and tone', (tag, labelText, tone, iconClass) => {
+  const { container } = render(TagLabel, { tag });
+  const label = container.querySelector('.tag-label');
+  expect(label.dataset.tagTone).toBe(tone);
+  expect(label.querySelector('svg.' + iconClass)).toBeTruthy();
+  expect(label.querySelector('.sr-only').textContent.trim()).toBe(labelText);
+  expect(label.textContent).not.toContain('::');
+});
+
 test('keeps the namespace prefix for namespaces without custom styling', () => {
   const { container } = render(TagLabel, { tag: travel });
   const label = container.querySelector('.tag-label');
