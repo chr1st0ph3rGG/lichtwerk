@@ -157,7 +157,7 @@ h1, h2, h3, p { margin: 0; }
 .brand-mark rect { fill: var(--accent); }
 .brand-mark path { stroke: var(--on-accent); }
 .brand-mark circle { fill: var(--on-accent); }
-.topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 15px; min-width: 0; }
+.topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 15px; }
 .icon-button {
   display: inline-grid; place-items: center; width: 37px; height: 37px; flex: 0 0 37px;
   border: 1px solid var(--line); background: var(--surface); border-radius: 9px;
