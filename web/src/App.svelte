@@ -1,7 +1,7 @@
 <script>
   import { text, countLabel } from './i18n.js';
   import { onMount, tick } from 'svelte';
-  import { Album, ArrowDown, ArrowLeft, ChevronRight, CircleAlert, Database, FolderOpen, Grid2X2, Images, LogOut, Menu, RefreshCw, Search, Settings2, Tag, Users, X } from 'lucide-svelte';
+  import { Album, ArrowDown, ArrowLeft, ChevronRight, CircleAlert, Database, FolderOpen, Grid2X2, Images, LogOut, Menu, RefreshCw, Search, Settings, Settings2, Tag, Users, X } from 'lucide-svelte';
   import GalleryGrid from './GalleryGrid.svelte';
   import SortSelect from './SortSelect.svelte';
   import IconCount from './IconCount.svelte';
@@ -9,6 +9,7 @@
   import LabelEditor from './LabelEditor.svelte';
   import AssignThumbnail from './AssignThumbnail.svelte';
   import MediaViewer from './MediaViewer.svelte';
+  import SettingsModal from './SettingsModal.svelte';
   import TagDirectory from './TagDirectory.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
   import TagEditor from './TagEditor.svelte';
@@ -61,6 +62,7 @@
   let dialog = $state();
   let thumbnailAsset = $state(null);
   let mobileMenu = $state(false);
+  let settingsOpen = $state(false);
   let controller;
 
   const setupComplete = $derived(scan?.setup_complete === true);
@@ -460,6 +462,7 @@
       <button class="connection" class:offline={scan?.source_online === false} aria-label={sourceLabel} title={sourceLabel} onclick={() => navigate('import')}>
         <span class="connection-dot"></span><span class="connection-label">{sourceLabel}</span>
       </button>
+      <button class="icon-button" title={text.settings} aria-label={text.openSettings} aria-haspopup="dialog" onclick={() => settingsOpen = true}><Settings size={18} /></button>
       {#if authRequired}<button class="icon-button logout" title={text.signOut} aria-label={text.signOut} onclick={logout}><LogOut size={18} /></button>{/if}
     </div>
   </header>
@@ -658,5 +661,8 @@
   {/if}
   {#if thumbnailAsset}
     <AssignThumbnail asset={thumbnailAsset} {api} onclose={() => thumbnailAsset = null} onsaved={thumbnailSaved} />
+  {/if}
+  {#if settingsOpen}
+    <SettingsModal onclose={() => settingsOpen = false} />
   {/if}
 {/if}

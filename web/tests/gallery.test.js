@@ -162,3 +162,25 @@ test('opens the library directly when password protection is off', async () => {
   expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull();
   expect(requests.some(entry => entry.pathname === '/api/login')).toBe(false);
 });
+
+test('opens the settings dialog from the header on any page', async () => {
+  mockGallery();
+  const user = userEvent.setup();
+  render(App);
+
+  await screen.findByRole('heading', { name: 'All media' });
+  await user.click(button('Open settings'));
+
+  expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Light' }).getAttribute('aria-pressed')).toBe('true');
+
+  await user.click(screen.getByRole('button', { name: 'Dark' }));
+  expect(document.documentElement.dataset.theme).toBe('dark');
+  await user.click(screen.getByRole('button', { name: 'Close' }));
+
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await user.click(button('Photos'));
+  await user.click(button('Open settings'));
+
+  expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy();
+});
