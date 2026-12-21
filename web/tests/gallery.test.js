@@ -291,9 +291,10 @@ test('shows grouped album tags below the photo count and opens a tag page', asyn
   });
   expect(count.compareDocumentPosition(tags) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(requests.some(entry => entry.pathname === '/api/albums/3/tags')).toBe(true);
-  expect(within(tags).getByText('People')).toBeTruthy();
+  expect(within(tags).queryByText('People')).toBeNull();
   expect(within(tags).getByText('theme')).toBeTruthy();
-  expect(within(tags).getByRole('button', { name: 'Ada', exact: true })).toBeTruthy();
+  expect(within(tags).getByRole('button', { name: 'Person Ada' })).toBeTruthy();
+  expect(within(tags).getByRole('button', { name: 'Travel' }).querySelector('svg.lucide-tag')).toBeTruthy();
 
   await user.click(within(tags).getByRole('button', { name: 'Travel', exact: true }));
   await screen.findByRole('heading', { name: 'Travel' });

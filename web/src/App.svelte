@@ -11,6 +11,8 @@
   import { route, navigate, pagePath, patch } from './router.svelte.js';
   import GalleryGrid from './GalleryGrid.svelte';
   import AlbumTags from './AlbumTags.svelte';
+  import TagLabel from './TagLabel.svelte';
+  import { tagTone } from './tagAppearance.js';
   import SortSelect from './SortSelect.svelte';
   import IconCount from './IconCount.svelte';
   import BulkTagEditor from './BulkTagEditor.svelte';
@@ -305,10 +307,6 @@
     window.scrollTo(0, 0);
   }
 
-  function tagName(tag) {
-    return tag.namespace ? tag.namespace + '::' + tag.name : tag.name;
-  }
-
   function openDirectoryTag(tag) {
     if (tag.namespace === 'person') openProfile(tag);
     else if (tag.namespace === 'album') {
@@ -422,7 +420,7 @@
       <nav class="tag-nav" aria-label={text.tags}>
         <p class="nav-title">{text.tags}</p>
         {#each options.tags.slice(0, 8) as tag (tag.id)}
-          <button onclick={() => openTags(tag)}><Tag size={15} strokeWidth={1.7} />{tagName(tag)}</button>
+          <button onclick={() => openTags(tag)}><TagLabel tag={tag} icon={Tag} iconSize={15} /></button>
         {/each}
       </nav>
     {/if}
@@ -511,7 +509,7 @@
           {/if}
           <div class="chips">
             {#each displayedOptions.tags as tag (tag.id)}
-              <button class="chip" class:chosen={route.tags.includes(tag.id)} aria-pressed={route.tags.includes(tag.id)} onclick={() => toggleTag(tag)}>{tag.name}</button>
+              <button class="chip" class:chosen={route.tags.includes(tag.id)} data-tag-tone={tagTone(tag.namespace)} aria-pressed={route.tags.includes(tag.id)} onclick={() => toggleTag(tag)}><TagLabel tag={tag} showNamespace={false} /></button>
             {:else}<span class="muted">{text.noTags}</span>{/each}
           </div>
         </div>
@@ -519,7 +517,7 @@
       {#if route.tags.length || route.personFilter !== null}
         <div class="chips selected-filters">
           {#if personFilter}<button class="chip chosen" onclick={() => patch({ person: null })}>{personFilter.name}<X size={14} /></button>{/if}
-          {#each filterTags as tag (tag.id)}<button class="chip chosen" onclick={() => toggleTag(tag)}>{tag.name}<X size={14} /></button>{/each}
+          {#each filterTags as tag (tag.id)}<button class="chip chosen" data-tag-tone={tagTone(tag.namespace)} onclick={() => toggleTag(tag)}><TagLabel tag={tag} showNamespace={false} /><X size={14} /></button>{/each}
         </div>
       {/if}
       {#if bulkMessage}<p class="bulk-tag-status" role="status">{bulkMessage}</p>{/if}

@@ -3,6 +3,8 @@
   import { Search, X } from 'lucide-svelte';
   import { countLabel, text } from './i18n.js';
   import { api } from './api.svelte.js';
+  import TagLabel from './TagLabel.svelte';
+  import { tagTone } from './tagAppearance.js';
 
   let { ids, options, onclose, onapplied } = $props();
   let dialog = $state();
@@ -31,10 +33,6 @@
     }, 200);
     return () => { clearTimeout(timer); request.abort(); };
   });
-
-  function label(tag) {
-    return (tag.namespace ? tag.namespace + '::' : '') + tag.name;
-  }
 
   function toggle(tag) {
     picked = picked.some(entry => entry.id === tag.id)
@@ -77,7 +75,7 @@
       {#if picked.length}
         <div class="chips">
           {#each picked as tag (tag.id)}
-            <button type="button" class="chip chosen" onclick={() => toggle(tag)} disabled={busy}>{label(tag)}<X size={14} /></button>
+            <button type="button" class="chip chosen" data-tag-tone={tagTone(tag.namespace)} onclick={() => toggle(tag)} disabled={busy}><TagLabel tag={tag} /><X size={14} /></button>
           {/each}
         </div>
       {/if}
@@ -85,7 +83,7 @@
         {#each candidates as tag (tag.id)}
           <label>
             <input type="checkbox" checked={picked.some(entry => entry.id === tag.id)} onchange={() => toggle(tag)} disabled={busy} />
-            <span>{label(tag)}{#if tag.source_path}<small>{tag.source_path}</small>{/if}</span>
+            <span><TagLabel tag={tag} />{#if tag.source_path}<small>{tag.source_path}</small>{/if}</span>
           </label>
         {:else}
           <p class="muted">{text.noTags}</p>
