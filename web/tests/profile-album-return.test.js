@@ -1,0 +1,112 @@
+import { render, screen, waitFor } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import App from '../src/App.svelte';
+import { session } from '../src/api.svelte.js';
+import { resetProfileView } from '../src/profileView.svelte.js';
+import { navigate } from '../src/router.svelte.js';
+
+const person = { id: 11, name: 'Person B', namespace: 'person', album_count: 2, video_count: 0, image_count: 4 };
+const trip = { id: 3, name: 'Trip', namespace: 'album', media_count: 2 };
+const autumn = { id: 4, name: 'Autumn', namespace: 'album', media_count: 1 };
+
+beforeEach(() => {
+  navigate('/media', { replace: true });
+  resetProfileView();
+  session.status = 'loading';
+});
+
+afterEach(() => {
+  Object.defineProperty(window, 'scrollY', { value: 0, configurable: true });
+});
+
+function mockProfile() {
+  const requests = [];
+  vi.stubGlobal('fetch', vi.fn(async path => {
+    const { pathname, searchParams } = new URL(path, 'http://localhost');
+    requests.push({ pathname, searchParams });
+    switch (pathname) {
+      case '/api/session': return Response.json({ authenticated: true, auth_required: true });
+      case '/api/options': return Response.json({ people: [person], tags: [], albums: [trip, autumn] });
+      case '/api/status': return Response.json({ state: 'done', setup_complete: true, source_online: true });
+      case '/api/tags/11': return Response.json({ ...person, manual_order: false });
+      case '/api/tags/3': return Response.json({ ...trip, manual_order: false });
+      case '/api/albums': {
+        if (searchParams.get('q')) return Response.json({ items: [trip], next: null });
+        if (searchParams.get('cursor') === 'c1') return Response.json({ items: [autumn], next: null });
+        return Response.json({ items: [trip], next: 'c1' });
+      }
+      case '/api/media': return Response.json({ items: [], next: null });
+      default: throw Error(`Unexpected request ${path}`);
+    }
+  }));
+  return requests;
+}
+
+const button = name => screen.getByRole('button', { name, exact: true });
+const albumFetchCount = requests => requests.filter(entry => entry.pathname === '/api/albums').length;
+
+test('restores the profile albums, loaded pages, and scroll position after viewing an album', async () => {
+  const requests = mockProfile();
+  const user = userEvent.setup();
+  const scrollTo = vi.spyOn(window, 'scrollTo');
+  navigate('/people/11', { replace: true });
+  render(App);
+
+  const tripCard = await screen.findByRole('button', { name: 'Open Trip', exact: true });
+  await user.click(button('Load more'));
+  await screen.findByRole('button', { name: 'Open Autumn', exact: true });
+  const albumRequests = albumFetchCount(requests);
+
+  Object.defineProperty(window, 'scrollY', { value: 380, configurable: true });
+  await user.click(tripCard);
+  await screen.findByRole('heading', { name: 'Trip', exact: true });
+
+  scrollTo.mockClear();
+  await user.click(button('Person B'));
+  await screen.findByRole('heading', { name: 'Person B', exact: true });
+
+  expect(screen.getByRole('button', { name: 'Open Trip', exact: true })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Open Autumn', exact: true })).toBeTruthy();
+  expect(albumFetchCount(requests)).toBe(albumRequests);
+  await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(0, 380));
+});
+
+test('restores the profile search filter when returning from an album', async () => {
+  mockProfile();
+  const user = userEvent.setup();
+  navigate('/people/11', { replace: true });
+  render(App);
+
+  const search = await screen.findByRole('searchbox', { name: 'Search albums' });
+  await screen.findByRole('button', { name: 'Open Trip', exact: true });
+  await user.type(search, 'Trip');
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Open Autumn', exact: true })).toBeNull());
+  await user.click(button('Open Trip'));
+  await screen.findByRole('heading', { name: 'Trip', exact: true });
+
+  await user.click(button('Person B'));
+  await screen.findByRole('heading', { name: 'Person B', exact: true });
+
+  expect(location.pathname).toBe('/people/11');
+  expect(location.search).toBe('?q=Trip');
+  expect(screen.getByRole('searchbox', { name: 'Search albums' }).value).toBe('Trip');
+  expect(screen.getByRole('button', { name: 'Open Trip', exact: true })).toBeTruthy();
+});
+
+test('lands at the top of the profile when the album was opened directly', async () => {
+  mockProfile();
+  const user = userEvent.setup();
+  const scrollTo = vi.spyOn(window, 'scrollTo');
+  navigate('/people/11/albums/3', { replace: true });
+  render(App);
+
+  const back = await screen.findByRole('button', { name: 'Person B', exact: true });
+  scrollTo.mockClear();
+  await user.click(back);
+  await screen.findByRole('heading', { name: 'Person B', exact: true });
+
+  expect(await screen.findByRole('button', { name: 'Open Trip', exact: true })).toBeTruthy();
+  await waitFor(() => expect(scrollTo).toHaveBeenCalled());
+  expect(scrollTo.mock.calls.every(([x, y]) => x === 0 && y === 0)).toBe(true);
+});

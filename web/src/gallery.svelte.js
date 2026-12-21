@@ -1,7 +1,9 @@
+import { untrack } from 'svelte';
 import { api } from './api.svelte.js';
+import { profileView } from './profileView.svelte.js';
 import { route } from './router.svelte.js';
 
-export function createGallery({ enabled, activeTag, onReload, setError }) {
+export function createGallery({ enabled, activeTag, onReload, setError, onProfileRestored }) {
   let items = $state([]);
   let next = $state(null);
   let loading = $state(false);
@@ -50,6 +52,19 @@ export function createGallery({ enabled, activeTag, onReload, setError }) {
     if (!visible || !enabled()) return;
     const path = pathFor(false);
     onReload();
+    const saved = untrack(() => {
+      if (profileView.scroll === null || profileView.person !== route.person || profileView.path !== path) return null;
+      const record = { items: profileView.items, next: profileView.next, scroll: profileView.scroll };
+      profileView.scroll = null;
+      return record;
+    });
+    if (saved) {
+      items = [...saved.items];
+      next = saved.next;
+      loading = false;
+      onProfileRestored?.(saved.scroll);
+      return;
+    }
     const timer = setTimeout(() => load(false, path), route.query ? 220 : 0);
     return () => {
       clearTimeout(timer);
@@ -57,6 +72,15 @@ export function createGallery({ enabled, activeTag, onReload, setError }) {
       loading = false;
     };
   });
+
+  function rememberProfile(url, scroll) {
+    profileView.person = route.person;
+    profileView.url = url;
+    profileView.path = pathFor(false);
+    profileView.items = [...items];
+    profileView.next = next;
+    profileView.scroll = scroll;
+  }
 
   return {
     get items() { return items; },
@@ -66,5 +90,6 @@ export function createGallery({ enabled, activeTag, onReload, setError }) {
     get albumMode() { return albumMode; },
     get viewerItems() { return viewerItems; },
     load,
+    rememberProfile,
   };
 }

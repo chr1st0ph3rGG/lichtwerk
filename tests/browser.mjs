@@ -190,7 +190,10 @@ try {
   await dialog.locator('video').waitFor();
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
-  await albumCard.click();
+  // Returning from an album restores the profile's scroll position.
+  const profileScroll = await page.addStyleTag({ content: '.content { min-height: 1800px; }' });
+  await page.evaluate(() => window.scrollTo(0, 300));
+  await albumCard.evaluate(card => card.click());
   await page.getByRole('heading', { name: 'Studio' }).waitFor();
   await albumPhotoCount.waitFor();
   await page.getByRole('button', { name: 'Open album.jpg', exact: true })
@@ -216,8 +219,9 @@ try {
   assert.equal(await header.evaluate(element => element.scrollWidth <= element.clientWidth), true);
   await backButton.click();
   await page.getByRole('heading', { name: 'Person B', exact: true }).waitFor();
-  await page.waitForFunction(() => window.scrollY === 0);
+  await page.waitForFunction(() => window.scrollY === 300);
   await scrollFixture.evaluate(style => style.remove());
+  await profileScroll.evaluate(style => style.remove());
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Open menu' }).click();
   await page.getByRole('navigation', { name: 'Library' }).getByRole('button', { name: 'Media', exact: true }).click();
