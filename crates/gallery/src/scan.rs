@@ -1,9 +1,11 @@
+mod paths;
 mod plugin;
 mod source;
 
+pub(crate) use paths::descriptor_path;
 pub(crate) use source::MountCache;
 pub use source::{
-    check_media_source, check_media_source_live, check_source, safe_path, setup_mounts,
+    check_media_source, check_media_source_live, check_source, open_original, setup_mounts,
 };
 
 use crate::{
@@ -14,7 +16,7 @@ use anyhow::{Context, Result, ensure};
 use plugin::{Tag, TagScripts};
 use source::{
     Mounts, cached_check_mounts, check_mounts, configured_mounts, directory_identity,
-    discover_mounts, mount_label,
+    discover_mounts, mount_label, open_directory,
 };
 use sqlx::{Connection, PgConnection, types::Json};
 use std::{
@@ -318,11 +320,8 @@ async fn visit(
     script: Option<&TagScripts>,
 ) -> Result<()> {
     let (person_id, album_id) = classify(connection, path, mounted_roots).await?;
-    let mut entries = if path.is_empty() {
-        fs::read_dir(&state.settings.source).await?
-    } else {
-        fs::read_dir(safe_path(state, path).await?).await?
-    };
+    let directory = open_directory(state, path).await?;
+    let mut entries = fs::read_dir(descriptor_path(&directory)).await?;
     let mut files = Vec::with_capacity(BATCH);
     let mut directories = Vec::with_capacity(BATCH);
     let mut count = 0i64;

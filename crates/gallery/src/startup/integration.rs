@@ -38,9 +38,18 @@ async fn startup_rejects_missing_or_inconsistent_configuration(db: PgPool) -> Re
     let mut config = Config::new(&g.state.db);
     config.0.insert("GALLERY_CACHE_MIB", u64::MAX.to_string());
     config
-        .assert_error("worker", "Cache limit is too large")
+        .assert_error("worker", "GALLERY_CACHE_MIB is too large")
         .await;
     config.0.remove("GALLERY_CACHE_MIB");
+    for name in [
+        "GALLERY_CACHE_MIB",
+        "GALLERY_SCAN_SECONDS",
+        "GALLERY_SECURE_COOKIE",
+    ] {
+        config.0.insert(name, "invalid".into());
+        config.assert_error("worker", name).await;
+        config.0.remove(name);
+    }
     config
         .assert_error("unknown", "Unknown service unknown")
         .await;

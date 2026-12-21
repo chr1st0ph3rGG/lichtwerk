@@ -1,17 +1,35 @@
+// @ts-check
 import { untrack } from 'svelte';
 import { api } from './api.svelte.js';
 
+/** @typedef {import('./api.svelte.js').ScanStatus} ScanStatus */
+/** @typedef {import('./api.svelte.js').PreviewFailure} PreviewFailure */
+
 const pollInterval = 3500;
 const maxIdleInterval = 30000;
+/** @param {ScanStatus | null} status */
 const isActive = status => status?.state === 'queued' || status?.state === 'running';
 
+/**
+ * @param {{
+ *   enabled: () => boolean,
+ *   showFailures: () => boolean,
+ *   onComplete: (previous: ScanStatus) => void,
+ *   setError: (message: string) => void
+ * }} callbacks
+ */
 export function createScanMonitor({ enabled, showFailures, onComplete, setError }) {
+  /** @type {ScanStatus | null} */
   let status = $state(null);
+  /** @type {PreviewFailure[]} */
   let failures = $state([]);
   let busy = $state(false);
   let idleInterval = pollInterval;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
+  /** @type {AbortController | undefined} */
   let request;
+  /** @type {AbortController | undefined} */
   let sessionController;
   let wasShowingFailures = showFailures();
 
@@ -39,7 +57,7 @@ export function createScanMonitor({ enabled, showFailures, onComplete, setError 
         if (!current.signal.aborted) failures = entries;
       }
     } catch (cause) {
-      if (!current.signal.aborted && reportError) setError(cause.message);
+      if (!current.signal.aborted && reportError) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       if (!current.signal.aborted) {
         const active = isActive(status);
@@ -71,6 +89,7 @@ export function createScanMonitor({ enabled, showFailures, onComplete, setError 
     wasShowingFailures = showing;
   });
 
+  /** @param {'/setup' | '/scan' | '/retry-previews'} path */
   async function action(path, block = true) {
     const signal = sessionController?.signal;
     if (!signal || signal.aborted || (block && busy)) return;
@@ -82,7 +101,7 @@ export function createScanMonitor({ enabled, showFailures, onComplete, setError 
       await api(path, { body: {}, signal });
       if (!signal.aborted) await refresh();
     } catch (cause) {
-      if (!signal.aborted) setError(cause.message);
+      if (!signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       if (block && !signal.aborted) busy = false;
     }

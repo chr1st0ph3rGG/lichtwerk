@@ -1,10 +1,11 @@
+use crate::scan::paths;
 use mlua::{Lua, Table};
 use rustix::{
     fd::OwnedFd,
-    fs::{self, AtFlags, Dir, FileType, Mode, OFlags, Stat},
+    fs::{self, AtFlags, Dir, FileType, Stat},
 };
 use std::{
-    fs::File,
+    ffi::OsStr,
     io::{self, Read, Seek, SeekFrom},
     path::Path,
     sync::{
@@ -16,11 +17,6 @@ use std::{
 const READ_LIMIT: u64 = 1024 * 1024;
 const LIST_LIMIT: usize = 1024;
 const IO_LIMIT: usize = 32;
-const DIR_FLAGS: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
-
 #[derive(Clone)]
 pub(super) struct Library {
     root: Arc<OwnedFd>,
@@ -30,10 +26,7 @@ pub(super) struct Library {
 impl Library {
     pub(super) async fn open(path: &Path) -> anyhow::Result<Self> {
         let path = path.to_owned();
-        let root = tokio::task::spawn_blocking(move || {
-            fs::open(path, DIR_FLAGS - OFlags::NOFOLLOW, Mode::empty())
-        })
-        .await??;
+        let root = tokio::task::spawn_blocking(move || paths::open_root(&path)).await??;
         Ok(Self {
             root: Arc::new(root),
             calls: Arc::new(AtomicUsize::new(0)),
@@ -165,21 +158,12 @@ pub(super) fn validate_file_path(path: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn directory(root: &OwnedFd, parts: &[&str]) -> io::Result<OwnedFd> {
-    let mut current = fs::openat(root, ".", DIR_FLAGS, Mode::empty())?;
-    for part in parts {
-        // Each opened directory stays pinned by its descriptor during the next lookup.
-        current = fs::openat(&current, *part, DIR_FLAGS, Mode::empty())?;
-    }
-    Ok(current)
-}
-
 fn stat(root: &OwnedFd, path: &str) -> io::Result<Stat> {
     let parts = components(path)?;
     let Some((name, parents)) = parts.split_last() else {
         return Ok(fs::fstat(root)?);
     };
-    let parent = directory(root, parents)?;
+    let parent = paths::directory(root, parents)?;
     let metadata = fs::statat(parent, *name, AtFlags::SYMLINK_NOFOLLOW)?;
     match FileType::from_raw_mode(metadata.st_mode) {
         FileType::RegularFile | FileType::Directory => Ok(metadata),
@@ -203,23 +187,11 @@ fn file_info(lua: &Lua, metadata: Stat) -> mlua::Result<Table> {
 
 fn read(root: &OwnedFd, path: &str, limit: u64, offset: u64) -> io::Result<Vec<u8>> {
     let parts = components(path)?;
-    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Expected a regular file");
-    let (name, parents) = parts.split_last().ok_or_else(invalid)?;
-    let parent = directory(root, parents)?;
-    let metadata = fs::statat(&parent, *name, AtFlags::SYMLINK_NOFOLLOW)?;
-    if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile {
-        return Err(invalid());
-    }
-    let fd = fs::openat(
-        parent,
-        *name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
-    if FileType::from_raw_mode(fs::fstat(&fd)?.st_mode) != FileType::RegularFile {
-        return Err(invalid());
-    }
-    let mut file = File::from(fd);
+    let (name, parents) = parts
+        .split_last()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Expected a regular file"))?;
+    let parent = paths::directory(root, parents)?;
+    let mut file = paths::file(&parent, OsStr::new(name))?;
     if offset != 0 {
         file.seek(SeekFrom::Start(offset))?;
     }
@@ -229,7 +201,7 @@ fn read(root: &OwnedFd, path: &str, limit: u64, offset: u64) -> io::Result<Vec<u
 }
 
 fn list(root: &OwnedFd, path: &str) -> io::Result<Vec<String>> {
-    let dir = directory(root, &components(path)?)?;
+    let dir = paths::directory(root, components(path)?)?;
     let mut names = Vec::new();
     for entry in Dir::read_from(dir)? {
         let entry = entry?;

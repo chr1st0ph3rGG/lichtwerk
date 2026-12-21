@@ -15,6 +15,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::time::Duration;
 use tower::ServiceExt;
 use tower_http::{
     services::{ServeDir, ServeFile},
@@ -134,8 +135,6 @@ pub(crate) fn router(state: State) -> Router {
         .route("/{target}/{id}/label", get(labels).post(label))
         .route("/preview/{id}/{version}/{variant}", get(preview))
         .route("/original/{id}", get(original))
-        // Clone the cheap Arc/PgPool-backed State handle because the auth
-        // middleware and the router each take ownership of State.
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::authenticate,
@@ -147,11 +146,26 @@ pub(crate) fn router(state: State) -> Router {
     let assets = ServeDir::new(&state.settings.web)
         .fallback(ServeFile::new(state.settings.web.join("index.html")));
     Router::new()
-        .route("/health", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/health", get(health))
         .nest("/api", api)
         .fallback_service(assets)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+async fn health(AppState(state): AppState<State>) -> StatusCode {
+    let check = sqlx::query!("SELECT 1 AS \"ready!\"").fetch_one(&state.db);
+    match tokio::time::timeout(Duration::from_secs(2), check).await {
+        Ok(Ok(_)) => StatusCode::NO_CONTENT,
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "Database health check failed");
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+        Err(_) => {
+            tracing::warn!("Database health check timed out");
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+    }
 }
 
 pub async fn run(state: State, bind: &str) -> Result<()> {
@@ -597,15 +611,10 @@ async fn original(
     scan::check_media_source(&state, &source.path)
         .await
         .map_err(|_| unavailable())?;
-    let path = scan::safe_path(&state, &source.path)
+    let file = scan::open_original(&state, &source.path)
         .await
         .map_err(|_| unavailable())?;
-    if !tokio::fs::metadata(&path)
-        .await
-        .is_ok_and(|metadata| metadata.is_file())
-    {
-        return Err(unavailable());
-    }
+    let path = std::path::Path::new(&source.path);
     let filename = path.file_name().unwrap_or_default().to_string_lossy();
     let quoted = filename
         .as_bytes()
@@ -617,7 +626,8 @@ async fn original(
             _ => format!("%{byte:02X}"),
         })
         .collect::<String>();
-    let mut response = ServeFile::new(&path)
+    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    let mut response = ServeFile::new_with_mime(scan::descriptor_path(&file), &mime)
         .oneshot(request)
         .await
         .map_err(internal)?

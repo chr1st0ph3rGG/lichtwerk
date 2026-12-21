@@ -28,9 +28,9 @@ RUN --mount=type=bind,source=Cargo.toml,target=/src/Cargo.toml \
         cargo build --manifest-path /src/Cargo.toml --release --locked; \
     install -D /build/target/release/lichtwerk /out/lichtwerk
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates ffmpeg libvips-tools \
+    ca-certificates curl ffmpeg libvips-tools \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /app/web /var/cache/gallery \
     && chown 1000:1000 /var/cache/gallery

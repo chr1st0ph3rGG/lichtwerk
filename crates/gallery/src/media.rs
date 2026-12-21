@@ -6,7 +6,9 @@ use crate::{State, scan};
 use anyhow::{Context, Result, ensure};
 use sqlx::{FromRow, PgConnection};
 use std::{
+    fs::File,
     path::{Path, PathBuf},
+    process::Stdio,
     time::Duration,
 };
 use tokio::{
@@ -195,8 +197,6 @@ pub async fn run(state: State) -> Result<()> {
         })?;
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..state.settings.workers {
-        // Clone the cheap Arc/PgPool-backed State handle so each spawned
-        // worker task owns a 'static handle.
         tasks.spawn(work(state.clone()));
     }
     tasks.spawn(maintain(state));
@@ -330,7 +330,7 @@ async fn next(state: &State) -> Result<bool> {
 }
 
 async fn render(state: &State, job: &Job, output: &Path) -> Result<Option<serde_json::Value>> {
-    let input = scan::safe_path(state, &job.path)
+    let input = scan::open_original(state, &job.path)
         .await
         .with_context(|| format!("Could not access original {}", job.path))?;
     let parent = output.parent().context("Preview directory is missing")?;
@@ -347,12 +347,13 @@ async fn render(state: &State, job: &Job, output: &Path) -> Result<Option<serde_
             } else {
                 "480"
             };
-            run_tool(
+            run_media_tool(
                 Command::new("vipsthumbnail")
                     .env("VIPS_CONCURRENCY", "1")
                     .args(["--size", pixels, "--output"])
                     .arg(output)
-                    .arg(&input),
+                    .arg(TOOL_INPUT),
+                &input,
             )
             .await
             .context("Could not render image preview")?;
@@ -375,13 +376,13 @@ async fn render(state: &State, job: &Job, output: &Path) -> Result<Option<serde_
     }
 }
 
-async fn render_video_frame(input: &Path, output: &Path, seconds: f64) -> Result<()> {
-    run_tool(
+async fn render_video_frame(input: &File, output: &Path, seconds: f64) -> Result<()> {
+    run_media_tool(
         Command::new("ffmpeg")
             .args(["-nostdin", "-v", "error", "-ss"])
             .arg(format!("{seconds:.6}"))
             .args(["-threads", "1", "-i"])
-            .arg(input)
+            .arg(TOOL_INPUT)
             .args([
                 "-map",
                 "0:v:0",
@@ -394,14 +395,15 @@ async fn render_video_frame(input: &Path, output: &Path, seconds: f64) -> Result
                 "-y",
             ])
             .arg(output),
+        input,
     )
     .await
     .context("Could not render video preview")?;
     Ok(())
 }
 
-async fn video_metadata(input: &Path) -> Option<serde_json::Value> {
-    run_tool(
+async fn video_metadata(input: &File) -> Option<serde_json::Value> {
+    run_media_tool(
         Command::new("ffprobe")
             .args([
                 "-v",
@@ -413,7 +415,8 @@ async fn video_metadata(input: &Path) -> Option<serde_json::Value> {
                 "-of",
                 "json",
             ])
-            .arg(input),
+            .arg(TOOL_INPUT),
+        input,
     )
     .await
     .ok()
@@ -436,6 +439,14 @@ fn video_sample_times(duration: f64) -> [f64; 3] {
     } else {
         [duration / 4.0, duration / 2.0, duration * 0.75]
     }
+}
+
+// The tools inherit the verified file as stdin and can reopen it for seeking.
+const TOOL_INPUT: &str = "/proc/self/fd/0";
+
+async fn run_media_tool(command: &mut Command, input: &File) -> Result<Vec<u8>> {
+    command.stdin(Stdio::from(input.try_clone()?));
+    run_tool(command).await
 }
 
 async fn run_tool(command: &mut Command) -> Result<Vec<u8>> {

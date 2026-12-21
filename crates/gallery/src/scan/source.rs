@@ -1,8 +1,12 @@
+use super::paths;
 use crate::State;
 use anyhow::{Context, Result, ensure};
+use rustix::fd::OwnedFd;
 use sqlx::types::Json;
 use std::{
     collections::{BTreeMap, HashMap},
+    ffi::OsStr,
+    fs::File,
     path::{Component, Path},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -122,15 +126,9 @@ fn mount_names(mountinfo: &[u8], root: &Path) -> Vec<String> {
 }
 
 pub(super) async fn directory_identity(state: &State, name: &str) -> Result<String> {
-    let path = safe_path(state, name).await?;
+    let directory = open_directory(state, name).await?;
     tokio::task::spawn_blocking(move || {
-        let directory = std::fs::File::open(path)?;
         let metadata = rustix::fs::fstat(&directory)?;
-        ensure!(
-            rustix::fs::FileType::from_raw_mode(metadata.st_mode)
-                == rustix::fs::FileType::Directory,
-            "Media mount is not a directory"
-        );
         let filesystem = rustix::fs::fstatvfs(&directory)?;
         Ok(format!("{:x}:{:x}", filesystem.f_fsid, metadata.st_ino))
     })
@@ -291,21 +289,38 @@ pub async fn setup_mounts(state: &State) -> Result<Mounts> {
     result
 }
 
-pub async fn safe_path(state: &State, relative: &str) -> Result<std::path::PathBuf> {
-    // Clone the shared source root into a mutable PathBuf so each validated
-    // relative component can be pushed and returned.
-    let mut path = state.settings.source.clone();
-    for component in Path::new(relative).components() {
-        let Component::Normal(name) = component else {
-            anyhow::bail!("Invalid relative media path")
-        };
-        path.push(name);
-        ensure!(
-            !fs::symlink_metadata(&path).await?.is_symlink(),
-            "Symbolic link in media path"
-        );
-    }
-    Ok(path)
+fn relative_parts(relative: &str) -> Result<Vec<&OsStr>> {
+    Path::new(relative)
+        .components()
+        .map(|component| match component {
+            Component::Normal(name) => Ok(name),
+            _ => anyhow::bail!("Invalid relative media path"),
+        })
+        .collect()
+}
+
+pub(super) async fn open_directory(state: &State, relative: &str) -> Result<OwnedFd> {
+    let root = state.settings.source.clone();
+    let relative = relative.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let parts = relative_parts(&relative)?;
+        Ok(paths::directory(&paths::open_root(&root)?, parts)?)
+    })
+    .await?
+}
+
+pub async fn open_original(state: &State, relative: &str) -> Result<File> {
+    let root = state.settings.source.clone();
+    let relative = relative.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let parts = relative_parts(&relative)?;
+        let (name, parents) = parts
+            .split_last()
+            .context("Expected a relative media file path")?;
+        let parent = paths::directory(&paths::open_root(&root)?, parents.iter().copied())?;
+        Ok(paths::file(&parent, name)?)
+    })
+    .await?
 }
 
 #[cfg(test)]

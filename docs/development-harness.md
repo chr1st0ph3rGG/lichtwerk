@@ -18,7 +18,7 @@ The `main` branch requires a pull request before merging, including for administ
 | Change | Checks and expected results |
 | --- | --- |
 | Rust code | `cargo fmt --all -- --check`, `cargo check --locked --workspace --all-targets`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo test --locked --workspace` succeed. Run the functional harness for behavior changes. |
-| Svelte or UI copy | `npm ci --prefix web`, `npm test --prefix web`, and `npm run build --prefix web` succeed. The Chromium check covers English login and error copy, thumbnails, tags, shared albums, dialogs, mobile navigation, the video player, and URL routing (an album link survives a reload). |
+| Svelte or UI copy | `npm ci --prefix web`, `npm run check --prefix web`, `npm test --prefix web`, and `npm run build --prefix web` succeed. The Chromium check covers English login and error copy, thumbnails, tags, shared albums, dialogs, mobile navigation, the video player, and URL routing (an album link survives a reload). |
 | Import, assignments, storage, or serving media | The functional harness covers initial setup before the first import, album and media assignment independence, tag intersection, cursor pagination, HTTP byte ranges, repeat scans, a replaced media directory, and preview invalidation after file replacement. It also checks atomic batch tagging and selection across pages. |
 | Catalog SQL, indexes, or pagination | Run the functional harness and the separate scale profile. Compare results with the same fixture, database settings, build profile, and hardware. |
 | Dockerfile, Compose, or environment variables | Validate the rendered Compose configuration and build the image. Start the stack with disposable bind mounts to verify changes to entry points, permissions, or service startup. |
@@ -28,7 +28,7 @@ The `main` branch requires a pull request before merging, including for administ
 - Rust 1.93 with `rustfmt` and `clippy`, plus Node.js 22 and npm. These major versions match the Docker build.
 - PostgreSQL 17 server tools (`initdb`, `pg_ctl`, `postgres`) and the `pg_trgm` extension. The scale profile also needs `psql`.
 - Python 3.8 or newer, Bash, curl, FFmpeg with `libx264`, ffprobe, `vipsthumbnail` from libvips tools, and Chromium.
-- A non-root user for the native PostgreSQL cluster. Choose unused loopback ports for parallel runs.
+- Linux with procfs mounted at `/proc` and a non-root user for the native PostgreSQL cluster. Choose unused loopback ports for parallel runs.
 
 ## Run locally or in CI
 
@@ -44,7 +44,7 @@ cargo test --locked --workspace
 bash tests/harness.sh
 ```
 
-Set `PG_BIN` if `pg_config` points to another PostgreSQL version. Set `HARNESS_DB_PORT=auto` to select a free loopback port as CI does. Set `CHROMIUM` to a browser executable if its command is named differently. The browser test requires the person-to-album assignment created by the smoke test, so keep that order on each fresh run. The unauthenticated `/health` route returns HTTP 204 once the web service is listening. The smoke test checks that the indexer and worker can do useful work.
+Set `PG_BIN` if `pg_config` points to another PostgreSQL version. Set `HARNESS_DB_PORT=auto` to select a free loopback port as CI does. Set `CHROMIUM` to a browser executable if its command is named differently. The browser test requires the person-to-album assignment created by the smoke test, so keep that order on each fresh run. The unauthenticated `/health` route returns HTTP 204 when PostgreSQL answers and HTTP 503 on a database error or timeout. The smoke test checks that the indexer and worker can do useful work.
 
 ## Rust tests and coverage
 

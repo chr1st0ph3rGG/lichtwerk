@@ -244,6 +244,16 @@ async fn combined_tags_match_only_intersection(db: PgPool) -> Result<()> {
 }
 
 #[sqlx::test]
+async fn health_reports_database_availability_without_a_session(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let health = || Request::get("/health").body(Body::empty());
+    assert_eq!(g.request(health()?).await?.status(), 204);
+    g.state.db.close().await;
+    assert_eq!(g.request(health()?).await?.status(), 503);
+    Ok(())
+}
+
+#[sqlx::test]
 async fn video_byte_ranges_include_only_requested_bytes(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     let path = format!("/api/original/{}", g.id("clip.mp4").await?);
@@ -261,6 +271,7 @@ async fn video_byte_ranges_include_only_requested_bytes(db: PgPool) -> Result<()
             )
             .await?;
         assert_eq!(response.status(), 206);
+        assert_eq!(response.headers()["content-type"], "video/mp4");
         assert_eq!(to_bytes(response.into_body(), 32).await?, expected);
     }
     Ok(())
