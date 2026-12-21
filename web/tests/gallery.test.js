@@ -1,22 +1,34 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { expect, test, vi } from 'vitest';
+import { beforeEach, expect, test, vi } from 'vitest';
 import App from '../src/App.svelte';
+import { session } from '../src/api.svelte.js';
+import { navigate } from '../src/router.svelte.js';
 
 const first = { id: 8, name: 'first.jpg', kind: 'image', version: 1 };
 const middle = { id: 7, name: 'middle.jpg', kind: 'image', version: 1 };
 const last = { id: 6, name: 'last.mp4', kind: 'video', version: 1 };
+const trip = { id: 3, name: 'Trip', namespace: 'album', media_count: 2 };
 const options = {
   people: [{ id: 11, namespace: 'person', name: 'Ada' }],
   tags: [{ id: 12, namespace: 'theme', name: 'Travel' }],
   albums: [],
 };
 
-function mockGallery({ signedIn = true, setupComplete = true, sourceOnline = true, authRequired = true } = {}) {
+// The session and the route are module state, so every test starts signed out
+// on the media page just like a fresh browser load.
+beforeEach(() => {
+  navigate('/media', { replace: true });
+  session.status = 'loading';
+});
+
+function mockGallery({ signedIn = true, setupComplete = true, sourceOnline = true, authRequired = true,
+  albums = [], responses = {} } = {}) {
   const requests = [];
   const fetch = vi.fn(async (path, init) => {
     const { pathname, searchParams } = new URL(path, 'http://localhost');
     requests.push({ pathname, searchParams, init });
+    if (responses[pathname]) return responses[pathname];
     switch (pathname) {
       case '/api/session':
         return signedIn ? Response.json({ authenticated: true, auth_required: authRequired }) : Response.json({ code: 'sign_in_required' }, { status: 401 });
@@ -37,6 +49,10 @@ function mockGallery({ signedIn = true, setupComplete = true, sourceOnline = tru
         return Response.json({ items: [first, middle], next: 'bTc' });
       case '/api/media/labels':
         return Response.json({ changed: 3 });
+      case '/api/albums':
+        return Response.json({ items: albums, next: null });
+      case '/api/tags':
+        return Response.json({ items: [], next: null });
       default:
         throw Error(`Unexpected request ${path}`);
     }
@@ -90,6 +106,9 @@ test('combines filters and clears the previous selection when results change', a
     expect(Object.fromEntries(request.searchParams)).toEqual({
       person: '11', tags: '12', kind: 'video', q: 'last & clip',
     });
+  });
+  expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
+    person: '11', tags: '12', kind: 'video', q: 'last & clip',
   });
   const result = await screen.findByRole('button', { name: 'Select last.mp4' });
   expect(result.getAttribute('aria-pressed')).toBe('false');
@@ -194,4 +213,67 @@ test('renders the brand mark inline instead of a static image file', async () =>
   expect(brand.querySelector('svg.brand-mark')).toBeTruthy();
   expect(brand.querySelector('svg.brand-mark rect')).toBeTruthy();
   expect(brand.querySelector('img')).toBeNull();
+});
+
+test('restores gallery filters from the URL', async () => {
+  const requests = mockGallery();
+  navigate('/media?kind=video&q=last', { replace: true });
+  render(App);
+
+  await screen.findByRole('button', { name: 'Open last.mp4' });
+  const request = requests.find(entry => entry.pathname === '/api/media');
+  expect(Object.fromEntries(request.searchParams)).toEqual({ kind: 'video', q: 'last' });
+  expect(screen.getByRole('searchbox', { name: 'Search media' }).value).toBe('last');
+});
+
+test('opens an album from a shared link after resolving it', async () => {
+  const requests = mockGallery({ responses: {
+    '/api/tags/3': Response.json({ id: 3, name: 'Trip', namespace: 'album', description: 'Notes', manual_order: false }),
+  } });
+  navigate('/albums/3', { replace: true });
+  render(App);
+
+  expect(await screen.findByRole('heading', { name: 'Trip' })).toBeTruthy();
+  expect(screen.getByText('Notes')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'All albums' })).toBeTruthy();
+  expect(requests.filter(entry => entry.pathname === '/api/tags/3')).toHaveLength(1);
+  await waitFor(() => {
+    const media = requests.filter(entry => entry.pathname === '/api/media');
+    expect(media).toHaveLength(1);
+    expect(Object.fromEntries(media[0].searchParams)).toEqual({ gallery: '3' });
+  });
+  expect(requests.some(entry => entry.pathname === '/api/albums')).toBe(false);
+});
+
+test('records views in the history so the back button returns to the previous view', async () => {
+  mockGallery({ albums: [trip] });
+  const user = userEvent.setup();
+  render(App);
+
+  await screen.findByRole('heading', { name: 'All media' });
+  await user.click(button('Albums'));
+  await screen.findByRole('heading', { name: 'Albums' });
+  expect(location.pathname).toBe('/albums');
+  await user.click(button('Open Trip'));
+  await screen.findByRole('heading', { name: 'Trip' });
+  expect(location.pathname).toBe('/albums/3');
+
+  history.back();
+  await screen.findByRole('heading', { name: 'Albums' });
+  expect(location.pathname).toBe('/albums');
+});
+
+test('reports a shared link to a missing entry without loading the library', async () => {
+  const requests = mockGallery({ responses: {
+    '/api/tags/99': Response.json({ code: 'not_found' }, { status: 404 }),
+  } });
+  const user = userEvent.setup();
+  navigate('/tags/99', { replace: true });
+  render(App);
+
+  const heading = await screen.findByRole('heading', { name: 'Entry not found' });
+  expect(requests.some(entry => entry.pathname === '/api/media')).toBe(false);
+  await user.click(within(heading.closest('section')).getByRole('button', { name: 'Tags' }));
+  await screen.findByRole('heading', { name: 'Tags' });
+  expect(screen.queryByRole('heading', { name: 'Entry not found' })).toBeNull();
 });

@@ -1,7 +1,8 @@
 <script>
   import { text, format } from './i18n.js';
+  import { api } from './api.svelte.js';
   import { Plus, X } from 'lucide-svelte';
-  let { target, id, people, allTags, api, onupdate } = $props();
+  let { target, id, people, allTags, onupdate } = $props();
   let labels = $state(null);
   let tag = $state('');
   let person = $state('');

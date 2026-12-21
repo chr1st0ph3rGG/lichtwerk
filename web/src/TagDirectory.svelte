@@ -1,11 +1,12 @@
 <script>
   import { Album, ArrowDown, ChevronRight, CirclePlay, Images, Plus, Search } from 'lucide-svelte';
   import { text } from './i18n.js';
+  import { api } from './api.svelte.js';
   import IconCount from './IconCount.svelte';
   import SortSelect from './SortSelect.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
 
-  let { api, revision, scanRevision, peopleOnly = false, onopen, oncreate } = $props();
+  let { revision, scanRevision, peopleOnly = false, onopen, oncreate } = $props();
   const scopes = [
     { id: '', label: text.all },
     { id: 'general', label: text.generalTags },

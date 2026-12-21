@@ -1,9 +1,10 @@
 <script>
   import { text } from './i18n.js';
+  import { api } from './api.svelte.js';
   import CoverEditor from './CoverEditor.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
 
-  let { tag, api, onupdate, revision } = $props();
+  let { tag, onupdate, revision } = $props();
   let description = $state('');
   let descriptionReady = $state(false);
   let error = $state('');

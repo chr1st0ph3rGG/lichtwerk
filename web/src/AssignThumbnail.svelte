@@ -3,8 +3,9 @@
   import { X } from 'lucide-svelte';
   import CoverEditor from './CoverEditor.svelte';
   import { text } from './i18n.js';
+  import { api } from './api.svelte.js';
 
-  let { asset, api, onclose, onsaved } = $props();
+  let { asset, onclose, onsaved } = $props();
   let dialog;
   let tags = $state(null);
   let tagId = $state(null);
