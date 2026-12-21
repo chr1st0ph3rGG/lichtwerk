@@ -205,12 +205,13 @@ async fn repeated_scan_requests_share_one_job(db: PgPool) -> Result<()> {
 async fn paths_cannot_escape_source(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     for path in ["../outside", "/etc/passwd", "Ada/../Sam"] {
-        assert!(super::safe_path(&g.state, path).await.is_err());
+        assert!(super::open_original(&g.state, path).await.is_err());
     }
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&g.root, g.state.settings.source.join("link"))?;
-        assert!(super::safe_path(&g.state, "link/source").await.is_err());
+        assert!(super::open_original(&g.state, "link/source").await.is_err());
+        assert!(super::open_directory(&g.state, "link").await.is_err());
     }
     Ok(())
 }

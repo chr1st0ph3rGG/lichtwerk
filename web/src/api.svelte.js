@@ -1,9 +1,31 @@
+// @ts-check
 import { text } from './i18n.js';
+
+/**
+ * @typedef {{setup_complete: boolean, source_online: boolean} & (
+ *   {state: 'idle', id?: never} |
+ *   {state: 'queued' | 'running' | 'done' | 'failed', id: number, files: number, directories: number, error: string | null}
+ * )} ScanStatus
+ * @typedef {[name: string, variant: string, error: string | null]} PreviewFailure
+ * @typedef {{
+ *   '/status': ScanStatus,
+ *   '/failures': PreviewFailure[],
+ *   '/scan': {id: number},
+ *   '/setup': {setup_complete: boolean},
+ *   '/retry-previews': {queued: number}
+ * }} ScanResponses
+ */
 
 // Shared session state. Every caller of api() observes a rejected session,
 // so components no longer need the App to pass its request helper down.
 export const session = $state({ status: 'loading', required: true });
 
+/**
+ * @template {string} Path
+ * @param {Path} path
+ * @param {{body?: unknown, signal?: AbortSignal}} [options]
+ * @returns {Promise<Path extends keyof ScanResponses ? ScanResponses[Path] : unknown>}
+ */
 export async function api(path, { body, signal } = {}) {
   const response = await fetch('/api' + path, body === undefined ? { signal } : {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Gallery-Request': '1' },
@@ -11,8 +33,10 @@ export async function api(path, { body, signal } = {}) {
   });
   if (!response.ok) {
     if (response.status === 401 && path !== '/login') session.status = 'signed-out';
+    /** @type {{code?: keyof typeof text.errors, error?: string} | null} */
     const data = await response.json().catch(() => null);
-    throw Error(text.errors[data?.code] ?? data?.error ?? text.requestFailed);
+    const message = data?.code ? text.errors[data.code] : undefined;
+    throw Error(message ?? data?.error ?? text.requestFailed);
   }
   return response.json();
 }

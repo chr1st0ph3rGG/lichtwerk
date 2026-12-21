@@ -78,13 +78,18 @@ async fn start(role: &str, read: impl Fn(&str) -> Result<String, env::VarError>)
             mountinfo: None,
             cache: setting("GALLERY_CACHE", "/var/cache/gallery").into(),
             cache_bytes: setting("GALLERY_CACHE_MIB", "20480")
-                .parse::<u64>()?
+                .parse::<u64>()
+                .context("GALLERY_CACHE_MIB must be a non-negative integer in MiB")?
                 .checked_mul(1024 * 1024)
-                .context("Cache limit is too large")?,
+                .context("GALLERY_CACHE_MIB is too large")?,
             web: setting("GALLERY_WEB", "/app/web").into(),
             password,
-            secure_cookie: setting("GALLERY_SECURE_COOKIE", "false").parse()?,
-            scan_interval: Duration::from_secs(setting("GALLERY_SCAN_SECONDS", "21600").parse()?),
+            secure_cookie: parse_secure_cookie(&setting("GALLERY_SECURE_COOKIE", "false"))?,
+            scan_interval: Duration::from_secs(
+                setting("GALLERY_SCAN_SECONDS", "21600")
+                    .parse()
+                    .context("GALLERY_SCAN_SECONDS must be a non-negative integer in seconds")?,
+            ),
             tag_script: read("GALLERY_TAG_SCRIPT")
                 .ok()
                 .filter(|value| !value.is_empty())
@@ -104,6 +109,25 @@ async fn start(role: &str, read: impl Fn(&str) -> Result<String, env::VarError>)
         "worker" => media::run(state).await,
         _ => anyhow::bail!("Unknown service {role}"),
     }
+}
+
+fn parse_secure_cookie(value: &str) -> Result<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        _ => anyhow::bail!("GALLERY_SECURE_COOKIE must be true, false, 1, or 0"),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn secure_cookie_accepts_case_insensitive_booleans_and_numeric_aliases() -> Result<()> {
+    for (input, expected) in [("True", true), ("1", true), ("FALSE", false), ("0", false)] {
+        assert_eq!(parse_secure_cookie(input)?, expected);
+    }
+    let error = parse_secure_cookie("yes").expect_err("invalid boolean");
+    assert!(error.to_string().contains("GALLERY_SECURE_COOKIE"));
+    Ok(())
 }
 
 #[cfg(all(test, feature = "postgres-tests"))]
