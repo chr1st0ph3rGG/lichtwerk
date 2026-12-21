@@ -1,4 +1,4 @@
-use super::{Preview, evict, next, preview, preview_path, remove_expired_parts, run_tool};
+use super::{Preview, Variant, evict, next, preview, preview_path, remove_expired_parts, run_tool};
 use crate::scan::integration::Gallery;
 use anyhow::Result;
 use serde_json::Value;
@@ -19,7 +19,7 @@ async fn gallery_with_empty_queue(db: PgPool) -> Result<Gallery> {
     Ok(gallery)
 }
 
-async fn published_jpeg(gallery: &Gallery, id: i64, variant: &str) -> Result<()> {
+async fn published_jpeg(gallery: &Gallery, id: i64, variant: Variant) -> Result<()> {
     let path = preview_path(&gallery.state, id, 1, variant);
     let bytes = fs::read(&path)?;
     assert!(bytes.starts_with(&[0xff, 0xd8]));
@@ -65,7 +65,7 @@ async fn worker_renders_both_image_sizes(db: PgPool) -> Result<()> {
     )
     .await?;
     let id = g.id("2.jpg").await?;
-    for (variant, width) in [("grid", "480"), ("large", "1600")] {
+    for (variant, width) in [(Variant::Grid, "480"), (Variant::Large, "1600")] {
         preview(&g.state, id, 1, variant).await?;
         assert!(next(&g.state).await?);
         published_jpeg(&g, id, variant).await?;
@@ -112,9 +112,9 @@ async fn worker_extracts_video_poster_and_metadata(db: PgPool) -> Result<()> {
     )
     .await?;
     let id = g.id("clip.mp4").await?;
-    preview(&g.state, id, 1, "grid").await?;
+    preview(&g.state, id, 1, Variant::Grid).await?;
     assert!(next(&g.state).await?);
-    published_jpeg(&g, id, "grid").await?;
+    published_jpeg(&g, id, Variant::Grid).await?;
     let metadata: Value = sqlx::query_scalar("SELECT video_metadata FROM media WHERE id=$1")
         .bind(id)
         .fetch_one(&g.state.db)
@@ -151,7 +151,7 @@ async fn video_hover_previews_are_three_separate_jpegs(db: PgPool) -> Result<()>
     .await?;
     let id = g.id("clip.mp4").await?;
     let mut frames = Vec::new();
-    for variant in ["video-start", "video-middle", "video-end"] {
+    for variant in [Variant::VideoStart, Variant::VideoMiddle, Variant::VideoEnd] {
         assert!(matches!(
             preview(&g.state, id, 1, variant).await?,
             Preview::Pending
@@ -170,13 +170,13 @@ async fn video_hover_previews_are_three_separate_jpegs(db: PgPool) -> Result<()>
 async fn preview_failure_identifies_the_cache_directory(db: PgPool) -> Result<()> {
     let g = gallery_with_empty_queue(db).await?;
     let id = g.id("2.jpg").await?;
-    let output = preview_path(&g.state, id, 1, "grid");
+    let output = preview_path(&g.state, id, 1, Variant::Grid);
     let bucket = output.parent().expect("cache bucket");
     fs::create_dir_all(&g.state.settings.cache)?;
     // A file at the bucket path prevents directory creation for any test user.
     fs::write(bucket, b"")?;
 
-    preview(&g.state, id, 1, "grid").await?;
+    preview(&g.state, id, 1, Variant::Grid).await?;
     assert!(next(&g.state).await?);
     let error: String = sqlx::query_scalar("SELECT error FROM previews WHERE media_id=$1")
         .bind(id)
@@ -198,7 +198,7 @@ async fn corrupt_media_retries_then_stops(db: PgPool) -> Result<()> {
     let g = gallery_with_empty_queue(db).await?;
     let id = g.id("2.jpg").await?;
     // The catalog fixture deliberately contains invalid image bytes.
-    preview(&g.state, id, 1, "grid").await?;
+    preview(&g.state, id, 1, Variant::Grid).await?;
     for attempt in 1..=3 {
         assert!(next(&g.state).await?);
         let (attempts, error, lease_released, delayed): (i16, String, bool, bool) =
@@ -217,10 +217,10 @@ async fn corrupt_media_retries_then_stops(db: PgPool) -> Result<()> {
     }
     assert!(!next(&g.state).await?);
     assert!(matches!(
-        preview(&g.state, id, 1, "grid").await?,
+        preview(&g.state, id, 1, Variant::Grid).await?,
         Preview::Failed
     ));
-    let path = preview_path(&g.state, id, 1, "grid");
+    let path = preview_path(&g.state, id, 1, Variant::Grid);
     assert_eq!(
         fs::read_dir(path.parent().expect("cache bucket"))?.count(),
         0
@@ -232,7 +232,7 @@ async fn corrupt_media_retries_then_stops(db: PgPool) -> Result<()> {
 async fn unavailable_source_leaves_jobs_untouched(db: PgPool) -> Result<()> {
     let g = gallery_with_empty_queue(db).await?;
     let id = g.id("2.jpg").await?;
-    preview(&g.state, id, 1, "grid").await?;
+    preview(&g.state, id, 1, Variant::Grid).await?;
     let source = &g.state.settings.source;
     fs::rename(source, source.with_extension("offline"))?;
     assert!(!next(&g.state).await?);
@@ -260,16 +260,23 @@ async fn eviction_removes_oldest_entries_until_within_limit(db: PgPool) -> Resul
         .expect("fixture owns settings")
         .cache_bytes = 4;
     let id = g.id("2.jpg").await?;
-    let old = preview_path(&g.state, id, 1, "grid");
-    let recent = preview_path(&g.state, id, 1, "large");
-    for (path, variant) in [(&old, "grid"), (&recent, "large")] {
+    let old = preview_path(&g.state, id, 1, Variant::Grid);
+    let recent = preview_path(&g.state, id, 1, Variant::Large);
+    let legacy = preview_path(&g.state, id, 2, Variant::Animated);
+    assert_eq!(
+        legacy.extension().and_then(|value| value.to_str()),
+        Some("webp")
+    );
+    write_cached_file(&legacy)?;
+    for (path, variant) in [(&old, Variant::Grid), (&recent, Variant::Large)] {
         write_cached_file(path)?;
         preview(&g.state, id, 1, variant).await?;
     }
     // A stale row whose file is already gone must still count toward eviction.
     sqlx::query(
         "INSERT INTO cached_previews(media_id,version,variant,bytes,touched)
-         VALUES($1,2,'grid',4,now()-interval '2 hours')",
+         VALUES($1,2,'grid',4,now()-interval '2 hours'),
+               ($1,2,'animated',4,now()-interval '3 hours')",
     )
     .bind(id)
     .execute(&g.state.db)
@@ -278,18 +285,19 @@ async fn eviction_removes_oldest_entries_until_within_limit(db: PgPool) -> Resul
         .bind(id).execute(&g.state.db).await?;
     evict(&g.state).await?;
     assert!(!old.exists());
+    assert!(!legacy.exists());
     assert_eq!(fs::read(recent)?, b"jpeg");
-    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT version,variant FROM cached_previews")
+    let rows: Vec<(i64, Variant)> = sqlx::query_as("SELECT version,variant FROM cached_previews")
         .fetch_all(&g.state.db)
         .await?;
-    assert_eq!(rows, vec![(1, "large".into())]);
+    assert_eq!(rows, vec![(1, Variant::Large)]);
     Ok(())
 }
 
 #[sqlx::test]
 async fn cleanup_preserves_fresh_parts_and_published_previews(db: PgPool) -> Result<()> {
     let g = gallery_with_empty_queue(db).await?;
-    let path = preview_path(&g.state, g.id("2.jpg").await?, 1, "grid");
+    let path = preview_path(&g.state, g.id("2.jpg").await?, 1, Variant::Grid);
     let expired = path.with_extension("expired.part.jpg");
     let fresh = path.with_extension("fresh.part.jpg");
     for file in [&path, &expired, &fresh] {
@@ -311,7 +319,7 @@ async fn cleanup_preserves_fresh_parts_and_published_previews(db: PgPool) -> Res
 async fn concurrent_workers_claim_one_job_only(db: PgPool) -> Result<()> {
     let g = gallery_with_empty_queue(db).await?;
     let id = g.id("2.jpg").await?;
-    preview(&g.state, id, 1, "grid").await?;
+    preview(&g.state, id, 1, Variant::Grid).await?;
     let (first, second) = tokio::try_join!(next(&g.state), next(&g.state))?;
     assert_ne!(first, second);
     let attempts: i16 = sqlx::query_scalar("SELECT attempts FROM previews WHERE media_id=$1")
@@ -331,7 +339,7 @@ async fn requested_preview_overtakes_background_jobs(db: PgPool) -> Result<()> {
         .fetch_one(&g.state.db)
         .await?;
     assert!(background > 0);
-    preview(&g.state, id, 1, "grid").await?;
+    preview(&g.state, id, 1, Variant::Grid).await?;
     assert!(next(&g.state).await?);
     let attempted: Vec<i64> = sqlx::query_scalar("SELECT media_id FROM previews WHERE attempts>0")
         .fetch_all(&g.state.db)

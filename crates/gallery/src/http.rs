@@ -1,4 +1,8 @@
-use crate::{State, auth, catalog, media, scan, tag_media};
+use crate::{
+    State, auth, catalog,
+    media::{self, MediaKind, Variant},
+    scan, tag_media,
+};
 use anyhow::Result;
 use axum::{
     Json, Router,
@@ -278,12 +282,7 @@ async fn tag_cover(
     let Some((media_id, version)) = tag_media::automatic_cover(&state, id).await? else {
         return Err(missing());
     };
-    let mut response = preview(
-        AppState(state),
-        Path((media_id, version, "grid".into())),
-        request,
-    )
-    .await?;
+    let mut response = serve_preview(&state, media_id, version, Variant::Grid, request).await?;
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
@@ -314,7 +313,7 @@ async fn save_tag_cover(
     if let Some(media_id) = selection.media_id {
         let asset = media::source(&state, media_id)
             .await?
-            .filter(|asset| asset.kind == "image");
+            .filter(|asset| asset.kind == MediaKind::Image);
         if asset.is_none() {
             return Err(missing());
         }
@@ -418,24 +417,17 @@ async fn retry_previews(AppState(state): AppState<State>) -> Api<Json<Value>> {
     Ok(Json(json!({ "queued": updated })))
 }
 
-fn target(value: &str) -> Api<catalog::Target> {
-    match value {
-        "asset" => Ok(catalog::Target::Asset),
-        "album" => Ok(catalog::Target::Album),
-        _ => Err(missing()),
-    }
-}
-
 async fn labels(
     AppState(state): AppState<State>,
-    Path((kind, id)): Path<(String, i64)>,
+    Path((target, id)): Path<(String, i64)>,
 ) -> Api<Json<catalog::Labels>> {
-    Ok(Json(catalog::labels(&state, target(&kind)?, id).await?))
+    let target = target.parse().map_err(|()| missing())?;
+    Ok(Json(catalog::labels(&state, target, id).await?))
 }
 
 async fn label(
     AppState(state): AppState<State>,
-    Path((kind, id)): Path<(String, i64)>,
+    Path((target, id)): Path<(String, i64)>,
     Json(label): Json<catalog::Label>,
 ) -> Api<Json<catalog::Labels>> {
     if label
@@ -445,9 +437,8 @@ async fn label(
     {
         return Err(invalid_tag());
     }
-    Ok(Json(
-        catalog::label(&state, target(&kind)?, id, label).await?,
-    ))
+    let target = target.parse().map_err(|()| missing())?;
+    Ok(Json(catalog::label(&state, target, id, label).await?))
 }
 
 #[derive(Deserialize)]
@@ -506,18 +497,25 @@ async fn preview(
     Path((id, version, variant)): Path<(i64, i64, String)>,
     request: Request,
 ) -> Api<Response> {
-    let video_frame = media::video_frame_index(&variant).is_some();
-    if !video_frame && !matches!(variant.as_str(), "grid" | "large") {
-        return Err(missing());
-    }
-    let source = media::source(&state, id)
+    let variant: Variant = variant.parse().map_err(|()| missing())?;
+    serve_preview(&state, id, version, variant, request).await
+}
+
+async fn serve_preview(
+    state: &State,
+    id: i64,
+    version: i64,
+    variant: Variant,
+    request: Request,
+) -> Api<Response> {
+    let source = media::source(state, id)
         .await?
         .filter(|source| source.version == version)
         .ok_or_else(missing)?;
-    if (source.kind == "video" && variant == "large") || (source.kind != "video" && video_frame) {
+    if !variant.supports(source.kind) {
         return Err(missing());
     }
-    let path = match media::preview(&state, id, version, &variant)
+    let path = match media::preview(state, id, version, variant)
         .await
         .map_err(internal)?
     {
@@ -543,12 +541,12 @@ async fn preview(
         .await
         .map_err(internal)?
         .into_response();
-    if source.kind == "video" && matches!(variant.as_str(), "video-start" | "grid") {
+    if source.kind == MediaKind::Video && matches!(variant, Variant::VideoStart | Variant::Grid) {
         // The worker can store video_metadata between our first source read
         // and publishing the preview, so read it once more before giving up.
         let metadata = match source.video_metadata {
             Some(metadata) => Some(metadata),
-            None => media::source(&state, id)
+            None => media::source(state, id)
                 .await?
                 .filter(|source| source.version == version)
                 .and_then(|source| source.video_metadata),

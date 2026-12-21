@@ -6,7 +6,10 @@ pub use source::{
     check_media_source, check_media_source_live, check_source, safe_path, setup_mounts,
 };
 
-use crate::{State, media};
+use crate::{
+    State,
+    media::{self, MediaKind},
+};
 use anyhow::{Context, Result, ensure};
 use plugin::{Tag, TagScripts};
 use source::{
@@ -288,19 +291,19 @@ async fn publish_lua_covers(
 pub(crate) struct FileEntry {
     pub(crate) path: String,
     pub(crate) name: String,
-    pub(crate) kind: &'static str,
+    pub(crate) kind: MediaKind,
     pub(crate) bytes: i64,
     pub(crate) modified: i64,
     lua_tags: Option<Vec<Tag>>,
 }
 
-pub fn kind(name: &str) -> Option<&'static str> {
+pub fn kind(name: &str) -> Option<MediaKind> {
     let extension = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
     match extension.as_str() {
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "avif" | "heic" | "heif" | "tif" | "tiff"
-        | "bmp" => Some("image"),
+        | "bmp" => Some(MediaKind::Image),
         "mp4" | "m4v" | "mov" | "webm" | "mkv" | "avi" | "wmv" | "mpg" | "mpeg" | "mts" => {
-            Some("video")
+            Some(MediaKind::Video)
         }
         _ => None,
     }
@@ -568,12 +571,12 @@ pub async fn status(state: &State) -> Result<serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::kind;
+    use super::{MediaKind, kind};
 
     #[test]
     fn classifies_supported_extensions_case_insensitively() {
-        assert_eq!(kind("person/album/01.HEIC"), Some("image"));
-        assert_eq!(kind("person/album/02.Mp4"), Some("video"));
+        assert_eq!(kind("person/album/01.HEIC"), Some(MediaKind::Image));
+        assert_eq!(kind("person/album/02.Mp4"), Some(MediaKind::Video));
     }
 
     #[test]

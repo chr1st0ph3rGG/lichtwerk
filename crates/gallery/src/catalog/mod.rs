@@ -3,6 +3,7 @@ mod directory;
 mod labels;
 mod media;
 
+use crate::media::MediaKind;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize, de::Error as _};
 use sqlx::{Postgres, QueryBuilder};
@@ -153,12 +154,19 @@ pub struct Filter {
     pub person: Option<i64>,
     pub album: Option<i64>,
     pub gallery: Option<i64>,
-    pub kind: Option<String>,
+    pub kind: Option<KindFilter>,
     pub tags: Option<String>,
     pub q: Option<String>,
     pub scope: Option<String>,
     pub initial: Option<char>,
     pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum KindFilter {
+    Known(MediaKind),
+    Unknown(serde::de::IgnoredAny),
 }
 
 #[derive(Serialize)]

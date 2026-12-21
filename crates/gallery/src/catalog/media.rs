@@ -1,5 +1,5 @@
-use super::{Cursor, Filter, Page, Target, add_filters, get_tag};
-use crate::State;
+use super::{Cursor, Filter, KindFilter, Page, Target, add_filters, get_tag};
+use crate::{State, media::MediaKind};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, QueryBuilder};
 
@@ -7,7 +7,7 @@ use sqlx::{FromRow, QueryBuilder};
 pub struct Asset {
     id: i64,
     name: String,
-    kind: String,
+    kind: MediaKind,
     version: i64,
     person_id: Option<i64>,
     album_id: Option<i64>,
@@ -36,9 +36,11 @@ pub async fn media(
     if filter.album.is_some() || anchor.as_ref().is_some_and(|tag| tag.namespace == "album") {
         builder.push(" AND a.kind='image'");
     }
-    if let Some(kind) = filter.kind.as_deref() {
-        builder.push(" AND a.kind=").push_bind(kind);
-    }
+    match filter.kind {
+        Some(KindFilter::Known(kind)) => builder.push(" AND a.kind=").push_bind(kind),
+        Some(KindFilter::Unknown(_)) => builder.push(" AND false"),
+        None => &mut builder,
+    };
     if let (Some(album), Some(gallery)) = (filter.album, filter.gallery)
         && album != gallery
     {

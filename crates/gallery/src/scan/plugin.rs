@@ -1,5 +1,6 @@
 mod library;
 
+use crate::media::MediaKind;
 use anyhow::{Context, Result, ensure};
 use library::Library;
 use mlua::{ChunkMode, Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value};
@@ -82,7 +83,7 @@ impl TagScripts {
         script.cover_image(path).await
     }
 
-    pub(super) async fn tags(&self, path: &str, name: &str, kind: &str) -> Result<Vec<Tag>> {
+    pub(super) async fn tags(&self, path: &str, name: &str, kind: MediaKind) -> Result<Vec<Tag>> {
         let mut tags = Vec::new();
         for (index, (file, script)) in self.scripts.iter().enumerate() {
             let mut additional = script
@@ -218,11 +219,17 @@ impl TagScript {
         )
     }
 
-    async fn tags(&self, path: &str, name: &str, kind: &str, previous: &[Tag]) -> Result<Vec<Tag>> {
+    async fn tags(
+        &self,
+        path: &str,
+        name: &str,
+        kind: MediaKind,
+        previous: &[Tag],
+    ) -> Result<Vec<Tag>> {
         let media = self.lua.create_table()?;
         media.set("path", path)?;
         media.set("name", name)?;
-        media.set("kind", kind)?;
+        media.set("kind", kind.as_str())?;
         let mut seen = HashSet::new();
         media.set(
             "tags",
