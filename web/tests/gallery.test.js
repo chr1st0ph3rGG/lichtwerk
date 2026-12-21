@@ -284,8 +284,11 @@ test('shows grouped album tags below the photo count and opens a tag page', asyn
 
   const heading = await screen.findByRole('heading', { name: 'Trip' });
   const count = await within(heading.parentElement).findByRole('img', { name: '2 photos' });
-  const tags = heading.parentElement.querySelector('.album-tags');
-  expect(tags).toBeTruthy();
+  const tags = await waitFor(() => {
+    const summary = heading.parentElement.querySelector('.album-tags');
+    expect(summary).toBeTruthy();
+    return summary;
+  });
   expect(count.compareDocumentPosition(tags) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(requests.some(entry => entry.pathname === '/api/albums/3/tags')).toBe(true);
   expect(within(tags).getByText('People')).toBeTruthy();
