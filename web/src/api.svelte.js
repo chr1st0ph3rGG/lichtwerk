@@ -3,9 +3,10 @@ import { text } from './i18n.js';
 
 /**
  * @typedef {{setup_complete: boolean, source_online: boolean} & (
- *   {state: 'idle', id?: never} |
- *   {state: 'queued' | 'running' | 'done' | 'failed', id: number, files: number, directories: number, error: string | null}
+ *   {state: 'idle', id?: never, skipped?: SkippedEntry[]} |
+ *   {state: 'queued' | 'running' | 'done' | 'failed', id: number, files: number, directories: number, error: string | null, skipped: SkippedEntry[]}
  * )} ScanStatus
+ * @typedef {{path: string, error: string}} SkippedEntry
  * @typedef {[name: string, variant: string, error: string | null]} PreviewFailure
  * @typedef {{
  *   '/status': ScanStatus,

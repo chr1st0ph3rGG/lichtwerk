@@ -568,6 +568,12 @@
         <section><h2>{text.lastScan}</h2><p>{states[scan?.state ?? 'idle']}</p><small>{countLabel(text.directoryCount, scan?.directories ?? 0)}</small></section>
       </div>
       {#if scan?.error}<p class="error" role="alert"><CircleAlert size={18} /> {scan.error}</p>{/if}
+      {#if scan?.skipped?.length}
+        <section class="failures">
+          <h2>{text.skippedFolders}</h2>
+          <ul>{#each scan.skipped as entry}<li><strong>{entry.path || '/'}</strong><span>{entry.error}</span></li>{/each}</ul>
+        </section>
+      {/if}
       <section class="failures">
         <h2>{text.previewFailures}</h2>
         {#if monitor.failures.length}

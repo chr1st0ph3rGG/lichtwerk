@@ -6,7 +6,7 @@ mod media;
 mod scan;
 mod tag_media;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use argon2::password_hash::PasswordHashString;
 use sqlx::{
     PgPool,
@@ -33,6 +33,7 @@ struct Settings {
     scan_interval: Duration,
     tag_script: Option<PathBuf>,
     scan_plugins_config: Option<PathBuf>,
+    scan_excludes: Vec<String>,
     workers: usize,
 }
 
@@ -98,6 +99,7 @@ async fn start(role: &str, read: impl Fn(&str) -> Result<String, env::VarError>)
                 .ok()
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from),
+            scan_excludes: parse_scan_excludes(&read("GALLERY_SCAN_EXCLUDES").unwrap_or_default())?,
             workers: setting("GALLERY_WORKERS", "2")
                 .parse::<usize>()?
                 .clamp(1, 16),
@@ -109,6 +111,24 @@ async fn start(role: &str, read: impl Fn(&str) -> Result<String, env::VarError>)
         "worker" => media::run(state).await,
         _ => anyhow::bail!("Unknown service {role}"),
     }
+}
+
+fn parse_scan_excludes(value: &str) -> Result<Vec<String>> {
+    let mut excludes = scan::default_excludes();
+    for name in value
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        ensure!(
+            name != "." && name != ".." && !name.contains(['/', '\0']),
+            "GALLERY_SCAN_EXCLUDES must list directory names separated by commas"
+        );
+        if !excludes.iter().any(|existing| existing == name) {
+            excludes.push(name.to_owned());
+        }
+    }
+    Ok(excludes)
 }
 
 fn parse_secure_cookie(value: &str) -> Result<bool> {
@@ -127,6 +147,19 @@ fn secure_cookie_accepts_case_insensitive_booleans_and_numeric_aliases() -> Resu
     }
     let error = parse_secure_cookie("yes").expect_err("invalid boolean");
     assert!(error.to_string().contains("GALLERY_SECURE_COOKIE"));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn skips_configured_directory_names_and_rejects_paths() -> Result<()> {
+    let excludes = parse_scan_excludes(" @eaDir , Private ,, ")?;
+    assert!(excludes.contains(&"lost+found".to_owned()));
+    assert!(excludes.contains(&"@eaDir".to_owned()));
+    assert!(excludes.contains(&"Private".to_owned()));
+    assert!(!excludes.iter().any(|name| name.is_empty()));
+    let error = parse_scan_excludes("Private/sub").expect_err("path exclude");
+    assert!(error.to_string().contains("GALLERY_SCAN_EXCLUDES"));
     Ok(())
 }
 

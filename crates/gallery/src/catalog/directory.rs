@@ -243,6 +243,72 @@ pub async fn create_tag(state: &State, namespace: &str, name: &str) -> sqlx::Res
     upsert_tag(&mut *state.db.acquire().await?, namespace, name).await
 }
 
+pub async fn rename_tag(state: &State, id: i64, name: &str) -> sqlx::Result<Term> {
+    let mut transaction = state.db.begin().await?;
+    let source: Option<Option<String>> =
+        sqlx::query_scalar("SELECT source_path FROM tags WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+    let Some(source_path) = source else {
+        return Err(sqlx::Error::RowNotFound);
+    };
+    // Imported albums key their identity by source path, so renaming only
+    // changes the display name. Other tags keep their key in step with the
+    // name; imported people retain their folder identity in source_key.
+    let term = if source_path.is_some() {
+        sqlx::query_as::<_, Term>(
+            "UPDATE tags SET name=$2 WHERE id=$1
+             RETURNING id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order",
+        )
+        .bind(id)
+        .bind(name)
+        .fetch_one(&mut *transaction)
+        .await?
+    } else {
+        sqlx::query_as::<_, Term>(
+            "UPDATE tags SET name=$2,tag_key=$3 WHERE id=$1
+             RETURNING id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(format!("name:{}", name.to_lowercase()))
+        .fetch_one(&mut *transaction)
+        .await?
+    };
+    transaction.commit().await?;
+    Ok(term)
+}
+
+pub async fn delete_tag(state: &State, id: i64) -> sqlx::Result<()> {
+    let mut transaction = state.db.begin().await?;
+    let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM tags WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+    if existing.is_none() {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    // Detach folder-derived references before removing the tag; assignments
+    // and dependent rows cascade with the tag itself.
+    for statement in [
+        "UPDATE media SET person_id=NULL WHERE person_id=$1",
+        "UPDATE media SET album_id=NULL WHERE album_id=$1",
+        "UPDATE tags SET source_person_id=NULL WHERE source_person_id=$1",
+    ] {
+        sqlx::query(statement)
+            .bind(id)
+            .execute(&mut *transaction)
+            .await?;
+    }
+    sqlx::query("DELETE FROM tags WHERE id=$1")
+        .bind(id)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
 pub fn normalize_description(input: &str) -> Option<&str> {
     let text = input.trim();
     (!text.contains('\0') && text.chars().count() <= 4000).then_some(text)

@@ -30,6 +30,8 @@ When you open a new catalog, check the media source under **Initial setup** and 
 
 Lichtwerk records each media directory's filesystem and directory identity in the catalog. If a directory disappears or its identity changes, the scan stops before marking any existing media missing. If the host remounts network storage after an outage, recreate the gallery containers if they still see the previous mount. Some storage systems can change the identity they report after a remount. A reported identity change requires checking the mount. After upgrading an existing catalog, run a scan with the existing media directories mounted. The first successful scan records their identities and enables original file serving.
 
+Scans skip hidden entries and common system folders such as `lost+found` and `@eaDir`. Add more directory names with `GALLERY_SCAN_EXCLUDES`. Unreadable folders and entries that disappear during a scan are skipped, reported on the Import page and in the scan log, and only their subtree is held out of missing-file reconciliation for that scan. Directories without media do not create person or album tags. Rename a tag through `POST /api/tags/{id}` with a `name` field, or delete it with `DELETE /api/tags/{id}`.
+
 Optional Lua plugins can assign tags during scans. See [Lua scan plugins](docs/scan-plugins.md) for configuration and the API.
 
 ### Mount multiple media directories

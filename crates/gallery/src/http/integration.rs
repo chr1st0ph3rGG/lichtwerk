@@ -468,6 +468,97 @@ async fn cover_rejects_out_of_bounds_crop_and_supports_reset(db: PgPool) -> Resu
 }
 
 #[sqlx::test]
+async fn tags_can_be_renamed_and_deleted(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let album = g.album().await?;
+    let tag = catalog::create_tag(&g.state, "theme", "Sunset").await?.id;
+    let response = g
+        .post(&format!("/api/tags/{tag}"), json!({"name":"  Dusk  "}))
+        .await?;
+    assert_eq!(response.status(), 200);
+    let updated = decode(response).await?;
+    assert_eq!(updated["name"], "Dusk");
+    assert_eq!(updated["namespace"], "theme");
+
+    let other = catalog::create_tag(&g.state, "theme", "Dawn").await?.id;
+    let response = g
+        .post(&format!("/api/tags/{other}"), json!({"name":"Dusk"}))
+        .await?;
+    assert_eq!(response.status(), 409);
+    assert_eq!(decode(response).await?["code"], "duplicate_tag");
+    assert_eq!(
+        g.post(&format!("/api/tags/{other}"), json!({"name":"theme::Dusk"}))
+            .await?
+            .status(),
+        400
+    );
+
+    let ada: i64 =
+        sqlx::query_scalar("SELECT id FROM tags WHERE namespace='person' AND name='Ada'")
+            .fetch_one(&g.state.db)
+            .await?;
+    let response = g
+        .post(&format!("/api/tags/{ada}"), json!({"name":"Ada Lovelace"}))
+        .await?;
+    assert_eq!(response.status(), 200);
+    assert_eq!(decode(response).await?["name"], "Ada Lovelace");
+    let response = g
+        .post(&format!("/api/tags/{album}"), json!({"name":"Journey"}))
+        .await?;
+    assert_eq!(response.status(), 200);
+    assert_eq!(decode(response).await?["name"], "Journey");
+    g.rescan().await?;
+
+    let people = g.get("/api/tags?scope=person").await?;
+    let names: Vec<&str> = people["items"]
+        .as_array()
+        .expect("people")
+        .iter()
+        .map(|person| person["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(names, ["Ada Lovelace", "Sam"]);
+    assert_eq!(
+        g.get(&format!("/api/tags/{album}")).await?["name"],
+        "Journey"
+    );
+
+    let media = g.id("2.jpg").await?;
+    catalog::bulk_label(&g.state, &[media], vec![tag], None, false).await?;
+    let delete = |id: i64| {
+        Request::delete(format!("/api/tags/{id}"))
+            .header("cookie", &g.cookie)
+            .header("x-gallery-request", "1")
+            .body(Body::empty())
+    };
+    let response = g.request(delete(tag)?).await?;
+    assert_eq!(response.status(), 200);
+    assert_eq!(decode(response).await?["deleted"], true);
+    let response = g
+        .request(
+            Request::get(format!("/api/tags/{tag}"))
+                .header("cookie", &g.cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), 404);
+    let labels = g.get(&format!("/api/asset/{media}/label")).await?;
+    assert!(
+        !labels["tags"]
+            .as_array()
+            .expect("tags")
+            .iter()
+            .any(|entry| entry["id"] == tag)
+    );
+
+    let response = g.request(delete(ada)?).await?;
+    assert_eq!(response.status(), 200);
+    let labels = g.get(&format!("/api/asset/{media}/label")).await?;
+    assert!(labels["inferred_person"].is_null());
+    assert_eq!(g.request(delete(999_999)?).await?.status(), 404);
+    Ok(())
+}
+
+#[sqlx::test]
 async fn descriptions_are_trimmed_and_clearable(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     let path = format!("/api/tags/{}", g.album().await?);
@@ -860,7 +951,7 @@ async fn album_overview_omits_empty_and_video_only_folders(db: PgPool) -> Result
         .await?;
     assert_eq!(following["items"][0]["video"]["name"], "Only.mp4");
     let folders = g.get("/api/tags?scope=album&q=Empty").await?;
-    assert_eq!(folders["items"][0]["media_count"], 0);
+    assert_eq!(folders["items"], json!([]));
     let ada = g.get("/api/tags?scope=person&q=Ada").await?;
     assert_eq!(ada["items"][0]["album_count"], 1);
     Ok(())

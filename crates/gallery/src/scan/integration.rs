@@ -49,6 +49,7 @@ impl Gallery {
                 scan_interval: Duration::ZERO,
                 tag_script: None,
                 scan_plugins_config: None,
+                scan_excludes: crate::scan::default_excludes(),
                 workers: 1,
             }),
         };
@@ -166,6 +167,100 @@ async fn failed_scan_retains_catalog_until_source_recovers(db: PgPool) -> Result
     fs::rename(offline, source)?;
     g.rescan().await?;
     assert_eq!(g.get("/api/media?kind=video").await?["items"], json!([]));
+    Ok(())
+}
+
+#[sqlx::test]
+async fn excluded_folders_and_empty_directories_do_not_create_tags(db: PgPool) -> Result<()> {
+    let mut g = Gallery::unconfigured(db).await?;
+    Arc::get_mut(&mut g.state.settings)
+        .expect("fixture owns settings")
+        .scan_excludes
+        .push("Custom".into());
+    let source = &g.state.settings.source;
+    fs::create_dir_all(source.join("Empty/Nested"))?;
+    fs::create_dir_all(source.join("OnlyNotes"))?;
+    fs::write(source.join("OnlyNotes/readme.txt"), b"note")?;
+    fs::create_dir_all(source.join("lost+found"))?;
+    fs::write(source.join("lost+found/recovered.jpg"), b"recovered")?;
+    fs::create_dir_all(source.join("@eaDir/Ada"))?;
+    fs::write(source.join("@eaDir/Ada/thumb.jpg"), b"thumb")?;
+    fs::create_dir_all(source.join("Ada/@eaDir"))?;
+    fs::write(source.join("Ada/@eaDir/nested.jpg"), b"nested thumb")?;
+    fs::create_dir_all(source.join("Custom"))?;
+    fs::write(source.join("Custom/private.jpg"), b"private")?;
+    fs::create_dir_all(source.join(".hidden"))?;
+    fs::write(source.join(".hidden/hidden.jpg"), b"hidden")?;
+    assert_eq!(g.post("/api/setup", json!({})).await?.status(), 200);
+    tick(&g.state).await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+
+    let paths: Vec<String> = sqlx::query_scalar("SELECT path FROM media ORDER BY path")
+        .fetch_all(&g.state.db)
+        .await?;
+    assert_eq!(
+        paths,
+        [
+            "Ada/Trip/10.jpg",
+            "Ada/Trip/2.jpg",
+            "Ada/clip.mp4",
+            "Sam/Trip/50%_off.jpg"
+        ]
+    );
+    let people: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM tags WHERE namespace='person' ORDER BY name")
+            .fetch_all(&g.state.db)
+            .await?;
+    assert_eq!(people, ["Ada", "Sam"]);
+    let albums: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT name FROM tags WHERE namespace='album' ORDER BY name")
+            .fetch_all(&g.state.db)
+            .await?;
+    assert_eq!(albums, ["Trip"]);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[sqlx::test]
+async fn unreadable_directory_is_skipped_and_only_its_subtree_stays_unchanged(
+    db: PgPool,
+) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let g = Gallery::new(db).await?;
+    let source = g.state.settings.source.clone();
+    fs::create_dir_all(source.join("Secret/Deep"))?;
+    fs::write(source.join("Secret/Deep/inside.jpg"), b"secret")?;
+    fs::create_dir_all(source.join("Zoe/Trip"))?;
+    g.rescan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    let secret = source.join("Secret");
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000))?;
+
+    fs::write(source.join("Zoe/Trip/after.jpg"), b"later")?;
+    fs::remove_file(source.join("Ada/clip.mp4"))?;
+    let result = g.rescan().await;
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o755))?;
+    result?;
+
+    let status = g.get("/api/status").await?;
+    assert_eq!(status["state"], "done", "{status}");
+    let skipped = status["skipped"].as_array().expect("skipped entries");
+    assert_eq!(skipped.len(), 1, "{status}");
+    assert_eq!(skipped[0]["path"], "Secret");
+    assert!(skipped[0]["error"].is_string());
+
+    let available: bool =
+        sqlx::query_scalar("SELECT available FROM media WHERE path='Secret/Deep/inside.jpg'")
+            .fetch_one(&g.state.db)
+            .await?;
+    assert!(available);
+    assert_eq!(g.get("/api/media?kind=video").await?["items"], json!([]));
+    let imported: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM media WHERE path='Zoe/Trip/after.jpg' AND available",
+    )
+    .fetch_one(&g.state.db)
+    .await?;
+    assert_eq!(imported, 1);
     Ok(())
 }
 
