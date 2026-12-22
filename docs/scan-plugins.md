@@ -27,7 +27,7 @@ Existing installations can keep using `GALLERY_TAG_SCRIPT` for one script. A con
 
 ## API version 1
 
-Return a table with `api_version = 1` and a function named `tags_for_media`. The function receives a table containing `path` relative to the media library root, the filename as `name`, `kind` as `image` or `video`, and `tags` as an array of the unique tags returned by earlier plugins for that media item. These tags are strings in the same format as the output. The scanner combines the plugins' results and assigns each tag once.
+Return a table with `api_version = 1` and a function named `tags_for_media`. The function receives a table containing `path` relative to the media library root, the filename as `name`, `kind` as `image` or `video`, and `tags` as an array of the unique tags returned by earlier plugins for that media item. These tags are strings in the same format as the output. The scanner combines the plugins' results and assigns each tag once. If all plugins together return an empty list for a file, the scanner skips that file: it is not imported, and an existing catalog entry with its tag assignments is removed. A plugin can return `{}` for files handled by other plugins; the file is skipped only when the combined result is empty.
 
 ```lua
 return {
@@ -46,7 +46,7 @@ return {
 
 Return a dense array of up to 32 tag entries. A plain name creates a general tag. A name such as `theme::Travel` uses that namespace. Names follow the same validation and case-insensitive lookup as manual tags. Named `album::` tags use the same name-based lookup as manually created album tags. Imported albums keep their separate path-based identities.
 
-While a script is enabled, each rescan updates the Lua-owned assignments for each file. An empty list clears those assignments. Existing manual tags and imported person and album relationships are preserved. Assigning a Lua tag manually takes ownership of that assignment from the script. Disabling the script preserves the tags already assigned.
+While a script is enabled, each rescan updates the Lua-owned assignments for each file. A tag omitted from the returned list is removed from that file's Lua-owned assignments. If all plugins together return an empty list for a file, the file is skipped and its catalog entry and assignments are removed. Existing manual tags and imported person and album relationships are preserved for imported files. Assigning a Lua tag manually takes ownership of that assignment from the script. Disabling the script preserves the tags already assigned.
 
 ### Tag descriptions
 
