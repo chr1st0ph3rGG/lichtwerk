@@ -25,6 +25,9 @@ The browser interface uses Svelte with Vite. The Rust web service serves the bui
 - Database storage and the reproducible preview cache are separate. A local SSD is recommended.
 - PostgreSQL backups include tags and manual assignments.
 - The scanner checks the identity of each media directory before scanning and again before marking unseen files as missing. Only a complete scan of the same source can mark files missing. Files returning to the same path regain their existing assignments.
+- Hidden entries, `lost+found`, `@eaDir`, and directory names configured through `GALLERY_SCAN_EXCLUDES` are skipped at any depth. Person and album tags are only created when a directory contains imported media, so empty folders do not create catalog entries.
+- Unreadable directories and entries that disappear during a scan are skipped and reported in the scan status and logs. Only the affected subtree is excluded from missing-file reconciliation for that scan; other directories continue to import and reconcile normally.
+- The HTTP API can rename a tag through `POST /api/tags/{id}` with `name` and delete a tag through `DELETE /api/tags/{id}`. Imported people keep their folder identity after a rename, and imported albums keep their source-path identity.
 - Unavailable media rows are kept, not deleted. A missing file is marked `available=false` and retains its catalog row, tags, and assignments; scans do not purge unavailable entries.
 
 ## Folder and catalog rules

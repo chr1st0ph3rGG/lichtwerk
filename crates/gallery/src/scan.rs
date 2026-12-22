@@ -30,6 +30,18 @@ use tokio::{
 
 const SCAN_LOCK: i64 = 709_470_041;
 const BATCH: usize = 256;
+const DEFAULT_EXCLUDES: &[&str] = &["lost+found", "@eaDir"];
+
+pub(crate) fn default_excludes() -> Vec<String> {
+    DEFAULT_EXCLUDES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
+fn is_excluded(name: &str, excludes: &[String]) -> bool {
+    name.starts_with('.') || excludes.iter().any(|excluded| excluded == name)
+}
 
 pub async fn is_configured<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<bool> {
     sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM gallery_setup) AS \"configured!\"")
@@ -225,21 +237,31 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
         "Media mounts changed during the scan. Start a new scan."
     );
     // Unseen files are only marked unavailable: rows and assignments remain so
-    // a file returning to the same path regains them.
-    sqlx::query!(
-        "WITH missing AS (UPDATE media SET available=false WHERE available AND last_scan<>$1),
-              clear_covers AS (DELETE FROM scan_lua_covers WHERE scan_id=$1),
-              descriptions AS (
-                DELETE FROM scan_lua_descriptions WHERE scan_id=$1 RETURNING tag_id,description
-              ),
-              publish_descriptions AS (
-                UPDATE tags t SET lua_description=NULLIF(d.description,'') FROM descriptions d WHERE t.id=d.tag_id
-              ),
-              remember_mounts AS (UPDATE gallery_setup SET mounts=$2)
+    // a file returning to the same path regains them. Subtrees that could not
+    // be read during this scan are excluded from that reconciliation.
+    let mounts_json = serde_json::to_value(&mounts)?;
+    sqlx::query(
+        "WITH missing AS (
+           UPDATE media m SET available=false
+           WHERE m.available AND m.last_scan<>$1
+             AND NOT EXISTS (
+               SELECT 1 FROM scan_skips s
+               WHERE s.scan_id=$1
+                 AND (s.path='' OR m.path=s.path OR starts_with(m.path, s.path || '/'))
+             )
+         ),
+         clear_covers AS (DELETE FROM scan_lua_covers WHERE scan_id=$1),
+         descriptions AS (
+           DELETE FROM scan_lua_descriptions WHERE scan_id=$1 RETURNING tag_id,description
+         ),
+         publish_descriptions AS (
+           UPDATE tags t SET lua_description=NULLIF(d.description,'') FROM descriptions d WHERE t.id=d.tag_id
+         ),
+         remember_mounts AS (UPDATE gallery_setup SET mounts=$2)
          UPDATE scans SET state='done', finished_at=now() WHERE id=$1",
-        id,
-        Json(&mounts) as _
     )
+    .bind(id)
+    .bind(mounts_json)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -311,6 +333,68 @@ pub fn kind(name: &str) -> Option<MediaKind> {
     }
 }
 
+async fn record_skip(
+    connection: &mut PgConnection,
+    scan: i64,
+    path: &str,
+    error: &anyhow::Error,
+) -> sqlx::Result<()> {
+    let message = format!("{error:#}");
+    tracing::warn!(scan, path, error = %message, "Skipped unreadable source entry");
+    sqlx::query(
+        "INSERT INTO scan_skips(scan_id,path,error) VALUES($1,$2,$3)
+         ON CONFLICT(scan_id,path) DO UPDATE SET error=excluded.error",
+    )
+    .bind(scan)
+    .bind(path)
+    .bind(&message)
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
+async fn skip_directory(
+    connection: &mut PgConnection,
+    scan: i64,
+    path: &str,
+    error: &anyhow::Error,
+) -> sqlx::Result<()> {
+    record_skip(connection, scan, path, error).await?;
+    sqlx::query(
+        "DELETE FROM scan_dirs WHERE scan_id=$1
+           AND (path=$2 OR ($2<>'' AND starts_with(path,$2||'/')) OR $2='')",
+    )
+    .bind(scan)
+    .bind(path)
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
+fn join_path(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{parent}/{name}")
+    }
+}
+
+async fn flush_batch(
+    connection: &mut PgConnection,
+    scan: i64,
+    path: &str,
+    mounted_roots: bool,
+    identity: &mut Option<(Option<i64>, Option<i64>)>,
+    files: &[FileEntry],
+    directories: &[String],
+) -> Result<()> {
+    if !files.is_empty() && identity.is_none() {
+        *identity = Some(classify(connection, path, mounted_roots).await?);
+    }
+    let (person, album) = identity.unwrap_or((None, None));
+    flush(connection, scan, person, album, files, directories).await
+}
+
 async fn visit(
     state: &State,
     connection: &mut PgConnection,
@@ -319,18 +403,44 @@ async fn visit(
     mounted_roots: bool,
     script: Option<&TagScripts>,
 ) -> Result<()> {
-    let (person_id, album_id) = classify(connection, path, mounted_roots).await?;
-    let directory = open_directory(state, path).await?;
-    let mut entries = fs::read_dir(descriptor_path(&directory)).await?;
+    let directory = match open_directory(state, path).await {
+        Ok(directory) => directory,
+        Err(error) => {
+            skip_directory(connection, id, path, &error)
+                .await
+                .context("Could not record a skipped source directory")?;
+            return Ok(());
+        }
+    };
+    let mut entries = match fs::read_dir(descriptor_path(&directory)).await {
+        Ok(entries) => entries,
+        Err(error) => {
+            let error =
+                anyhow::Error::new(error).context(format!("Could not read directory {path}"));
+            skip_directory(connection, id, path, &error)
+                .await
+                .context("Could not record a skipped source directory")?;
+            return Ok(());
+        }
+    };
     let mut files = Vec::with_capacity(BATCH);
     let mut directories = Vec::with_capacity(BATCH);
+    let mut identity: Option<(Option<i64>, Option<i64>)> = None;
     let mut count = 0i64;
 
-    while let Some(entry) = entries.next_entry().await? {
-        let entry_type = entry.file_type().await?;
-        if !entry_type.is_dir() && !entry_type.is_file() {
-            continue;
-        }
+    loop {
+        let entry = match entries.next_entry().await {
+            Ok(Some(entry)) => entry,
+            Ok(None) => break,
+            Err(error) => {
+                let error =
+                    anyhow::Error::new(error).context(format!("Could not list directory {path}"));
+                skip_directory(connection, id, path, &error)
+                    .await
+                    .context("Could not record a skipped source directory")?;
+                return Ok(());
+            }
+        };
         let Ok(name) = entry.file_name().into_string() else {
             tracing::warn!(
                 directory = path,
@@ -338,27 +448,46 @@ async fn visit(
             );
             continue;
         };
-        if name.starts_with('.') {
+        if is_excluded(&name, &state.settings.scan_excludes) {
+            continue;
+        }
+        let relative = join_path(path, &name);
+        let entry_type = match entry.file_type().await {
+            Ok(entry_type) => entry_type,
+            Err(error) => {
+                record_skip(connection, id, &relative, &anyhow::Error::new(error))
+                    .await
+                    .context("Could not record a skipped source entry")?;
+                continue;
+            }
+        };
+        if !entry_type.is_dir() && !entry_type.is_file() {
             continue;
         }
         if entry_type.is_dir() {
-            let relative = if path.is_empty() {
-                name
-            } else {
-                format!("{path}/{name}")
-            };
             directories.push(relative);
         } else if let Some(kind) = kind(&name) {
-            let metadata = entry.metadata().await?;
-            let time = metadata.modified()?;
+            let metadata = match entry.metadata().await {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    record_skip(connection, id, &relative, &anyhow::Error::new(error))
+                        .await
+                        .context("Could not record a skipped source entry")?;
+                    continue;
+                }
+            };
+            let time = match metadata.modified() {
+                Ok(time) => time,
+                Err(error) => {
+                    record_skip(connection, id, &relative, &anyhow::Error::new(error))
+                        .await
+                        .context("Could not record a skipped source entry")?;
+                    continue;
+                }
+            };
             let nanos = match time.duration_since(UNIX_EPOCH) {
                 Ok(value) => value.as_nanos() as i128,
                 Err(error) => -(error.duration().as_nanos() as i128),
-            };
-            let relative = if path.is_empty() {
-                name.clone()
-            } else {
-                format!("{path}/{name}")
             };
             let lua_tags = match script {
                 Some(script) => Some(
@@ -380,12 +509,30 @@ async fn visit(
             count += 1;
         }
         if files.len() == BATCH || directories.len() == BATCH {
-            flush(connection, id, person_id, album_id, &files, &directories).await?;
+            flush_batch(
+                connection,
+                id,
+                path,
+                mounted_roots,
+                &mut identity,
+                &files,
+                &directories,
+            )
+            .await?;
             files.clear();
             directories.clear();
         }
     }
-    flush(connection, id, person_id, album_id, &files, &directories).await?;
+    flush_batch(
+        connection,
+        id,
+        path,
+        mounted_roots,
+        &mut identity,
+        &files,
+        &directories,
+    )
+    .await?;
     sqlx::query!(
         "WITH removed AS (DELETE FROM scan_dirs WHERE scan_id=$1 AND path=$2 RETURNING scan_id)
          UPDATE scans SET files=files+$3,directories=directories+1 WHERE id IN (SELECT scan_id FROM removed)",
@@ -414,16 +561,37 @@ async fn classify(
     let mut names = relative.split('/');
     let person = names.next().context("Person directory is missing")?;
     // Lowercase tag keys merge folders such as "Anna" and "anna" into one
-    // person. The no-op update makes RETURNING return existing IDs too; it
-    // rewrites person and album rows on every scan, which is acceptable for the
-    // small tags table.
-    let person_id = sqlx::query_scalar!(
-        "INSERT INTO tags(namespace,name,tag_key) VALUES('person',$1,$2) ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key RETURNING id",
-        person,
-        format!("name:{}", person.to_lowercase())
+    // person. source_key keeps that folder identity when the display name is
+    // renamed later, so a scan resolves the renamed tag again.
+    let key = format!("name:{}", person.to_lowercase());
+    let existing: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM tags
+         WHERE namespace='person' AND (source_key=$1 OR tag_key=$1)
+         ORDER BY (source_key=$1) DESC, id LIMIT 1",
     )
-    .fetch_one(&mut *connection)
+    .bind(&key)
+    .fetch_optional(&mut *connection)
     .await?;
+    let person_id = if let Some(id) = existing {
+        sqlx::query_scalar(
+            "UPDATE tags SET source_key=COALESCE(source_key,$2) WHERE id=$1 RETURNING id",
+        )
+        .bind(id)
+        .bind(&key)
+        .fetch_one(&mut *connection)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            "INSERT INTO tags(namespace,name,tag_key,source_key) VALUES('person',$1,$2,$2)
+             ON CONFLICT(namespace,tag_key) DO UPDATE
+               SET source_key=COALESCE(tags.source_key,EXCLUDED.source_key)
+             RETURNING id",
+        )
+        .bind(person)
+        .bind(&key)
+        .fetch_one(&mut *connection)
+        .await?
+    };
     let Some(album) = names.next() else {
         return Ok((Some(person_id), None));
     };
@@ -549,6 +717,7 @@ pub async fn status(state: &State) -> Result<serde_json::Value> {
         sqlx::query!("SELECT id,state,files,directories,error FROM scans ORDER BY id DESC LIMIT 1")
             .fetch_optional(&state.db)
             .await?;
+    let scan_id = row.as_ref().map(|row| row.id);
     let mut status = row.map_or_else(
         || serde_json::json!({"state":"idle"}),
         |row| {
@@ -558,6 +727,19 @@ pub async fn status(state: &State) -> Result<serde_json::Value> {
             })
         },
     );
+    let skipped = match scan_id {
+        Some(id) => sqlx::query_as::<_, (String, String)>(
+            "SELECT path,error FROM scan_skips WHERE scan_id=$1 ORDER BY path",
+        )
+        .bind(id)
+        .fetch_all(&state.db)
+        .await?
+        .into_iter()
+        .map(|(path, error)| serde_json::json!({"path": path, "error": error}))
+        .collect(),
+        None => Vec::new(),
+    };
+    status["skipped"] = serde_json::Value::Array(skipped);
     let expected = configured_mounts(&state.db).await?;
     status["setup_complete"] = expected.is_some().into();
     status["source_online"] =
@@ -570,7 +752,7 @@ pub async fn status(state: &State) -> Result<serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MediaKind, kind};
+    use super::{MediaKind, default_excludes, is_excluded, kind};
 
     #[test]
     fn classifies_supported_extensions_case_insensitively() {
@@ -583,6 +765,15 @@ mod tests {
         for name in ["01.jpg.xmp", "README", "directory.mp4/README", ".jpg"] {
             assert_eq!(kind(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn excludes_hidden_and_configured_directories() {
+        let excludes = default_excludes();
+        assert!(is_excluded(".hidden", &excludes));
+        assert!(is_excluded("lost+found", &excludes));
+        assert!(is_excluded("@eaDir", &excludes));
+        assert!(!is_excluded("Ada", &excludes));
     }
 }
 

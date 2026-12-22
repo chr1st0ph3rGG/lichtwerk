@@ -96,6 +96,14 @@ fn invalid_tag() -> Error {
     )
 }
 
+fn duplicate_tag() -> Error {
+    Error(
+        StatusCode::CONFLICT,
+        "duplicate_tag",
+        "A tag with this name already exists in the namespace",
+    )
+}
+
 fn invalid_crop() -> Error {
     Error(StatusCode::BAD_REQUEST, "invalid_cover", "Invalid crop")
 }
@@ -123,7 +131,13 @@ pub(crate) fn router(state: State) -> Router {
         .route("/people", post(create_person))
         .route("/options", get(options))
         .route("/tags", get(list_tags).post(create_tag))
-        .route("/tags/{id}", get(tag).post(describe_tag))
+        .route(
+            "/tags/{id}",
+            get(tag)
+                .post(describe_tag)
+                .patch(describe_tag)
+                .delete(delete_tag),
+        )
         .route("/tags/{id}/cover", get(tag_cover).post(save_tag_cover))
         .route("/tags/{id}/cover/reset", post(reset_tag_cover))
         .route("/tags/{id}/order", post(order_tag))
@@ -268,25 +282,59 @@ async fn tag(AppState(state): AppState<State>, Path(id): Path<i64>) -> Api<Json<
 }
 
 #[derive(Deserialize)]
-struct Description {
-    description: Option<String>,
+struct TagUpdate {
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<Option<String>>,
 }
 
 async fn describe_tag(
     AppState(state): AppState<State>,
     Path(id): Path<i64>,
-    Json(input): Json<Description>,
+    Json(input): Json<TagUpdate>,
 ) -> Api<Json<catalog::Term>> {
-    let description = catalog::normalize_description(
-        input.description.as_deref().unwrap_or_default(),
-    )
-    .ok_or(Error(
-        StatusCode::BAD_REQUEST,
-        "invalid_description",
-        "Descriptions may contain up to 4,000 characters and cannot contain null bytes",
-    ))?;
-    let description = (!description.is_empty()).then_some(description);
-    Ok(Json(catalog::describe(&state, id, description).await?))
+    let name = match input.name {
+        Some(name) => {
+            let Some((namespace, name)) = catalog::tag_parts(&name) else {
+                return Err(invalid_tag());
+            };
+            if !namespace.is_empty() {
+                return Err(invalid_tag());
+            }
+            Some(name.to_owned())
+        }
+        None => None,
+    };
+    let description = match input.description {
+        Some(value) => {
+            let description = catalog::normalize_description(value.as_deref().unwrap_or_default())
+                .ok_or(Error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_description",
+                    "Descriptions may contain up to 4,000 characters and cannot contain null bytes",
+                ))?;
+            Some((!description.is_empty()).then(|| description.to_owned()))
+        }
+        None => None,
+    };
+    let mut tag = catalog::get_tag(&state, id).await?;
+    if let Some(name) = name {
+        tag = catalog::rename_tag(&state, id, &name)
+            .await
+            .map_err(|error| match &error {
+                sqlx::Error::Database(cause) if cause.is_unique_violation() => duplicate_tag(),
+                _ => error.into(),
+            })?;
+    }
+    if let Some(description) = description {
+        tag = catalog::describe(&state, id, description.as_deref()).await?;
+    }
+    Ok(Json(tag))
+}
+
+async fn delete_tag(AppState(state): AppState<State>, Path(id): Path<i64>) -> Api<Json<Value>> {
+    catalog::delete_tag(&state, id).await?;
+    Ok(Json(json!({"deleted": true})))
 }
 
 async fn tag_cover(
