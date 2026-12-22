@@ -205,7 +205,7 @@ async fn missing_media_rolls_back_whole_batch(db: PgPool) -> Result<()> {
 }
 
 #[sqlx::test]
-async fn bulk_removal_preserves_imported_album(db: PgPool) -> Result<()> {
+async fn bulk_removal_of_imported_album_survives_rescan(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     let id = g.id("2.jpg").await?;
     let album = g.album().await?;
@@ -213,12 +213,21 @@ async fn bulk_removal_preserves_imported_album(db: PgPool) -> Result<()> {
     catalog::bulk_label(&g.state, &[id], vec![tag], None, false).await?;
     assert_eq!(
         catalog::bulk_label(&g.state, &[id], vec![tag, album], None, true).await?,
-        1
+        2
     );
-    assert_eq!(
-        g.get(&format!("/api/media?album={album}")).await?["items"][0]["id"],
-        id
-    );
+    fs::write(
+        g.state.settings.source.join("Ada/Trip/new.jpg"),
+        b"new photo",
+    )?;
+    fs::write(
+        g.state.settings.source.join("Ada/Trip/2.jpg"),
+        b"replacement image",
+    )?;
+    g.rescan().await?;
+    let page = g.get(&format!("/api/media?album={album}")).await?;
+    let items = page["items"].as_array().expect("items");
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|item| item["id"] != id));
     Ok(())
 }
 

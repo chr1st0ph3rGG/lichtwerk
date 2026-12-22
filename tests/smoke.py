@@ -49,7 +49,8 @@ new_person = call("/api/people", {"name": "Guest person"})
 assert new_person["name"] == "Guest person"
 options = call("/api/options")
 album = options["albums"][0]
-album_labels = call(f"/api/asset/{ids['album.jpg']}/label")["tags"]
+album_asset = f"/api/asset/{ids['album.jpg']}/label"
+album_labels = call(album_asset)["tags"]
 assert any(tag["id"] == album["id"] and tag["namespace"] == "album" and tag["imported"] for tag in album_labels)
 bulk = "/api/media/labels"
 batch_tag = call("/api/tags", {"name": "Batch existing"})["id"]
@@ -63,8 +64,13 @@ assert call(bulk, batch)["changed"] == 0
 created = call("/api/options?q=Batch%20review")["tags"][0]
 assert created["namespace"] == "workflow"
 assert call(bulk, {"media_ids": list(ids.values()), "tag_ids": [batch_tag, created["id"], album["id"]],
-                   "remove": True})["changed"] == 4
-assert any(tag["id"] == album["id"] for tag in call(f"/api/asset/{ids['album.jpg']}/label")["tags"])
+                   "remove": True})["changed"] == 5
+assert all(tag["id"] != album["id"] for tag in call(album_asset)["tags"])
+scan = call("/api/scan", {})
+until("/api/status", lambda data: data.get("id") == scan["id"] and data.get("state") == "done")
+assert all(tag["id"] != album["id"] for tag in call(album_asset)["tags"])
+# Restore the album assignment for the remaining smoke and browser checks.
+call(album_asset, {"tag_id": album["id"]})
 try:
     call(bulk, {"media_ids": [ids["direct.jpg"], -1], "new_tag": "Atomic error check"})
     raise AssertionError("Batch accepted an unknown media ID")

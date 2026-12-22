@@ -141,7 +141,8 @@ pub(crate) async fn reconcile_scan_batch(
          ), memberships AS (
            INSERT INTO media_tags(media_id,tag_id,imported)
            SELECT id,t.tag,true FROM imported CROSS JOIN (VALUES ($7::bigint),($8::bigint)) t(tag)
-           WHERE t.tag IS NOT NULL ON CONFLICT DO NOTHING
+           WHERE t.tag IS NOT NULL AND NOT EXISTS (SELECT 1 FROM media m WHERE m.id=imported.id)
+           ON CONFLICT DO NOTHING
          ), obsolete AS (
            DELETE FROM previews p USING imported i WHERE p.media_id=i.id AND p.version<>i.version
          )

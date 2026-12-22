@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.tag_id,c.path,m.id AS \"media_id?\" FROM scan_lua_covers c\n             LEFT JOIN media m ON m.path=c.path AND m.last_scan=$1 AND m.available AND m.kind='image'\n             WHERE c.scan_id=$1 AND c.tag_id>$2\n               AND NOT EXISTS (\n                 SELECT 1 FROM tag_covers t WHERE t.tag_id=c.tag_id\n                   AND (t.lua_media_id IS NOT NULL OR t.lua_image IS NOT NULL)\n               )\n             ORDER BY c.tag_id LIMIT 128",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tag_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "media_id?",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c758deb6120c3a46e13dcdd9d43ff202632d320a47c623c8bf8da1688a24c672"
+}

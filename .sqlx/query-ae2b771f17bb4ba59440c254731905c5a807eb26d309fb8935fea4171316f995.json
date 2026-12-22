@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH imported AS (\n           INSERT INTO media(path,name,kind,size,modified_ns,filename_order,person_id,album_id,last_scan)\n           SELECT path,name,kind,size,mtime,filename_order,$7,$8,$9\n           FROM unnest($1::text[],$2::text[],$3::text[],$4::bigint[],$5::bigint[],$6::bytea[]) AS source(path,name,kind,size,mtime,filename_order)\n           ON CONFLICT(path) DO UPDATE SET\n             version=media.version+CASE WHEN (media.size,media.modified_ns)<>(excluded.size,excluded.modified_ns) THEN 1 ELSE 0 END,\n             video_metadata=CASE WHEN (media.size,media.modified_ns)<>(excluded.size,excluded.modified_ns)\n                                 THEN NULL ELSE media.video_metadata END,\n             size=excluded.size, modified_ns=excluded.modified_ns, last_scan=excluded.last_scan, available=true\n           RETURNING id,version,kind\n         ), memberships AS (\n           INSERT INTO media_tags(media_id,tag_id,imported)\n           SELECT id,t.tag,true FROM imported CROSS JOIN (VALUES ($7::bigint),($8::bigint)) t(tag)\n           WHERE t.tag IS NOT NULL AND NOT EXISTS (SELECT 1 FROM media m WHERE m.id=imported.id)\n           ON CONFLICT DO NOTHING\n         ), obsolete AS (\n           DELETE FROM previews p USING imported i WHERE p.media_id=i.id AND p.version<>i.version\n         )\n         INSERT INTO previews (media_id,version,variant)\n         SELECT id,version,CASE WHEN kind='video' THEN 'video-start' ELSE 'grid' END FROM imported i\n         WHERE NOT EXISTS (SELECT 1 FROM media m WHERE m.id=i.id AND m.version=i.version)\n         ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "Int8Array",
+        "Int8Array",
+        "ByteaArray",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ae2b771f17bb4ba59440c254731905c5a807eb26d309fb8935fea4171316f995"
+}

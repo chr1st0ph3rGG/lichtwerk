@@ -275,7 +275,7 @@
         <span class="chip" data-tag-tone={tagTone(entry.namespace)}
           title={entry.imported ? text.importFolder : entry.inferred ? text.importedPerson : undefined}>
           <button class="chip-link" onclick={() => onopen?.(entry)}><TagLabel tag={entry} /></button>
-          {#if !entry.imported && !entry.inferred}
+          {#if !entry.inferred && (target === 'asset' || !entry.imported)}
             <button disabled={busy}
               aria-label={format(entry.namespace === 'person' ? text.removePerson : text.removeTag, { name: entry.name })}
               onclick={() => remove(entry)}><X size={13} /></button>

@@ -108,7 +108,7 @@ async fn apply_label(
     match (target, remove) {
         (Target::Asset, true) => {
             sqlx::query!(
-                "DELETE FROM media_tags WHERE media_id=$1 AND tag_id=$2 AND NOT imported",
+                "DELETE FROM media_tags WHERE media_id=$1 AND tag_id=$2",
                 id,
                 tag
             )
@@ -218,7 +218,7 @@ pub async fn bulk_label(
     }
     let result = if remove {
         sqlx::query!(
-            "DELETE FROM media_tags WHERE media_id=ANY($1) AND tag_id=ANY($2) AND NOT imported",
+            "DELETE FROM media_tags WHERE media_id=ANY($1) AND tag_id=ANY($2)",
             media_ids,
             &tag_ids
         )

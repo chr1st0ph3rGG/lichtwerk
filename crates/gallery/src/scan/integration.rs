@@ -26,9 +26,13 @@ impl Drop for Gallery {
 impl Gallery {
     pub(crate) async fn new(db: PgPool) -> Result<Self> {
         let gallery = Self::unconfigured(db).await?;
-        assert_eq!(gallery.post("/api/setup", json!({})).await?.status(), 200);
-        tick(&gallery.state).await?;
+        gallery.first_scan().await?;
         Ok(gallery)
+    }
+
+    async fn first_scan(&self) -> Result<()> {
+        assert_eq!(self.post("/api/setup", json!({})).await?.status(), 200);
+        tick(&self.state).await
     }
 
     pub(crate) async fn unconfigured(db: PgPool) -> Result<Self> {
@@ -556,7 +560,7 @@ fn install_tag_script(g: &mut Gallery, source: &str) -> Result<()> {
 
 #[sqlx::test]
 async fn lua_tags_media_in_multiple_namespaces_and_preserves_owned_links(db: PgPool) -> Result<()> {
-    let mut g = Gallery::new(db).await?;
+    let mut g = Gallery::unconfigured(db).await?;
     install_tag_script(
         &mut g,
         r#"
@@ -575,7 +579,7 @@ return {
 }
 "#,
     )?;
-    g.rescan().await?;
+    g.first_scan().await?;
     assert_eq!(g.get("/api/status").await?["state"], "done");
     let tags = g.get("/api/options?q=theme%3A%3Ablue").await?;
     let tags = tags["tags"].as_array().expect("tags");
@@ -597,22 +601,38 @@ return {
     assert_eq!(page["items"].as_array().expect("items").len(), 2);
 
     let response = g
-        .post(&format!("/api/asset/{asset}/label"), json!({"tag_id":blue}))
+        .post(
+            &format!("/api/asset/{asset}/label"),
+            json!({"tag_id":blue,"remove":true}),
+        )
         .await?;
     assert_eq!(response.status(), 200);
+    assert_eq!(
+        g.post(
+            &format!("/api/asset/{asset}/label"),
+            json!({"tag":"album::Party"})
+        )
+        .await?
+        .status(),
+        200
+    );
     assert_eq!(
         catalog::bulk_label(&g.state, &[video], vec![travel], None, false).await?,
         1
     );
-    install_tag_script(
-        &mut g,
-        "return {api_version = 1, tags_for_media = function() return {'general::Other'} end}",
-    )?;
     g.rescan().await?;
     assert_eq!(g.get("/api/status").await?["state"], "done");
     let page = g.get(&format!("/api/media?tags={blue}")).await?;
     assert_eq!(page["items"].as_array().expect("items").len(), 1);
-    assert_eq!(page["items"][0]["id"], asset);
+    assert_eq!(page["items"][0]["id"], second);
+    let labels = g.get(&format!("/api/asset/{asset}/label")).await?;
+    assert!(
+        labels["tags"]
+            .as_array()
+            .expect("tags")
+            .iter()
+            .any(|tag| tag["name"] == "Party")
+    );
     assert_eq!(
         g.get(&format!("/api/media?tags={travel}")).await?["items"][0]["id"],
         video
@@ -631,92 +651,80 @@ return {
 }
 
 #[sqlx::test]
-async fn empty_lua_result_skips_files_and_removes_existing_assignments(db: PgPool) -> Result<()> {
+async fn lua_imports_only_new_paths_and_retries_previously_skipped_files(db: PgPool) -> Result<()> {
     let mut g = Gallery::new(db).await?;
-    let skipped_id = g.id("clip.mp4").await?;
+    let video = g.id("clip.mp4").await?;
     let manual = catalog::create_tag(&g.state, "theme", "Manual").await?.id;
     assert_eq!(
         g.post(
-            &format!("/api/asset/{skipped_id}/label"),
-            json!({"tag_id": manual})
+            &format!("/api/asset/{video}/label"),
+            json!({"tag_id":manual})
         )
         .await?
         .status(),
         200
     );
-    fs::create_dir_all(g.state.settings.source.join("New/Album"))?;
-    fs::write(
-        g.state.settings.source.join("New/Album/01.jpg"),
-        b"0123456789",
-    )?;
+    let source = &g.state.settings.source;
+    fs::create_dir_all(source.join("New/Album"))?;
+    fs::write(source.join("New/Album/01.jpg"), b"new photo")?;
+    fs::write(source.join("Ada/Trip/first.jpg"), b"first photo")?;
+    fs::write(source.join("Ada/Trip/second.jpg"), b"second photo")?;
 
-    fs::write(
-        g.root.join("first.lua"),
-        r#"
-return {api_version=1,tags_for_media=function(media)
-    if media.name == "2.jpg" then return {"rank::First"} end
-    return {}
-end}
-"#,
-    )?;
-    fs::write(
-        g.root.join("second.lua"),
-        r#"
-return {api_version=1,tags_for_media=function(media)
-    if media.name == "10.jpg" then return {"rank::Second"} end
-    return {}
-end}
-"#,
-    )?;
+    for (script, file, tag) in [
+        ("first.lua", "first.jpg", "rank::First"),
+        ("second.lua", "second.jpg", "rank::Second"),
+    ] {
+        fs::write(
+            g.root.join(script),
+            format!(
+                "return {{api_version=1,tags_for_media=function(media) if media.name == '{file}' then return {{'{tag}'}} end return {{}} end}}"
+            ),
+        )?;
+    }
     install_plugin_config(&mut g, &["first.lua", "second.lua"])?;
     g.rescan().await?;
-    let status = g.get("/api/status").await?;
-    assert_eq!(status["state"], "done", "{status}");
+    assert_eq!(g.get("/api/status").await?["state"], "done");
 
-    let media = g.get("/api/media").await?;
-    let items = media["items"].as_array().expect("media items");
-    let mut names: Vec<_> = items
-        .iter()
-        .map(|item| item["name"].as_str().expect("media name"))
-        .collect();
-    names.sort_unstable();
-    assert_eq!(names, ["10.jpg", "2.jpg"]);
-
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM media WHERE id=$1")
-        .bind(skipped_id)
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM media")
         .fetch_one(&g.state.db)
         .await?;
-    assert_eq!(count, 0);
-    let assignments: i64 = sqlx::query_scalar("SELECT count(*) FROM media_tags WHERE media_id=$1")
-        .bind(skipped_id)
-        .fetch_one(&g.state.db)
-        .await?;
-    assert_eq!(assignments, 0);
+    assert_eq!(count, 6);
+    assert_eq!(g.id("clip.mp4").await?, video);
+    assert_eq!(
+        g.get(&format!("/api/media?tags={manual}")).await?["items"][0]["id"],
+        video
+    );
     let new_people: i64 =
         sqlx::query_scalar("SELECT count(*) FROM tags WHERE namespace='person' AND name='New'")
             .fetch_one(&g.state.db)
             .await?;
     assert_eq!(new_people, 0);
 
-    // A tag from any plugin keeps the file; the combined result must not be empty.
-    let first = g.get("/api/options?q=rank%3A%3AFirst").await?["tags"][0]["id"]
+    fs::write(
+        g.root.join("first.lua"),
+        "return {api_version=1,tags_for_media=function() return {'rank::Accepted'} end}",
+    )?;
+    fs::write(
+        g.root.join("second.lua"),
+        "return {api_version=1,tags_for_media=function() return {} end}",
+    )?;
+    g.rescan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    let accepted = g.get("/api/options?q=rank%3A%3AAccepted").await?["tags"][0]["id"]
         .as_i64()
-        .expect("first tag ID");
-    let second = g.get("/api/options?q=rank%3A%3ASecond").await?["tags"][0]["id"]
-        .as_i64()
-        .expect("second tag ID");
-    assert_eq!(
-        g.get(&format!("/api/media?tags={first}")).await?["items"][0]["name"],
-        "2.jpg"
-    );
-    assert_eq!(
-        g.get(&format!("/api/media?tags={second}")).await?["items"][0]["name"],
-        "10.jpg"
-    );
-    assert_eq!(
-        g.get(&format!("/api/media?tags={first},{second}")).await?["items"],
-        json!([])
-    );
+        .expect("tag ID");
+    let accepted_media = g.get(&format!("/api/media?tags={accepted}")).await?;
+    assert_eq!(accepted_media["items"].as_array().expect("items").len(), 1);
+    assert_eq!(accepted_media["items"][0]["name"], "01.jpg");
+    for (tag, file) in [("First", "first.jpg"), ("Second", "second.jpg")] {
+        let id = g.get(&format!("/api/options?q=rank%3A%3A{tag}")).await?["tags"][0]["id"]
+            .as_i64()
+            .expect("tag ID");
+        assert_eq!(
+            g.get(&format!("/api/media?tags={id}")).await?["items"][0]["name"],
+            file
+        );
+    }
     Ok(())
 }
 
@@ -724,6 +732,7 @@ end}
 async fn failing_lua_scripts_do_not_reconcile_missing_files(db: PgPool) -> Result<()> {
     let mut g = Gallery::new(db).await?;
     fs::remove_file(g.state.settings.source.join("Ada/clip.mp4"))?;
+    fs::write(g.state.settings.source.join("new.jpg"), b"new photo")?;
     for (script, message) in [
         ("this is not Lua", "Could not load Lua tag script"),
         ("return {api_version=2}", "Unsupported Lua tag API version"),
@@ -791,7 +800,7 @@ async fn lua_script_path_and_source_size_are_checked(db: PgPool) -> Result<()> {
 
 #[sqlx::test]
 async fn lua_reads_sidecars_and_inspects_the_library(db: PgPool) -> Result<()> {
-    let mut g = Gallery::new(db).await?;
+    let mut g = Gallery::unconfigured(db).await?;
     let album = g.state.settings.source.join("Ada/Trip");
     fs::write(album.join("2.jpg.labels"), b"SKIPtravel")?;
     install_tag_script(
@@ -819,7 +828,7 @@ return {
 }
 "#,
     )?;
-    g.rescan().await?;
+    g.first_scan().await?;
     let scan = g.get("/api/status").await?;
     assert_eq!(scan["state"], "done", "{scan}");
     let options = g.get("/api/options?q=sidecar%3A%3Atravel").await?;
@@ -840,6 +849,7 @@ async fn lua_filesystem_rejects_escape_paths_and_limits_io(db: PgPool) -> Result
         g.state.settings.source.join("escape-file"),
     )?;
     std::os::unix::fs::symlink(&g.root, g.state.settings.source.join("escape-dir"))?;
+    fs::write(g.state.settings.source.join("new.jpg"), b"new photo")?;
     for (operation, message) in [
         (r#"gallery.fs.read("../outside.txt")"#, "relative"),
         (r#"gallery.fs.stat("/outside.txt")"#, "relative"),
@@ -873,15 +883,15 @@ async fn lua_filesystem_rejects_escape_paths_and_limits_io(db: PgPool) -> Result
 }
 
 #[sqlx::test]
-async fn lua_descriptions_update_tags_and_manual_descriptions_take_precedence(
+async fn lua_descriptions_are_seeded_and_manual_descriptions_take_precedence(
     db: PgPool,
 ) -> Result<()> {
-    let mut g = Gallery::new(db).await?;
+    let mut g = Gallery::unconfigured(db).await?;
     install_tag_script(
         &mut g,
         "return {api_version=1,tags_for_media=function() return {{name='theme::Trip',description='  From Lua  '},{name='person::Ada',description='Person biography'}} end}",
     )?;
-    g.rescan().await?;
+    g.first_scan().await?;
     let tags = g.get("/api/tags?q=theme%3A%3ATrip").await?;
     let tag = tags["items"][0]["id"].as_i64().expect("tag ID");
     let url = format!("/api/tags/{tag}");
@@ -901,26 +911,14 @@ async fn lua_descriptions_update_tags_and_manual_descriptions_take_precedence(
         &mut g,
         "return {api_version=1,tags_for_media=function() return {{name='theme::Trip',description='Updated from Lua'}} end}",
     )?;
+    fs::write(g.state.settings.source.join("new.jpg"), b"new photo")?;
     g.rescan().await?;
     assert_eq!(g.get(&url).await?["description"], "Manual");
     assert_eq!(
         decode(g.post(&url, json!({"description":""})).await?).await?["description"],
-        "Updated from Lua"
+        "From Lua"
     );
 
-    install_tag_script(
-        &mut g,
-        "return {api_version=1,tags_for_media=function() return {'theme::Trip'} end}",
-    )?;
-    g.rescan().await?;
-    assert_eq!(g.get(&url).await?["description"], "Updated from Lua");
-
-    install_tag_script(
-        &mut g,
-        "return {api_version=1,tags_for_media=function() return {{name='theme::Trip',description=''}} end}",
-    )?;
-    g.rescan().await?;
-    assert!(g.get(&url).await?["description"].is_null());
     Ok(())
 }
 
@@ -928,7 +926,7 @@ async fn lua_descriptions_update_tags_and_manual_descriptions_take_precedence(
 async fn lua_description_priority_is_deterministic_and_failed_scans_keep_the_previous_text(
     db: PgPool,
 ) -> Result<()> {
-    let mut g = Gallery::new(db).await?;
+    let mut g = Gallery::unconfigured(db).await?;
     fs::write(
         g.root.join("first.lua"),
         "return {api_version=1,tags_for_media=function() return {{name='Featured',description='0 from first plugin'}} end}",
@@ -939,15 +937,16 @@ async fn lua_description_priority_is_deterministic_and_failed_scans_keep_the_pre
         "return {api_version=1,tags_for_media=function(media) return {{name='Featured',description=media.name=='2.jpg' and 'Z from last plugin' or 'A from last plugin'}} end}",
     )?;
     install_plugin_config(&mut g, &["first.lua", "last.lua"])?;
-    g.rescan().await?;
+    g.first_scan().await?;
     let options = g.get("/api/options?q=Featured").await?;
     assert_eq!(options["tags"][0]["description"], "A from last plugin");
     let tag = options["tags"][0]["id"].as_i64().expect("tag ID");
 
     fs::write(
         last,
-        "return {api_version=1,tags_for_media=function(media) return {{name='Featured',description=media.name=='50%_off.jpg' and string.rep('x', 4001) or 'Pending change'}} end}",
+        "return {api_version=1,tags_for_media=function(media) return {{name='Featured',description=media.name=='invalid.jpg' and string.rep('x', 4001) or 'Pending change'}} end}",
     )?;
+    fs::write(g.state.settings.source.join("invalid.jpg"), b"new photo")?;
     g.rescan().await?;
     let status = g.get("/api/status").await?;
     assert_eq!(status["state"], "failed");
@@ -969,7 +968,7 @@ async fn lua_description_priority_is_deterministic_and_failed_scans_keep_the_pre
 
 #[sqlx::test]
 async fn lua_cover_uses_catalog_preview_and_keeps_manual_cover(db: PgPool) -> Result<()> {
-    let mut g = Gallery::new(db).await?;
+    let mut g = Gallery::unconfigured(db).await?;
     install_tag_script(
         &mut g,
         r#"
@@ -981,7 +980,7 @@ return {api_version=1,tags_for_media=function(media)
 end}
 "#,
     )?;
-    g.rescan().await?;
+    g.first_scan().await?;
     let status = g.get("/api/status").await?;
     assert_eq!(status["state"], "done", "{status}");
     let tag = g.get("/api/options?q=theme%3A%3AFeatured").await?["tags"][0]["id"]
@@ -1031,14 +1030,14 @@ end}
 async fn lua_cover_accepts_an_unindexed_jpeg_and_keeps_previous_cover_on_failure(
     db: PgPool,
 ) -> Result<()> {
-    let mut g = Gallery::new(db).await?;
+    let mut g = Gallery::unconfigured(db).await?;
     let image = [255, 216, 255, 1, 255, 217];
     fs::write(g.state.settings.source.join(".cover.jpg"), image)?;
     install_tag_script(
         &mut g,
         "return {api_version=1,tags_for_media=function() return {{name='Featured',image='.cover.jpg'}} end}",
     )?;
-    g.rescan().await?;
+    g.first_scan().await?;
     let status = g.get("/api/status").await?;
     assert_eq!(status["state"], "done", "{status}");
     let tag = g.get("/api/options?q=Featured").await?["tags"][0]["id"]
@@ -1051,6 +1050,11 @@ async fn lua_cover_accepts_an_unindexed_jpeg_and_keeps_previous_cover_on_failure
 
     fs::write(g.state.settings.source.join(".cover.jpg"), b"broken JPEG")?;
     fs::remove_file(g.state.settings.source.join("Ada/clip.mp4"))?;
+    fs::write(g.state.settings.source.join("new.jpg"), b"new photo")?;
+    install_tag_script(
+        &mut g,
+        "return {api_version=1,tags_for_media=function() return {{name='New Cover',image='.cover.jpg'}} end}",
+    )?;
     g.rescan().await?;
     let status = g.get("/api/status").await?;
     assert_eq!(status["state"], "failed", "{status}");
@@ -1086,7 +1090,7 @@ fn install_plugin_config(g: &mut Gallery, entries: &[&str]) -> Result<()> {
 
 #[sqlx::test]
 async fn plugins_run_in_config_order_and_share_previous_tags(db: PgPool) -> Result<()> {
-    let mut g = Gallery::new(db).await?;
+    let mut g = Gallery::unconfigured(db).await?;
     fs::write(
         g.root.join("first.lua"),
         r#"
@@ -1113,7 +1117,7 @@ end}
     // The configuration takes precedence over the legacy single-script setting.
     install_tag_script(&mut g, "invalid legacy Lua")?;
     install_plugin_config(&mut g, &["first.lua", "second.lua"])?;
-    g.rescan().await?;
+    g.first_scan().await?;
     let status = g.get("/api/status").await?;
     assert_eq!(status["state"], "done", "{status}");
     let tag = g.get("/api/options?q=theme%3A%3AOrdered").await?["tags"][0]["id"]
@@ -1134,11 +1138,11 @@ end}
     assert_eq!(g.get("/api/status").await?["state"], "done");
     assert_eq!(
         tag_media::automatic_cover(&g.state, tag).await?,
-        Some((g.id("10.jpg").await?, 1))
+        Some((g.id("2.jpg").await?, 1))
     );
     assert_eq!(
-        g.get(&format!("/api/media?tags={second}")).await?["items"],
-        json!([])
+        g.get(&format!("/api/media?tags={second}")).await?["items"][0]["name"],
+        "2.jpg"
     );
     Ok(())
 }
