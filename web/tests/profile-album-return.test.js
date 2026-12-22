@@ -73,7 +73,7 @@ test('restores the profile albums, loaded pages, and scroll position after viewi
 });
 
 test('restores the profile search filter when returning from an album', async () => {
-  mockProfile();
+  const requests = mockProfile();
   const user = userEvent.setup();
   navigate('/people/11', { replace: true });
   render(App);
@@ -81,8 +81,9 @@ test('restores the profile search filter when returning from an album', async ()
   const search = await screen.findByRole('searchbox', { name: 'Search albums' });
   await screen.findByRole('button', { name: 'Open Trip', exact: true });
   await user.type(search, 'Trip');
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Open Autumn', exact: true })).toBeNull());
-  await user.click(button('Open Trip'));
+  await waitFor(() => expect(requests.some(({ pathname, searchParams }) =>
+    pathname === '/api/albums' && searchParams.get('q') === 'Trip')).toBe(true));
+  await user.click(await screen.findByRole('button', { name: 'Open Trip', exact: true }));
   await screen.findByRole('heading', { name: 'Trip', exact: true });
 
   await user.click(button('Person B'));
