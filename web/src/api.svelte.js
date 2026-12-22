@@ -4,7 +4,7 @@ import { text } from './i18n.js';
 /**
  * @typedef {{setup_complete: boolean, source_online: boolean} & (
  *   {state: 'idle', id?: never, skipped?: SkippedEntry[]} |
- *   {state: 'queued' | 'running' | 'done' | 'failed', id: number, files: number, directories: number, error: string | null, skipped: SkippedEntry[]}
+ *   {state: 'queued' | 'running' | 'done' | 'failed', id: number, files: number, directories: number, error: string | null, skipped: SkippedEntry[], rebuild?: boolean}
  * )} ScanStatus
  * @typedef {{path: string, error: string}} SkippedEntry
  * @typedef {[name: string, variant: string, error: string | null]} PreviewFailure
@@ -12,6 +12,7 @@ import { text } from './i18n.js';
  *   '/status': ScanStatus,
  *   '/failures': PreviewFailure[],
  *   '/scan': {id: number},
+ *   '/scan/rebuild': {id: number},
  *   '/setup': {setup_complete: boolean},
  *   '/retry-previews': {queued: number}
  * }} ScanResponses

@@ -472,6 +472,11 @@ dialog.bulk-tag-dialog, dialog.thumbnail-dialog { max-width: 500px; }
 .sort-select select { background: var(--surface); }
 
 dialog.settings-dialog { max-width: 440px; }
+.rebuild-confirmation { display: grid; gap: 6px; margin: 14px 0; }
+.rebuild-dialog .heading-actions { margin-top: 14px; justify-content: flex-end; }
+.secondary.rebuild-submit, .secondary.rebuild-submit:hover:not(:disabled) {
+  color: var(--error-ink); background: var(--error-bg);
+}
 .swatches { display: flex; flex-wrap: wrap; gap: 8px; }
 .swatch {
   display: inline-flex; align-items: center; gap: 8px; min-height: 37px; padding: 7px 12px;

@@ -91,6 +91,16 @@ pub async fn queue<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<i64> {
     .await
 }
 
+pub async fn queue_rebuild(db: &sqlx::PgPool) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar!(
+        "INSERT INTO scans (rebuild) SELECT true
+         WHERE NOT EXISTS (SELECT 1 FROM scans WHERE state IN ('queued','running'))
+         ON CONFLICT ((1)) WHERE state IN ('queued','running') DO NOTHING RETURNING id",
+    )
+    .fetch_optional(db)
+    .await
+}
+
 pub async fn run(state: State) -> Result<()> {
     loop {
         if let Err(error) = tick(&state).await {
@@ -171,7 +181,6 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
         .unwrap_or_default();
     let mounts = check_mounts(state, &expected).await?;
     let roots: Vec<_> = mounts.keys().cloned().collect();
-    let mounted_roots = !mounts.contains_key("");
     // Persist the mount layout and initial directories together for interrupted scans.
     sqlx::query!(
         "WITH started AS (
@@ -184,14 +193,14 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
     )
     .execute(&mut *connection)
     .await?;
-    let pinned: Option<Json<Mounts>> = sqlx::query_scalar!(
-        "SELECT source_mounts AS \"source_mounts: Json<Mounts>\" FROM scans WHERE id=$1",
+    let pinned = sqlx::query!(
+        "SELECT source_mounts AS \"source_mounts: Json<Mounts>\",rebuild FROM scans WHERE id=$1",
         id
     )
     .fetch_one(&mut *connection)
     .await?;
     ensure!(
-        pinned.as_ref().map(|value| &value.0) == Some(&mounts),
+        pinned.source_mounts.as_ref().map(|value| &value.0) == Some(&mounts),
         "Media mounts changed during an interrupted scan. Start a new scan."
     );
 
@@ -201,7 +210,7 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
         &state.settings.source,
     )
     .await?;
-    let pinned = sqlx::query!(
+    let revision = sqlx::query!(
         "UPDATE scans SET lua_revision=COALESCE(lua_revision,$2)
          WHERE id=$1 AND (lua_revision IS NULL OR lua_revision=$2)",
         id,
@@ -210,10 +219,55 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
     .execute(&mut *connection)
     .await?;
     ensure!(
-        pinned.rows_affected() == 1,
+        revision.rows_affected() == 1,
         "Scan plugins changed during an interrupted scan. Start a new scan."
     );
-    let script = scripts.active().then_some(&scripts);
+    if pinned.rebuild {
+        // Keep the previous catalog visible until the rebuild publishes.
+        // Interrupted rebuilds roll back the catalog and all directory progress.
+        let mut tx = connection.begin().await?;
+        reset_catalog(&mut tx).await?;
+        scan_catalog(state, &mut tx, id, &mounts, &scripts, true).await?;
+        tx.commit().await?;
+    } else {
+        scan_catalog(state, connection, id, &mounts, &scripts, false).await?;
+    }
+    Ok(())
+}
+
+async fn reset_catalog(connection: &mut PgConnection) -> sqlx::Result<()> {
+    // Exclude catalog writes while readers continue to see the old catalog.
+    sqlx::query!(
+        "LOCK TABLE media, tags, media_tags, tag_links, tag_covers, previews, cached_previews
+         IN EXCLUSIVE MODE"
+    )
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query!(
+        "INSERT INTO retired_previews (media_id,version,variant)
+         SELECT media_id,version,variant FROM cached_previews
+         ON CONFLICT DO NOTHING"
+    )
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query!("DELETE FROM media")
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query!("DELETE FROM tags").execute(connection).await?;
+    // Keep the identity sequences so old preview URLs cannot resolve to new files.
+    Ok(())
+}
+
+async fn scan_catalog(
+    state: &State,
+    connection: &mut PgConnection,
+    id: i64,
+    mounts: &Mounts,
+    scripts: &TagScripts,
+    rebuild: bool,
+) -> Result<()> {
+    let mounted_roots = !mounts.contains_key("");
+    let script = scripts.active().then_some(scripts);
     while let Some(path) = sqlx::query_scalar!(
         "SELECT path FROM scan_dirs WHERE scan_id=$1 ORDER BY path LIMIT 1",
         id
@@ -238,18 +292,32 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
             .await
             .with_context(|| format!("Could not finish scanning directory {path}"))?;
     }
+    if rebuild
+        && let Some(skipped) = sqlx::query!(
+            "SELECT path,error FROM scan_skips WHERE scan_id=$1 ORDER BY path LIMIT 1",
+            id
+        )
+        .fetch_optional(&mut *connection)
+        .await?
+    {
+        anyhow::bail!(
+            "Could not rebuild the catalog because a source entry was unreadable: {}: {}",
+            skipped.path,
+            skipped.error
+        );
+    }
     let mut tx = connection.begin().await?;
     if let Some(script) = script {
         publish_lua_covers(&mut tx, id, script).await?;
     }
     ensure!(
-        discover_mounts(state).await? == mounts,
+        discover_mounts(state).await? == *mounts,
         "Media mounts changed during the scan. Start a new scan."
     );
     // Unseen files are only marked unavailable: rows and assignments remain so
     // a file returning to the same path regains them. Subtrees that could not
     // be read during this scan are excluded from that reconciliation.
-    let mounts_json = serde_json::to_value(&mounts)?;
+    let mounts_json = serde_json::to_value(mounts)?;
     sqlx::query(
         "WITH missing AS (
            UPDATE media m SET available=false
@@ -758,17 +826,18 @@ async fn apply_lua_tags(
 }
 
 pub async fn status(state: &State) -> Result<serde_json::Value> {
-    let row =
-        sqlx::query!("SELECT id,state,files,directories,error FROM scans ORDER BY id DESC LIMIT 1")
-            .fetch_optional(&state.db)
-            .await?;
+    let row = sqlx::query!(
+        "SELECT id,state,files,directories,error,rebuild FROM scans ORDER BY id DESC LIMIT 1"
+    )
+    .fetch_optional(&state.db)
+    .await?;
     let scan_id = row.as_ref().map(|row| row.id);
     let mut status = row.map_or_else(
         || serde_json::json!({"state":"idle"}),
         |row| {
             serde_json::json!({
                 "id":row.id, "state":row.state, "files":row.files,
-                "directories":row.directories, "error":row.error
+                "directories":row.directories, "error":row.error, "rebuild":row.rebuild
             })
         },
     );

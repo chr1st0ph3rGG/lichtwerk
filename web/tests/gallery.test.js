@@ -67,6 +67,38 @@ function mockGallery({ signedIn = true, setupComplete = true, sourceOnline = tru
 
 const button = name => screen.getByRole('button', { name, exact: true });
 
+test('requires a separate confirmation step and the exact word before rebuilding', async () => {
+  const requests = mockGallery({ responses: {
+    '/api/failures': () => Response.json([]),
+    '/api/scan/rebuild': () => Response.json({ id: 2 }),
+  } });
+  navigate('/import', { replace: true });
+  const user = userEvent.setup();
+  render(App);
+  const rebuild = await screen.findByRole('button', { name: 'Rebuild catalog' });
+  const submissions = () => requests.filter(entry => entry.pathname === '/api/scan/rebuild');
+
+  await user.click(rebuild);
+  let dialog = screen.getByRole('dialog', { name: 'Rebuild catalog' });
+  expect(within(dialog).queryByRole('button', { name: 'Erase and rebuild catalog' })).toBeNull();
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  expect(submissions()).toHaveLength(0);
+
+  await user.click(rebuild);
+  dialog = screen.getByRole('dialog', { name: 'Rebuild catalog' });
+  await user.click(within(dialog).getByRole('button', { name: 'Continue to confirmation' }));
+  const input = within(dialog).getByRole('textbox', { name: 'Type REBUILD to confirm' });
+  const submit = within(dialog).getByRole('button', { name: 'Erase and rebuild catalog' });
+  await user.type(input, 'rebuild');
+  expect(submit.disabled).toBe(true);
+  expect(submissions()).toHaveLength(0);
+  await user.clear(input);
+  await user.type(input, 'REBUILD');
+  await user.click(submit);
+  expect(submissions()).toHaveLength(1);
+  expect(JSON.parse(submissions()[0].init.body)).toEqual({ confirmed: true, confirmation: 'REBUILD' });
+});
+
 test('extends selection across pages and submits the selected IDs to bulk tagging', async () => {
   const requests = mockGallery();
   const user = userEvent.setup();

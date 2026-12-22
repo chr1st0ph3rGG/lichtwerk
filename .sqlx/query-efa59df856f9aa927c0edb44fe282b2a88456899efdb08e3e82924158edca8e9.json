@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT source_mounts AS \"source_mounts: Json<Mounts>\",rebuild FROM scans WHERE id=$1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_mounts: Json<Mounts>",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "rebuild",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "efa59df856f9aa927c0edb44fe282b2a88456899efdb08e3e82924158edca8e9"
+}

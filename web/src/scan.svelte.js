@@ -14,7 +14,7 @@ const isActive = status => status?.state === 'queued' || status?.state === 'runn
  * @param {{
  *   enabled: () => boolean,
  *   showFailures: () => boolean,
- *   onComplete: (previous: ScanStatus) => void,
+ *   onComplete: (previous: ScanStatus, current: ScanStatus) => void,
  *   setError: (message: string) => void
  * }} callbacks
  */
@@ -51,7 +51,7 @@ export function createScanMonitor({ enabled, showFailures, onComplete, setError 
       status = result;
       // A scan started elsewhere can finish between two idle polls.
       if (result.state === 'done' && previous
-        && (isActive(previous) || previous.id !== result.id)) onComplete(previous);
+        && (isActive(previous) || previous.id !== result.id)) onComplete(previous, result);
       if (showFailures()) {
         const entries = await api('/failures', { signal: current.signal });
         if (!current.signal.aborted) failures = entries;
@@ -89,8 +89,12 @@ export function createScanMonitor({ enabled, showFailures, onComplete, setError 
     wasShowingFailures = showing;
   });
 
-  /** @param {'/setup' | '/scan' | '/retry-previews'} path */
-  async function action(path, block = true) {
+  /**
+   * @param {'/setup' | '/scan' | '/scan/rebuild' | '/retry-previews'} path
+   * @param {boolean} [block]
+   * @param {{confirmed: boolean, confirmation: string}} [body]
+   */
+  async function action(path, block = true, body) {
     const signal = sessionController?.signal;
     if (!signal || signal.aborted || (block && busy)) return;
     if (block) {
@@ -98,7 +102,7 @@ export function createScanMonitor({ enabled, showFailures, onComplete, setError 
       setError('');
     }
     try {
-      await api(path, { body: {}, signal });
+      await api(path, { body: body ?? {}, signal });
       if (!signal.aborted) await refresh();
     } catch (cause) {
       if (!signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
@@ -115,6 +119,8 @@ export function createScanMonitor({ enabled, showFailures, onComplete, setError 
     refresh,
     setup: () => action('/setup'),
     start: () => action('/scan'),
+    /** @param {string} confirmation */
+    rebuild: confirmation => action('/scan/rebuild', true, { confirmed: true, confirmation }),
     retry: () => action('/retry-previews', false),
   };
 }

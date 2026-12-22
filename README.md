@@ -34,6 +34,8 @@ Scans skip hidden entries and common system folders such as `lost+found` and `@e
 
 Optional Lua plugins can assign tags during scans. See [Lua scan plugins](docs/scan-plugins.md) for configuration and the API.
 
+Use **Import → Rebuild catalog** for a fresh import of the entire media library with the current Lua rules. Review the warning, select **Continue to confirmation**, then type `REBUILD` and submit. A successful rebuild replaces every catalog entry and discards manual tags, assignments, descriptions, covers, and gallery ordering. Original files, login, and settings are kept. If the rebuild fails, Lichtwerk keeps the previous catalog. **Start scan** continues to preserve existing catalog edits.
+
 ### Mount multiple media directories
 
 Give each media directory a separate target directly below `/media/originals`. Replace the `x-originals` section with one anchor per mount, using the same anchors in the `volumes` lists of `web`, `indexer`, and `worker`. Keep their existing cache mounts.

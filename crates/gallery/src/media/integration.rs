@@ -1,4 +1,7 @@
-use super::{Preview, Variant, evict, next, preview, preview_path, remove_expired_parts, run_tool};
+use super::{
+    Preview, Variant, evict, next, preview, preview_path, remove_expired_parts,
+    remove_retired_previews, run_tool,
+};
 use crate::scan::integration::Gallery;
 use anyhow::Result;
 use serde_json::Value;
@@ -17,6 +20,31 @@ async fn gallery_with_empty_queue(db: PgPool) -> Result<Gallery> {
         .execute(&gallery.state.db)
         .await?;
     Ok(gallery)
+}
+
+#[sqlx::test]
+async fn rebuild_retires_old_preview_files_for_the_worker(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let id = g.id("2.jpg").await?;
+    let old = preview_path(&g.state, id, 1, Variant::Grid);
+    write_cached_file(&old)?;
+    preview(&g.state, id, 1, Variant::Grid).await?;
+    crate::scan::queue_rebuild(&g.state.db)
+        .await?
+        .expect("queued rebuild");
+    crate::scan::tick(&g.state).await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    let new = preview_path(&g.state, g.id("2.jpg").await?, 1, Variant::Grid);
+    assert_ne!(new, old);
+    write_cached_file(&new)?;
+    remove_retired_previews(&g.state).await?;
+    assert!(!old.exists());
+    assert!(new.exists());
+    let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM retired_previews")
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!(pending, 0);
+    Ok(())
 }
 
 async fn published_jpeg(gallery: &Gallery, id: i64, variant: Variant) -> Result<()> {

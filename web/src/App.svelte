@@ -20,6 +20,7 @@
   import AssignThumbnail from './AssignThumbnail.svelte';
   import MediaViewer from './MediaViewer.svelte';
   import SettingsModal from './SettingsModal.svelte';
+  import RebuildCatalogDialog from './RebuildCatalogDialog.svelte';
   import TagDirectory from './TagDirectory.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
   import TagEditor from './TagEditor.svelte';
@@ -69,6 +70,7 @@
   let thumbnailAsset = $state(null);
   let mobileMenu = $state(false);
   let settingsOpen = $state(false);
+  let rebuildOpen = $state(false);
   const selection = createSelection();
   const selecting = $derived(selection.active);
   const selectedIds = $derived(selection.ids);
@@ -77,9 +79,18 @@
   const monitor = createScanMonitor({
     enabled: () => auth === 'active',
     showFailures: () => page === 'import',
-    onComplete: previous => {
+    onComplete: (previous, current) => {
       scanRevision += 1;
       coverRevision += 1;
+      if (current.rebuild) {
+        known = {};
+        resetPeopleDirectory();
+        resetProfileView();
+        selection.stop();
+        selected = null;
+        thumbnailAsset = null;
+        bulkEditorIds = null;
+      }
       refreshOptions().catch(cause => setError(cause.message));
       if (previous.setup_complete && isGallery && !selecting && !pending && !missing) gallery.load(false);
     },
@@ -156,6 +167,7 @@
       session.status = 'signed-out';
       selected = null;
       thumbnailAsset = null;
+      rebuildOpen = false;
       selection.stop();
     } catch (cause) { error = cause.message; }
   }
@@ -180,6 +192,7 @@
     bulkEditorIds = null;
     selected = null;
     thumbnailAsset = null;
+    rebuildOpen = false;
   });
 
   $effect(() => {
@@ -456,7 +469,11 @@
           <button class="secondary" onclick={() => show({ ...activeTag, target: 'tag' })}><Settings2 size={17} /> {text.editTag}</button>
         </div>
       {:else if page === 'import'}
-        <button class="primary" onclick={monitor.start} disabled={monitor.busy || monitor.active}><RefreshCw size={17} /> {text.startScan}</button>
+        <div class="heading-actions">
+          <button class="secondary" onclick={() => rebuildOpen = true}
+            disabled={monitor.busy || monitor.active}><Database size={17} /> {text.rebuildCatalog}</button>
+          <button class="primary" onclick={monitor.start} disabled={monitor.busy || monitor.active}><RefreshCw size={17} /> {text.startScan}</button>
+        </div>
       {/if}
     </div>
 
@@ -565,7 +582,7 @@
       <div class="status-grid">
         <section><h2>{text.mediaSource}</h2><p>{scan?.source_online ? text.sourceAvailable : text.sourceUnavailable}</p></section>
         <section><h2>{text.catalog}</h2><p>{countLabel(text.catalogCount, scan?.files ?? 0)}</p></section>
-        <section><h2>{text.lastScan}</h2><p>{states[scan?.state ?? 'idle']}</p><small>{countLabel(text.directoryCount, scan?.directories ?? 0)}</small></section>
+        <section><h2>{scan?.rebuild ? text.rebuildCatalog : text.lastScan}</h2><p>{states[scan?.state ?? 'idle']}</p><small>{countLabel(text.directoryCount, scan?.directories ?? 0)}</small></section>
       </div>
       {#if scan?.error}<p class="error" role="alert"><CircleAlert size={18} /> {scan.error}</p>{/if}
       {#if scan?.skipped?.length}
@@ -617,5 +634,9 @@
   {/if}
   {#if settingsOpen}
     <SettingsModal onclose={() => settingsOpen = false} />
+  {/if}
+  {#if page === 'import' && rebuildOpen}
+    <RebuildCatalogDialog onclose={() => rebuildOpen = false}
+      onrebuild={monitor.rebuild} disabled={monitor.busy || monitor.active} />
   {/if}
 {/if}

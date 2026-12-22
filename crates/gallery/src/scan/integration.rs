@@ -269,6 +269,112 @@ async fn unreadable_directory_is_skipped_and_only_its_subtree_stays_unchanged(
 }
 
 #[sqlx::test]
+async fn manual_rebuild_requires_confirmation_and_replaces_the_catalog(db: PgPool) -> Result<()> {
+    let mut g = Gallery::new(db).await?;
+    let old_id = g.id("2.jpg").await?;
+    let old_album = g.album().await?;
+    let tag = catalog::create_tag(&g.state, "", "Manual").await?.id;
+    catalog::bulk_label(&g.state, &[old_id], vec![tag], None, false).await?;
+    let source = g.state.settings.source.join("Ada/Trip/2.jpg");
+    let original = fs::read(&source)?;
+    let endpoint = "/api/scan/rebuild";
+    let confirm = json!({"confirmed":true,"confirmation":"REBUILD"});
+    for body in [
+        json!({"confirmed":false,"confirmation":"REBUILD"}),
+        json!({"confirmed":true,"confirmation":"rebuild"}),
+    ] {
+        assert_eq!(g.post(endpoint, body).await?.status(), 400);
+    }
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    queue(&g.state.db).await?;
+    assert_eq!(g.post(endpoint, confirm.clone()).await?.status(), 409);
+    tick(&g.state).await?;
+    assert_eq!(g.id("2.jpg").await?, old_id);
+
+    install_tag_script(
+        &mut g,
+        "return {api_version=1,tags_for_media=function() return {'topic::Fresh import'} end}",
+    )?;
+    assert_eq!(g.post(endpoint, confirm.clone()).await?.status(), 200);
+    assert_eq!(g.post(endpoint, confirm).await?.status(), 409);
+    assert_eq!(g.get("/api/status").await?["rebuild"], true);
+    assert_eq!(g.id("2.jpg").await?, old_id);
+    tick(&g.state).await?;
+    let status = g.get("/api/status").await?;
+    assert_eq!(status["state"], "done", "{status}");
+    assert_eq!(status["rebuild"], true);
+    assert_ne!(g.id("2.jpg").await?, old_id);
+    assert_ne!(g.album().await?, old_album);
+    assert_eq!(g.get("/api/options?q=Manual").await?["tags"], json!([]));
+    assert_eq!(
+        g.get("/api/options?q=Fresh%20import").await?["tags"][0]["name"],
+        "Fresh import"
+    );
+    assert_eq!(fs::read(source)?, original);
+    assert_eq!(status["setup_complete"], true);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn failed_rebuild_preserves_the_previous_catalog(db: PgPool) -> Result<()> {
+    let mut g = Gallery::new(db).await?;
+    let id = g.id("2.jpg").await?;
+    let tag = catalog::create_tag(&g.state, "", "Manual").await?.id;
+    catalog::bulk_label(&g.state, &[id], vec![tag], None, false).await?;
+    install_tag_script(
+        &mut g,
+        "return {api_version=1,tags_for_media=function(media) if media.name == '50%_off.jpg' then error('rebuild failure') end return {'topic::Fresh import'} end}",
+    )?;
+    let request = json!({"confirmed":true,"confirmation":"REBUILD"});
+    assert_eq!(g.post("/api/scan/rebuild", request).await?.status(), 200);
+    tick(&g.state).await?;
+    let status = g.get("/api/status").await?;
+    assert_eq!(status["state"], "failed", "{status}");
+    assert!(
+        status["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("rebuild failure"))
+    );
+    assert_eq!(g.id("2.jpg").await?, id);
+    assert_eq!(
+        g.get(&format!("/api/media?tags={tag}")).await?["items"][0]["id"],
+        id
+    );
+    assert_eq!(
+        g.get("/api/options?q=Fresh%20import").await?["tags"],
+        json!([])
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[sqlx::test]
+async fn rebuild_rolls_back_if_it_cannot_read_the_entire_source(db: PgPool) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let g = Gallery::new(db).await?;
+    let id = g.id("2.jpg").await?;
+    let directory = g.state.settings.source.join("Ada/Trip");
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o000))?;
+    let result = async {
+        let payload = json!({"confirmed":true,"confirmation":"REBUILD"});
+        assert_eq!(g.post("/api/scan/rebuild", payload).await?.status(), 200);
+        tick(&g.state).await
+    }
+    .await;
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o755))?;
+    result?;
+    let status = g.get("/api/status").await?;
+    assert_eq!(status["state"], "failed", "{status}");
+    assert!(
+        status["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("Ada/Trip"))
+    );
+    assert_eq!(g.id("2.jpg").await?, id);
+    Ok(())
+}
+
+#[sqlx::test]
 async fn replaced_file_keeps_tags_but_invalidates_preview(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     let id = g.id("2.jpg").await?;
