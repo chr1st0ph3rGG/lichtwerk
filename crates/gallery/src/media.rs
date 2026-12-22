@@ -84,6 +84,16 @@ pub fn preview_path(
         .join(format!("{id}-{version}-{}.{suffix}", variant.as_str()))
 }
 
+async fn cached_path(state: &State, path: &Path) -> Option<PathBuf> {
+    let cache = fs::canonicalize(&state.settings.cache).await.ok()?;
+    let path = fs::canonicalize(path).await.ok()?;
+    if path.starts_with(&cache) {
+        Some(path)
+    } else {
+        None
+    }
+}
+
 pub enum Preview {
     Ready { path: PathBuf, current: bool },
     Pending,
@@ -105,7 +115,12 @@ pub async fn preview(state: &State, id: i64, version: i64, variant: Variant) -> 
     .await?;
     let path = preview_path(state, id, version, variant, &cached.file_suffix);
     let current = cached.file_suffix == profiles::file_suffix(cached.revision, cached.format);
-    let ready = (current || variant.persistent()) && fs::metadata(&path).await.is_ok();
+    let path = if current || variant.persistent() {
+        cached_path(state, &path).await
+    } else {
+        None
+    };
+    let ready = path.is_some();
     if ready && !variant.persistent() {
         sqlx::query!(
             "UPDATE cached_previews SET touched=now() WHERE media_id=$1 AND version=$2 AND variant=$3
@@ -117,7 +132,7 @@ pub async fn preview(state: &State, id: i64, version: i64, variant: Variant) -> 
         .execute(&state.db)
         .await?;
     }
-    if ready && current {
+    if current && let Some(path) = path {
         return Ok(Preview::Ready { path, current });
     }
     let attempts: i16 = sqlx::query_scalar!(
@@ -134,12 +149,10 @@ pub async fn preview(state: &State, id: i64, version: i64, variant: Variant) -> 
     )
     .fetch_one(&state.db)
     .await?;
-    Ok(if ready {
-        Preview::Ready { path, current }
-    } else if attempts >= 3 {
-        Preview::Failed
-    } else {
-        Preview::Pending
+    Ok(match path {
+        Some(path) => Preview::Ready { path, current },
+        None if attempts >= 3 => Preview::Failed,
+        None => Preview::Pending,
     })
 }
 
