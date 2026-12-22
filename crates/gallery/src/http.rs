@@ -143,6 +143,7 @@ pub(crate) fn router(state: State) -> Router {
         .route("/tags/{id}/order", post(order_tag))
         .route("/status", get(status))
         .route("/scan", post(start_scan))
+        .route("/scan/rebuild", post(rebuild_catalog))
         .route("/setup", post(complete_setup))
         .route("/failures", get(failures))
         .route("/retry-previews", post(retry_previews))
@@ -485,6 +486,38 @@ async fn start_scan(AppState(state): AppState<State>) -> Api<Json<Value>> {
         ));
     }
     Ok(Json(json!({"id":scan::queue(&state.db).await?})))
+}
+
+#[derive(Deserialize)]
+struct RebuildConfirmation {
+    confirmed: bool,
+    confirmation: String,
+}
+
+async fn rebuild_catalog(
+    AppState(state): AppState<State>,
+    Json(confirm): Json<RebuildConfirmation>,
+) -> Api<Json<Value>> {
+    if !confirm.confirmed || confirm.confirmation != "REBUILD" {
+        return Err(Error(
+            StatusCode::BAD_REQUEST,
+            "rebuild_confirmation_required",
+            "Confirm the catalog rebuild and type REBUILD",
+        ));
+    }
+    if !scan::is_configured(&state.db).await? {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "setup_required",
+            "Complete initial setup before scanning",
+        ));
+    }
+    let id = scan::queue_rebuild(&state.db).await?.ok_or(Error(
+        StatusCode::CONFLICT,
+        "scan_in_progress",
+        "Wait for the current scan to finish before rebuilding the catalog",
+    ))?;
+    Ok(Json(json!({"id":id})))
 }
 
 async fn failures(AppState(state): AppState<State>) -> Api<Json<Value>> {

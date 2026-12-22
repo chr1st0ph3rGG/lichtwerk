@@ -44,6 +44,12 @@ struct Cached {
     bytes: i64,
 }
 
+struct RetiredPreview {
+    media_id: i64,
+    version: i64,
+    variant: Variant,
+}
+
 pub async fn source(state: &State, id: i64) -> sqlx::Result<Option<Source>> {
     sqlx::query_as!(
         Source,
@@ -476,6 +482,9 @@ async fn maintain(state: State) {
         if let Err(error) = evict(&state).await {
             tracing::warn!(%error, "Could not evict cached previews");
         }
+        if let Err(error) = remove_retired_previews(&state).await {
+            tracing::warn!(%error, "Could not clean previews from a previous catalog");
+        }
         sleep(Duration::from_secs(60)).await;
     }
 }
@@ -508,6 +517,42 @@ async fn remove_expired_parts(state: &State) -> Result<()> {
     Ok(())
 }
 
+async fn remove_preview_file(state: &State, id: i64, version: i64, variant: Variant) -> Result<()> {
+    match fs::remove_file(preview_path(state, id, version, variant)).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn remove_retired_previews(state: &State) -> Result<()> {
+    loop {
+        let mut tx = state.db.begin().await?;
+        let retired = sqlx::query_as!(
+            RetiredPreview,
+            "SELECT media_id,version,variant AS \"variant: _\" FROM retired_previews
+             ORDER BY media_id,version,variant LIMIT 128 FOR UPDATE SKIP LOCKED"
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        if retired.is_empty() {
+            return Ok(());
+        }
+        for item in retired {
+            remove_preview_file(state, item.media_id, item.version, item.variant).await?;
+            sqlx::query!(
+                "DELETE FROM retired_previews WHERE media_id=$1 AND version=$2 AND variant=$3",
+                item.media_id,
+                item.version,
+                item.variant as _
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+    }
+}
+
 async fn evict(state: &State) -> Result<()> {
     let mut transaction = state.db.begin().await?;
     let locked: bool =
@@ -534,12 +579,7 @@ async fn evict(state: &State) -> Result<()> {
             break;
         }
         for item in batch {
-            let path = preview_path(state, item.media_id, item.version, item.variant);
-            match fs::remove_file(path).await {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
+            remove_preview_file(state, item.media_id, item.version, item.variant).await?;
             sqlx::query!(
                 "DELETE FROM cached_previews WHERE media_id=$1 AND version=$2 AND variant=$3",
                 item.media_id,

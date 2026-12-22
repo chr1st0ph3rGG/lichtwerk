@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id,state,files,directories,error FROM scans ORDER BY id DESC LIMIT 1",
+  "query": "SELECT id,state,files,directories,error,rebuild FROM scans ORDER BY id DESC LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,11 @@
         "ordinal": 4,
         "name": "error",
         "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "rebuild",
+        "type_info": "Bool"
       }
     ],
     "parameters": {
@@ -37,8 +42,9 @@
       false,
       false,
       false,
-      true
+      true,
+      false
     ]
   },
-  "hash": "39a871fd1e4bf61bea8885140fe97c5a0e6079ddf0f442ceb5601c12c47f54f6"
+  "hash": "947c777d108f3bf42936a0f4ef493dc70da72e0c86a949d4670dfbd3bc0479fa"
 }

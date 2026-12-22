@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM retired_previews WHERE media_id=$1 AND version=$2 AND variant=$3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "198d70a5e22f5ca6dd838cb72c72f4413c2b702fbd23bfb62bd9c184e73c275e"
+}
