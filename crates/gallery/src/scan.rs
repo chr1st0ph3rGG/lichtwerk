@@ -20,6 +20,7 @@ use source::{
 };
 use sqlx::{Connection, PgConnection, types::Json};
 use std::{
+    collections::HashSet,
     path::Path,
     time::{Duration, UNIX_EPOCH},
 };
@@ -255,7 +256,7 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
            DELETE FROM scan_lua_descriptions WHERE scan_id=$1 RETURNING tag_id,description
          ),
          publish_descriptions AS (
-           UPDATE tags t SET lua_description=NULLIF(d.description,'') FROM descriptions d WHERE t.id=d.tag_id
+           UPDATE tags t SET lua_description=NULLIF(d.description,'') FROM descriptions d WHERE t.id=d.tag_id AND t.lua_description IS NULL
          ),
          remember_mounts AS (UPDATE gallery_setup SET mounts=$2)
          UPDATE scans SET state='done', finished_at=now() WHERE id=$1",
@@ -280,7 +281,12 @@ async fn publish_lua_covers(
             // misses outer joins, so the "media_id?" override is required.
             "SELECT c.tag_id,c.path,m.id AS \"media_id?\" FROM scan_lua_covers c
              LEFT JOIN media m ON m.path=c.path AND m.last_scan=$1 AND m.available AND m.kind='image'
-             WHERE c.scan_id=$1 AND c.tag_id>$2 ORDER BY c.tag_id LIMIT 128",
+             WHERE c.scan_id=$1 AND c.tag_id>$2
+               AND NOT EXISTS (
+                 SELECT 1 FROM tag_covers t WHERE t.tag_id=c.tag_id
+                   AND (t.lua_media_id IS NOT NULL OR t.lua_image IS NOT NULL)
+               )
+             ORDER BY c.tag_id LIMIT 128",
             scan,
             after
         )
@@ -324,7 +330,6 @@ pub(crate) struct FileEntry {
 struct Batch {
     files: Vec<FileEntry>,
     directories: Vec<String>,
-    skipped: Vec<String>,
 }
 
 impl Batch {
@@ -332,18 +337,16 @@ impl Batch {
         Self {
             files: Vec::with_capacity(BATCH),
             directories: Vec::with_capacity(BATCH),
-            skipped: Vec::with_capacity(BATCH),
         }
     }
 
     fn full(&self) -> bool {
-        self.files.len() == BATCH || self.directories.len() == BATCH || self.skipped.len() == BATCH
+        self.files.len() == BATCH || self.directories.len() == BATCH
     }
 
     fn clear(&mut self) {
         self.files.clear();
         self.directories.clear();
-        self.skipped.clear();
     }
 }
 
@@ -411,13 +414,66 @@ async fn flush_batch(
     path: &str,
     mounted_roots: bool,
     identity: &mut Option<(Option<i64>, Option<i64>)>,
-    batch: &Batch,
-) -> Result<()> {
-    if !batch.files.is_empty() && identity.is_none() {
-        *identity = Some(classify(connection, path, mounted_roots).await?);
+    batch: &mut Batch,
+    script: Option<&TagScripts>,
+) -> Result<i64> {
+    let paths: Vec<_> = batch.files.iter().map(|file| file.path.as_str()).collect();
+    let existing: HashSet<_> = if paths.is_empty() {
+        HashSet::new()
+    } else {
+        sqlx::query_scalar!("SELECT path FROM media WHERE path=ANY($1)", &paths as _)
+            .fetch_all(&mut *connection)
+            .await?
+            .into_iter()
+            .collect()
+    };
+
+    let mut has_new_files = false;
+    for file in &mut batch.files {
+        // A catalog entry at this path, even if unavailable, already owns
+        // its assignments. Only a new path is eligible for Lua import.
+        if existing.contains(&file.path) {
+            continue;
+        }
+        if let Some(script) = script {
+            file.lua_tags = Some(
+                script
+                    .tags(&file.path, &file.name, file.kind)
+                    .await
+                    .with_context(|| format!("Could not evaluate Lua tags for {}", file.path))?,
+            );
+        }
+        has_new_files |= file.lua_tags.as_ref().is_none_or(|tags| !tags.is_empty());
     }
-    let (person, album) = identity.unwrap_or((None, None));
-    flush(connection, scan, person, album, batch).await
+    batch
+        .files
+        .retain(|file| file.lua_tags.as_ref().is_none_or(|tags| !tags.is_empty()));
+
+    if batch.files.is_empty() && batch.directories.is_empty() {
+        return Ok(0);
+    }
+    let mut tx = connection.begin().await?;
+    if has_new_files && identity.is_none() {
+        *identity = Some(classify(&mut tx, path, mounted_roots).await?);
+    }
+    if !batch.directories.is_empty() {
+        sqlx::query!(
+            "INSERT INTO scan_dirs SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING",
+            scan,
+            &batch.directories
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    if !batch.files.is_empty() {
+        let (person, album) = identity.unwrap_or((None, None));
+        media::reconcile_scan_batch(&mut tx, scan, person, album, &batch.files).await?;
+        if has_new_files && script.is_some() {
+            apply_lua_tags(&mut tx, scan, &batch.files).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(i64::try_from(batch.files.len())?)
 }
 
 async fn visit(
@@ -513,35 +569,39 @@ async fn visit(
                 Ok(value) => value.as_nanos() as i128,
                 Err(error) => -(error.duration().as_nanos() as i128),
             };
-            let lua_tags = match script {
-                Some(script) => Some(
-                    script
-                        .tags(&relative, &name, kind)
-                        .await
-                        .with_context(|| format!("Could not evaluate Lua tags for {relative}"))?,
-                ),
-                None => None,
-            };
-            if lua_tags.as_ref().is_some_and(Vec::is_empty) {
-                batch.skipped.push(relative);
-            } else {
-                batch.files.push(FileEntry {
-                    path: relative,
-                    name,
-                    kind,
-                    bytes: i64::try_from(metadata.len())?,
-                    modified: i64::try_from(nanos)?,
-                    lua_tags,
-                });
-                count += 1;
-            }
+            batch.files.push(FileEntry {
+                path: relative,
+                name,
+                kind,
+                bytes: i64::try_from(metadata.len())?,
+                modified: i64::try_from(nanos)?,
+                lua_tags: None,
+            });
         }
         if batch.full() {
-            flush_batch(connection, id, path, mounted_roots, &mut identity, &batch).await?;
+            count += flush_batch(
+                connection,
+                id,
+                path,
+                mounted_roots,
+                &mut identity,
+                &mut batch,
+                script,
+            )
+            .await?;
             batch.clear();
         }
     }
-    flush_batch(connection, id, path, mounted_roots, &mut identity, &batch).await?;
+    count += flush_batch(
+        connection,
+        id,
+        path,
+        mounted_roots,
+        &mut identity,
+        &mut batch,
+        script,
+    )
+    .await?;
     sqlx::query!(
         "WITH removed AS (DELETE FROM scan_dirs WHERE scan_id=$1 AND path=$2 RETURNING scan_id)
          UPDATE scans SET files=files+$3,directories=directories+1 WHERE id IN (SELECT scan_id FROM removed)",
@@ -624,38 +684,6 @@ async fn classify(
     Ok((Some(person_id), Some(album_id)))
 }
 
-async fn flush(
-    connection: &mut PgConnection,
-    scan: i64,
-    person: Option<i64>,
-    album: Option<i64>,
-    batch: &Batch,
-) -> Result<()> {
-    if !batch.skipped.is_empty() {
-        sqlx::query("DELETE FROM media WHERE path=ANY($1)")
-            .bind(&batch.skipped)
-            .execute(&mut *connection)
-            .await?;
-    }
-    if !batch.directories.is_empty() {
-        sqlx::query!(
-            "INSERT INTO scan_dirs SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING",
-            scan,
-            &batch.directories
-        )
-        .execute(&mut *connection)
-        .await?;
-    }
-    if batch.files.is_empty() {
-        return Ok(());
-    }
-    media::reconcile_scan_batch(connection, scan, person, album, &batch.files).await?;
-    if batch.files[0].lua_tags.is_some() {
-        apply_lua_tags(connection, scan, &batch.files).await?;
-    }
-    Ok(())
-}
-
 async fn apply_lua_tags(
     connection: &mut PgConnection,
     scan: i64,
@@ -668,7 +696,6 @@ async fn apply_lua_tags(
         tag: &'a Tag,
     }
 
-    let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
     let assignments: Vec<_> = files
         .iter()
         .flat_map(|file| {
@@ -680,7 +707,7 @@ async fn apply_lua_tags(
         .collect();
     sqlx::query!(
         "WITH input AS (
-           SELECT * FROM jsonb_to_recordset($2::jsonb) AS a(path text,namespace text,name text,key text,image text,description text,plugin_priority integer)
+           SELECT * FROM jsonb_to_recordset($1::jsonb) AS a(path text,namespace text,name text,key text,image text,description text,plugin_priority integer)
          ), tags_written AS (
            INSERT INTO tags(namespace,name,tag_key)
            SELECT DISTINCT ON (namespace,key) namespace,name,key FROM input
@@ -692,7 +719,7 @@ async fn apply_lua_tags(
            JOIN media m ON m.path=a.path JOIN tags_written t ON (t.namespace,t.tag_key)=(a.namespace,a.key)
          ), covers AS (
            INSERT INTO scan_lua_covers(scan_id,tag_id,path,plugin_priority)
-           SELECT DISTINCT ON (t.id) $3,t.id,a.image,a.plugin_priority FROM input a
+           SELECT DISTINCT ON (t.id) $2,t.id,a.image,a.plugin_priority FROM input a
            JOIN tags_written t ON (t.namespace,t.tag_key)=(a.namespace,a.key)
            WHERE a.image IS NOT NULL ORDER BY t.id,a.plugin_priority DESC,a.image COLLATE \"C\"
            ON CONFLICT(scan_id,tag_id) DO UPDATE SET path=excluded.path, plugin_priority=excluded.plugin_priority
@@ -701,7 +728,7 @@ async fn apply_lua_tags(
                 excluded.path COLLATE \"C\"<scan_lua_covers.path COLLATE \"C\")
          ), descriptions AS (
            INSERT INTO scan_lua_descriptions(scan_id,tag_id,description,plugin_priority)
-           SELECT DISTINCT ON (t.id) $3,t.id,a.description,a.plugin_priority FROM input a
+           SELECT DISTINCT ON (t.id) $2,t.id,a.description,a.plugin_priority FROM input a
            JOIN tags_written t ON (t.namespace,t.tag_key)=(a.namespace,a.key)
            WHERE a.description IS NOT NULL
            ORDER BY t.id,a.plugin_priority DESC,a.description COLLATE \"C\"
@@ -710,14 +737,9 @@ async fn apply_lua_tags(
              WHERE excluded.plugin_priority>scan_lua_descriptions.plugin_priority OR
                (excluded.plugin_priority=scan_lua_descriptions.plugin_priority AND
                 excluded.description COLLATE \"C\"<scan_lua_descriptions.description COLLATE \"C\")
-         ), stale AS (
-           DELETE FROM media_tags mt USING media m
-           WHERE mt.media_id=m.id AND m.path=ANY($1) AND mt.lua_managed
-           AND NOT EXISTS (SELECT 1 FROM desired d WHERE (d.media_id,d.tag_id)=(mt.media_id,mt.tag_id))
          )
          INSERT INTO media_tags(media_id,tag_id,imported,lua_managed)
          SELECT media_id,tag_id,true,true FROM desired ON CONFLICT DO NOTHING",
-        &paths,
         sqlx::types::Json(assignments) as _,
         scan
     )

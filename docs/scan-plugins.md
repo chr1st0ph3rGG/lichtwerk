@@ -27,7 +27,7 @@ Existing installations can keep using `GALLERY_TAG_SCRIPT` for one script. A con
 
 ## API version 1
 
-Return a table with `api_version = 1` and a function named `tags_for_media`. The function receives a table containing `path` relative to the media library root, the filename as `name`, `kind` as `image` or `video`, and `tags` as an array of the unique tags returned by earlier plugins for that media item. These tags are strings in the same format as the output. The scanner combines the plugins' results and assigns each tag once. If all plugins together return an empty list for a file, the scanner skips that file: it is not imported, and an existing catalog entry with its tag assignments is removed. A plugin can return `{}` for files handled by other plugins; the file is skipped only when the combined result is empty.
+Return a table with `api_version = 1` and a function named `tags_for_media`. The function receives a table containing `path` relative to the media library root, the filename as `name`, `kind` as `image` or `video`, and `tags` as an array of the unique tags returned by earlier plugins for that media item. These tags are strings in the same format as the output. The scanner combines the plugins' results and assigns each tag once. The scanner calls the hook only for media paths that have never been imported. If all plugins return an empty list for a new path, the scanner leaves it out and checks it again on a later scan. A tag from any plugin is enough to import the file.
 
 ```lua
 return {
@@ -46,7 +46,7 @@ return {
 
 Return a dense array of up to 32 tag entries. A plain name creates a general tag. A name such as `theme::Travel` uses that namespace. Names follow the same validation and case-insensitive lookup as manual tags. Named `album::` tags use the same name-based lookup as manually created album tags. Imported albums keep their separate path-based identities.
 
-While a script is enabled, each rescan updates the Lua-owned assignments for each file. A tag omitted from the returned list is removed from that file's Lua-owned assignments. If all plugins together return an empty list for a file, the file is skipped and its catalog entry and assignments are removed. Existing manual tags and imported person and album relationships are preserved for imported files. Assigning a Lua tag manually takes ownership of that assignment from the script. Disabling the script preserves the tags already assigned.
+A later scan of an imported path refreshes file information and availability, and preserves its catalog entry and tag assignments. Removing a tag in the gallery also works for an imported media assignment. The next scan keeps that removal. This also applies if the contents at that path change or if a previously unavailable file returns.
 
 ### Tag descriptions
 
@@ -67,9 +67,9 @@ return {
 }
 ```
 
-Descriptions can contain up to 4,000 characters, including line breaks. Lichtwerk trims surrounding whitespace. An empty string clears the scripted description. If a scan omits a description, the previous scripted description stays available.
+Descriptions can contain up to 4,000 characters, including line breaks. Lichtwerk trims surrounding whitespace. An empty string leaves the scripted description unset. A later import preserves an existing scripted description.
 
-The last plugin that supplies a description for a tag wins. If that plugin supplies multiple descriptions across the scan, Lichtwerk chooses the first in byte order. The description becomes visible after a successful scan. A description entered in **Edit tag** takes precedence. Clearing it reveals the scripted description.
+When initially setting a description, the last plugin that supplies one for a tag wins. If that plugin supplies multiple descriptions across the scan, Lichtwerk chooses the first in byte order. The description becomes visible after a successful scan. A description entered in **Edit tag** takes precedence. Clearing it reveals the scripted description.
 
 ### Tag covers
 
@@ -87,9 +87,9 @@ return {
 }
 ```
 
-An indexed photo supplies its generated preview. For a separate cover file outside the catalog, supply a JPEG of at most 1 MiB. The same image can be used for multiple tags. If several plugins declare images for the same tag, the last plugin that supplies an image wins. If that plugin declares multiple paths, Lichtwerk chooses the first path in byte order.
+An indexed photo supplies its generated preview. For a separate cover file outside the catalog, supply a JPEG of at most 1 MiB. The same image can be used for multiple tags. When initially setting a scripted cover, if several plugins declare images for the same tag, the last plugin that supplies an image wins. If that plugin declares multiple paths, Lichtwerk chooses the first path in byte order.
 
-Lichtwerk applies cover changes when the scan completes successfully. A manual cover takes precedence and resetting it reveals the scripted cover. When a later scan omits a cover, the previous scripted cover stays available. A missing or invalid cover file fails the scan and preserves the existing covers.
+Lichtwerk publishes a new scripted cover when the scan completes successfully. A manual cover takes precedence and resetting it reveals the scripted cover. A later import preserves the existing scripted cover. A missing or invalid cover file fails the scan and preserves the existing covers.
 
 ## Media library access
 

@@ -36,10 +36,12 @@ function fromTags(list) {
   };
 }
 
-test('shows people and tags as one tag cloud with a single add button', async () => {
+test('shows people and tags in one cloud and lets an imported album be removed from a photo', async () => {
   const inferred = { id: 30, name: 'Inferred', namespace: 'person', description: null, source_path: null, manual_order: false };
-  const imported = { id: 14, name: 'Imported', namespace: 'folder', imported: true };
-  mockLabels({ inferred_person: inferred, people: [ada], tags: [travel, imported] });
+  const imported = { id: 14, name: 'Vacation', namespace: 'album', imported: true };
+  const requests = mockLabels({ inferred_person: inferred, people: [ada], tags: [travel, imported] }, {
+    update: (_, labels) => ({ ...labels, tags: [travel] }),
+  });
   const { container } = render(LabelEditor, {
     props: { target: 'asset', id: 8, people: [ada], allTags: [travel, trip], onupdate: vi.fn() },
   });
@@ -52,10 +54,13 @@ test('shows people and tags as one tag cloud with a single add button', async ()
   expect(screen.getByRole('button', { name: 'Person Inferred' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Person Ada' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'theme::Travel' })).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'folder::Imported' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Album Vacation' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Remove Ada assignment' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Remove tag Travel' })).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Remove tag Imported' })).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Remove tag Vacation' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Album Vacation' })).toBeNull());
+  const post = requests.find(request => request.init?.method === 'POST');
+  expect(JSON.parse(post.init.body)).toEqual({ tag_id: imported.id, remove: true });
   expect(screen.getAllByRole('button', { name: 'Add tag' })).toHaveLength(1);
   expect(screen.queryByRole('combobox')).toBeNull();
 });
