@@ -31,6 +31,7 @@ use tokio::{
 
 const SCAN_LOCK: i64 = 709_470_041;
 const BATCH: usize = 256;
+const MAX_SCAN_FAILURES: i32 = 3;
 const DEFAULT_EXCLUDES: &[&str] = &["lost+found", "@eaDir"];
 
 pub(crate) fn default_excludes() -> Vec<String> {
@@ -137,7 +138,15 @@ pub(crate) async fn tick(state: &State) -> Result<()> {
         state.mounts.invalidate();
         if let Err(error) = result {
             if error.downcast_ref::<sqlx::Error>().is_some() {
-                return Err(error);
+                let failures: i32 = sqlx::query_scalar(
+                    "UPDATE scans SET failures=failures+1 WHERE id=$1 RETURNING failures",
+                )
+                .bind(id)
+                .fetch_one(&mut connection)
+                .await?;
+                if failures < MAX_SCAN_FAILURES {
+                    return Err(error);
+                }
             }
             tracing::warn!(id, %error, "Media scan failed");
             sqlx::query!(

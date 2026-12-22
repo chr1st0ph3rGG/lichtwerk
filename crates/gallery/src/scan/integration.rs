@@ -379,6 +379,80 @@ async fn named_album_covers_take_priority_over_an_existing_automatic_cover(
 }
 
 #[sqlx::test]
+async fn persistent_database_errors_fail_scan_after_retry_limit(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let source = &g.state.settings.source;
+    let mut state = 0x1234_5678_9abc_def0u64;
+    let mut component = |length: usize| -> String {
+        (0..length)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                let alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+                char::from(alphabet[(state >> 33) as usize % alphabet.len()])
+            })
+            .collect()
+    };
+    let mut long = source.join("Ada");
+    let mut first_component = String::new();
+    for index in 0..13 {
+        let name = component(236);
+        if index == 0 {
+            first_component = name.clone();
+        }
+        long.push(name);
+    }
+    fs::create_dir_all(&long)?;
+    fs::write(long.join("deep.jpg"), b"deep path")?;
+    let queued = queue(&g.state.db).await?;
+
+    let first = tick(&g.state)
+        .await
+        .expect_err("the first database error is retried");
+    let first = format!("{first:#}");
+    assert!(
+        first.contains("index row size") || first.contains("btree"),
+        "{first}"
+    );
+    let status = g.get("/api/status").await?;
+    assert_eq!(status["id"], queued);
+    assert_eq!(status["state"], "running");
+    assert!(tick(&g.state).await.is_err());
+    let failures: i32 = sqlx::query_scalar("SELECT failures FROM scans WHERE id=$1")
+        .bind(queued)
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!(failures, 2);
+
+    tick(&g.state).await?;
+    let status = g.get("/api/status").await?;
+    assert_eq!(status["id"], queued);
+    assert_eq!(status["state"], "failed");
+    assert!(
+        status["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("index row size") || error.contains("btree")),
+        "{status}"
+    );
+    let failures: i32 = sqlx::query_scalar("SELECT failures FROM scans WHERE id=$1")
+        .bind(queued)
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!(failures, 3);
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM scan_dirs WHERE scan_id=$1")
+        .bind(queued)
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!(remaining, 0);
+
+    fs::remove_dir_all(source.join("Ada").join(first_component))?;
+    g.rescan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    Ok(())
+}
+
+#[sqlx::test]
 async fn scan_status_reports_queued_and_offline_source(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     assert_eq!(g.get("/api/status").await?["state"], "done");
