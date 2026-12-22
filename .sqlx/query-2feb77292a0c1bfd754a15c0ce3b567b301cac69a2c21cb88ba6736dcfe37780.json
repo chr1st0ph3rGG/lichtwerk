@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO retired_previews(media_id,version,variant,file_suffix)\n         SELECT media_id,version,variant,file_suffix FROM cached_previews\n         WHERE media_id=$1 AND variant=$3 AND\n           ((version=$2 AND file_suffix<>$4) OR ($5 AND version<$2))\n         ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2feb77292a0c1bfd754a15c0ce3b567b301cac69a2c21cb88ba6736dcfe37780"
+}

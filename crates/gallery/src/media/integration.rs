@@ -1,14 +1,14 @@
 use super::{
-    Preview, Variant, evict, next, preview, preview_path, remove_expired_parts,
+    Format, Preview, Variant, evict, next, preview, preview_path, profiles, remove_expired_parts,
     remove_retired_previews, run_tool,
 };
 use crate::scan::integration::Gallery;
 use anyhow::Result;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{
     fs::{self, File, FileTimes},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -26,15 +26,15 @@ async fn gallery_with_empty_queue(db: PgPool) -> Result<Gallery> {
 async fn rebuild_retires_old_preview_files_for_the_worker(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     let id = g.id("2.jpg").await?;
-    let old = preview_path(&g.state, id, 1, Variant::Grid);
+    let old = preview_path(&g.state, id, 1, Variant::Grid, "1.webp");
     write_cached_file(&old)?;
-    preview(&g.state, id, 1, Variant::Grid).await?;
+    record_cache(&g, id, Variant::Grid, "1.webp").await?;
     crate::scan::queue_rebuild(&g.state.db)
         .await?
         .expect("queued rebuild");
     crate::scan::tick(&g.state).await?;
     assert_eq!(g.get("/api/status").await?["state"], "done");
-    let new = preview_path(&g.state, g.id("2.jpg").await?, 1, Variant::Grid);
+    let new = preview_path(&g.state, g.id("2.jpg").await?, 1, Variant::Grid, "1.webp");
     assert_ne!(new, old);
     write_cached_file(&new)?;
     remove_retired_previews(&g.state).await?;
@@ -47,15 +47,35 @@ async fn rebuild_retires_old_preview_files_for_the_worker(db: PgPool) -> Result<
     Ok(())
 }
 
-async fn published_jpeg(gallery: &Gallery, id: i64, variant: Variant) -> Result<()> {
-    let path = preview_path(&gallery.state, id, 1, variant);
+async fn published(
+    gallery: &Gallery,
+    id: i64,
+    variant: Variant,
+    format: Format,
+) -> Result<PathBuf> {
+    let Preview::Ready {
+        path,
+        current: true,
+    } = preview(&gallery.state, id, 1, variant).await?
+    else {
+        anyhow::bail!("Expected a published preview for {variant:?}");
+    };
     let bytes = fs::read(&path)?;
-    assert!(bytes.starts_with(&[0xff, 0xd8]));
-    assert!(bytes.ends_with(&[0xff, 0xd9]));
-    assert!(matches!(
-        preview(&gallery.state, id, 1, variant).await?,
-        Preview::Ready(found) if found == path
-    ));
+    assert_eq!(
+        path.extension().and_then(|value| value.to_str()),
+        Some(format.extension())
+    );
+    match format {
+        Format::Jpeg => {
+            assert!(bytes.starts_with(&[0xff, 0xd8]));
+            assert!(bytes.ends_with(&[0xff, 0xd9]));
+        }
+        Format::Webp => {
+            assert!(bytes.starts_with(b"RIFF"));
+            assert_eq!(bytes.get(8..12), Some(b"WEBP".as_slice()));
+        }
+        Format::Avif => assert_eq!(bytes.get(4..12), Some(b"ftypavif".as_slice())),
+    }
     let (cached_bytes, queued): (i64, bool) = sqlx::query_as(
         "SELECT bytes, EXISTS(
             SELECT 1 FROM previews WHERE media_id=$1 AND version=1 AND variant=$2
@@ -67,13 +87,10 @@ async fn published_jpeg(gallery: &Gallery, id: i64, variant: Variant) -> Result<
     .await?;
     assert_eq!(cached_bytes, i64::try_from(bytes.len())?);
     assert!(!queued);
-    Ok(())
+    Ok(path)
 }
 
-#[sqlx::test]
-async fn worker_renders_both_image_sizes(db: PgPool) -> Result<()> {
-    let g = gallery_with_empty_queue(db).await?;
-    let image = g.state.settings.source.join("Ada/Trip/2.jpg");
+async fn generate_photo(g: &Gallery) -> Result<()> {
     run_tool(
         Command::new("ffmpeg")
             .args([
@@ -89,14 +106,21 @@ async fn worker_renders_both_image_sizes(db: PgPool) -> Result<()> {
                 "1",
                 "-y",
             ])
-            .arg(image),
+            .arg(g.state.settings.source.join("Ada/Trip/2.jpg")),
     )
     .await?;
+    Ok(())
+}
+
+#[sqlx::test]
+async fn worker_renders_both_image_sizes(db: PgPool) -> Result<()> {
+    let g = gallery_with_empty_queue(db).await?;
+    generate_photo(&g).await?;
     let id = g.id("2.jpg").await?;
     for (variant, width) in [(Variant::Grid, "480"), (Variant::Large, "1600")] {
         preview(&g.state, id, 1, variant).await?;
         assert!(next(&g.state).await?);
-        published_jpeg(&g, id, variant).await?;
+        let path = published(&g, id, variant, Format::Webp).await?;
         let actual = run_tool(
             Command::new("ffprobe")
                 .args([
@@ -107,7 +131,7 @@ async fn worker_renders_both_image_sizes(db: PgPool) -> Result<()> {
                     "-of",
                     "csv=p=0",
                 ])
-                .arg(preview_path(&g.state, id, 1, variant)),
+                .arg(path),
         )
         .await?;
         assert_eq!(std::str::from_utf8(&actual)?.trim(), width);
@@ -117,8 +141,103 @@ async fn worker_renders_both_image_sizes(db: PgPool) -> Result<()> {
 }
 
 #[sqlx::test]
+async fn encoding_changes_replace_saved_thumbnails_and_regenerate_large_previews_on_demand(
+    db: PgPool,
+) -> Result<()> {
+    let g = gallery_with_empty_queue(db).await?;
+    generate_photo(&g).await?;
+    let id = g.id("2.jpg").await?;
+    let settings = "/api/preview-settings";
+    let initial = g.get(settings).await?;
+    assert_eq!(initial["grid"], json!({"format": "webp", "quality": 80}));
+    assert_eq!(initial["large"], json!({"format": "webp", "quality": 88}));
+    assert_eq!(initial["persistent_bytes"], 0);
+
+    let old = preview_path(&g.state, id, 1, Variant::Grid, "");
+    write_cached_file(&old)?;
+    record_cache(&g, id, Variant::Grid, "").await?;
+    let path = format!("/api/preview/{id}/1/grid");
+    let request = |url: &str, etag: Option<axum::http::HeaderValue>| {
+        let mut request = axum::http::Request::get(url).header("cookie", &g.cookie);
+        if let Some(etag) = etag {
+            request = request.header("if-none-match", etag);
+        }
+        request.body(axum::body::Body::empty())
+    };
+    assert_eq!(
+        g.request(request(&path, None)?).await?.headers()["content-type"],
+        "image/jpeg"
+    );
+
+    preview(&g.state, id, 1, Variant::Large).await?;
+    // The raster request above raised its priority. Render through both jobs.
+    assert!(next(&g.state).await?);
+    assert!(next(&g.state).await?);
+    let old_grid = published(&g, id, Variant::Grid, Format::Webp).await?;
+    let old_large = published(&g, id, Variant::Large, Format::Webp).await?;
+    let old_etag = g.request(request(&path, None)?).await?.headers()["etag"].clone();
+    assert_eq!(
+        g.request(request(&path, Some(old_etag.clone()))?)
+            .await?
+            .status(),
+        304
+    );
+
+    assert_eq!(
+        g.post(
+            settings,
+            json!({
+                "grid": {"format": "avif", "quality": 0},
+                "large": {"format": "jpeg", "quality": 88},
+            })
+        )
+        .await?
+        .status(),
+        400
+    );
+    let options = json!({
+        "grid": {"format": "jpeg", "quality": 85},
+        "large": {"format": "avif", "quality": 75},
+    });
+    assert_eq!(g.post(settings, options.clone()).await?.status(), 200);
+    let fallback = g.request(request(&path, Some(old_etag.clone()))?).await?;
+    assert_eq!(fallback.status(), 200);
+    assert_eq!(fallback.headers()["content-type"], "image/webp");
+    assert_eq!(fallback.headers()["cache-control"], "private, no-store");
+    assert!(old_grid.exists());
+    assert!(next(&g.state).await?);
+    let new_grid = published(&g, id, Variant::Grid, Format::Jpeg).await?;
+    let response = g.request(request(&path, Some(old_etag))?).await?;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "image/jpeg");
+    assert!(!next(&g.state).await?);
+
+    let large = format!("/api/preview/{id}/1/large");
+    assert_eq!(g.request(request(&large, None)?).await?.status(), 202);
+    assert!(next(&g.state).await?);
+    let new_large = published(&g, id, Variant::Large, Format::Avif).await?;
+    assert_eq!(
+        g.request(request(&large, None)?).await?.headers()["content-type"],
+        "image/avif"
+    );
+    assert_eq!(
+        g.get(settings).await?["persistent_bytes"],
+        fs::metadata(&new_grid)?.len()
+    );
+    assert_eq!(g.post(settings, options).await?.status(), 200);
+    assert!(!next(&g.state).await?);
+    remove_retired_previews(&g.state).await?;
+    assert!(!old.exists() && !old_grid.exists() && !old_large.exists());
+    assert!(new_grid.exists() && new_large.exists());
+    Ok(())
+}
+
+#[sqlx::test]
 async fn worker_extracts_video_poster_and_metadata(db: PgPool) -> Result<()> {
     let g = gallery_with_empty_queue(db).await?;
+    let mut settings = profiles::settings(&g.state).await?;
+    settings.grid.format = Format::Avif;
+    profiles::save(&g.state, &settings).await?;
     run_tool(
         Command::new("ffmpeg")
             .args([
@@ -142,7 +261,7 @@ async fn worker_extracts_video_poster_and_metadata(db: PgPool) -> Result<()> {
     let id = g.id("clip.mp4").await?;
     preview(&g.state, id, 1, Variant::Grid).await?;
     assert!(next(&g.state).await?);
-    published_jpeg(&g, id, Variant::Grid).await?;
+    published(&g, id, Variant::Grid, Format::Avif).await?;
     let metadata: Value = sqlx::query_scalar("SELECT video_metadata FROM media WHERE id=$1")
         .bind(id)
         .fetch_one(&g.state.db)
@@ -154,7 +273,7 @@ async fn worker_extracts_video_poster_and_metadata(db: PgPool) -> Result<()> {
 }
 
 #[sqlx::test]
-async fn video_hover_previews_are_three_separate_jpegs(db: PgPool) -> Result<()> {
+async fn video_hover_previews_are_three_separate_frames(db: PgPool) -> Result<()> {
     let g = gallery_with_empty_queue(db).await?;
     let input = g.state.settings.source.join("Ada/clip.mp4");
     run_tool(
@@ -185,8 +304,7 @@ async fn video_hover_previews_are_three_separate_jpegs(db: PgPool) -> Result<()>
             Preview::Pending
         ));
         assert!(next(&g.state).await?);
-        published_jpeg(&g, id, variant).await?;
-        frames.push(fs::read(preview_path(&g.state, id, 1, variant))?);
+        frames.push(fs::read(published(&g, id, variant, Format::Webp).await?)?);
     }
     assert_ne!(frames[0], frames[1]);
     assert_ne!(frames[1], frames[2]);
@@ -198,7 +316,7 @@ async fn video_hover_previews_are_three_separate_jpegs(db: PgPool) -> Result<()>
 async fn preview_failure_identifies_the_cache_directory(db: PgPool) -> Result<()> {
     let g = gallery_with_empty_queue(db).await?;
     let id = g.id("2.jpg").await?;
-    let output = preview_path(&g.state, id, 1, Variant::Grid);
+    let output = preview_path(&g.state, id, 1, Variant::Grid, "");
     let bucket = output.parent().expect("cache bucket");
     fs::create_dir_all(&g.state.settings.cache)?;
     // A file at the bucket path prevents directory creation for any test user.
@@ -248,7 +366,7 @@ async fn corrupt_media_retries_then_stops(db: PgPool) -> Result<()> {
         preview(&g.state, id, 1, Variant::Grid).await?,
         Preview::Failed
     ));
-    let path = preview_path(&g.state, id, 1, Variant::Grid);
+    let path = preview_path(&g.state, id, 1, Variant::Grid, "");
     assert_eq!(
         fs::read_dir(path.parent().expect("cache bucket"))?.count(),
         0
@@ -281,52 +399,79 @@ fn write_cached_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
+async fn record_cache(g: &Gallery, id: i64, variant: Variant, suffix: &str) -> Result<()> {
+    sqlx::query("INSERT INTO cached_previews(media_id,version,variant,bytes,file_suffix) VALUES($1,1,$2,4,$3)")
+        .bind(id)
+        .bind(variant)
+        .bind(suffix)
+        .execute(&g.state.db)
+        .await?;
+    Ok(())
+}
+
 #[sqlx::test]
-async fn eviction_removes_oldest_entries_until_within_limit(db: PgPool) -> Result<()> {
+async fn eviction_preserves_grid_and_video_posters(db: PgPool) -> Result<()> {
     let mut g = Gallery::new(db).await?;
     Arc::get_mut(&mut g.state.settings)
         .expect("fixture owns settings")
         .cache_bytes = 4;
     let id = g.id("2.jpg").await?;
-    let old = preview_path(&g.state, id, 1, Variant::Grid);
-    let recent = preview_path(&g.state, id, 1, Variant::Large);
-    let legacy = preview_path(&g.state, id, 2, Variant::Animated);
+    let old = preview_path(&g.state, id, 1, Variant::VideoMiddle, "");
+    let recent = preview_path(&g.state, id, 1, Variant::Large, "1.webp");
+    let legacy = preview_path(&g.state, id, 2, Variant::Animated, "");
+    let grid = preview_path(&g.state, id, 1, Variant::Grid, "1.webp");
+    let poster = preview_path(&g.state, id, 1, Variant::VideoStart, "1.webp");
     assert_eq!(
         legacy.extension().and_then(|value| value.to_str()),
         Some("webp")
     );
     write_cached_file(&legacy)?;
-    for (path, variant) in [(&old, Variant::Grid), (&recent, Variant::Large)] {
+    for (path, variant, suffix) in [
+        (&old, Variant::VideoMiddle, ""),
+        (&recent, Variant::Large, "1.webp"),
+        (&grid, Variant::Grid, "1.webp"),
+        (&poster, Variant::VideoStart, "1.webp"),
+    ] {
         write_cached_file(path)?;
-        preview(&g.state, id, 1, variant).await?;
+        record_cache(&g, id, variant, suffix).await?;
     }
     // A stale row whose file is already gone must still count toward eviction.
     sqlx::query(
         "INSERT INTO cached_previews(media_id,version,variant,bytes,touched)
-         VALUES($1,2,'grid',4,now()-interval '2 hours'),
+         VALUES($1,2,'large',4,now()-interval '2 hours'),
                ($1,2,'animated',4,now()-interval '3 hours')",
     )
     .bind(id)
     .execute(&g.state.db)
     .await?;
-    sqlx::query("UPDATE cached_previews SET touched=now()-interval '1 hour' WHERE media_id=$1 AND version=1 AND variant='grid'")
+    sqlx::query("UPDATE cached_previews SET touched=now()-interval '1 hour' WHERE media_id=$1 AND version=1 AND variant<>'large'")
         .bind(id).execute(&g.state.db).await?;
     evict(&g.state).await?;
     assert!(!old.exists());
     assert!(!legacy.exists());
+    assert!(grid.exists());
+    assert!(poster.exists());
     assert_eq!(fs::read(recent)?, b"jpeg");
-    let rows: Vec<(i64, Variant)> = sqlx::query_as("SELECT version,variant FROM cached_previews")
-        .fetch_all(&g.state.db)
-        .await?;
-    assert_eq!(rows, vec![(1, Variant::Large)]);
+    let rows: Vec<(i64, Variant)> =
+        sqlx::query_as("SELECT version,variant FROM cached_previews ORDER BY variant")
+            .fetch_all(&g.state.db)
+            .await?;
+    assert_eq!(
+        rows,
+        vec![
+            (1, Variant::Grid),
+            (1, Variant::Large),
+            (1, Variant::VideoStart)
+        ]
+    );
     Ok(())
 }
 
 #[sqlx::test]
 async fn cleanup_preserves_fresh_parts_and_published_previews(db: PgPool) -> Result<()> {
     let g = gallery_with_empty_queue(db).await?;
-    let path = preview_path(&g.state, g.id("2.jpg").await?, 1, Variant::Grid);
-    let expired = path.with_extension("expired.part.jpg");
+    let path = preview_path(&g.state, g.id("2.jpg").await?, 1, Variant::Grid, "1.webp");
+    let expired = path.with_extension("expired.part.avif");
     let fresh = path.with_extension("fresh.part.jpg");
     for file in [&path, &expired, &fresh] {
         write_cached_file(file)?;

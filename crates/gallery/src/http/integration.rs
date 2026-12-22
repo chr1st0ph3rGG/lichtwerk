@@ -594,7 +594,8 @@ async fn preview_requests_reuse_jobs_and_cached_bytes(db: PgPool) -> Result<()> 
     let path = format!("/api/preview/{id}/1/grid");
     for status in [202, 202, 200] {
         if status == 200 {
-            let cache = crate::media::preview_path(&g.state, id, 1, crate::media::Variant::Grid);
+            let cache =
+                crate::media::preview_path(&g.state, id, 1, crate::media::Variant::Grid, "");
             fs::create_dir_all(cache.parent().expect("cache directory"))?;
             fs::write(cache, b"preview")?;
         }

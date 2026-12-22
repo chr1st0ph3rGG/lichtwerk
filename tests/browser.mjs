@@ -26,7 +26,17 @@ try {
   const order = await page.locator('.media-card').evaluateAll(cards => cards.map(card => card.getAttribute('aria-label').slice(5)));
   const directIndex = order.indexOf('direct.jpg');
   const direction = directIndex < order.length - 1 ? 1 : -1;
+  await page.getByRole('button', { name: 'Open settings' }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  const largePreviews = settings.getByRole('group', { name: 'Large photo previews' });
+  await largePreviews.getByLabel('Format').selectOption('avif');
+  await settings.getByRole('button', { name: 'Save preview settings' }).click();
+  await settings.getByRole('status').filter({ hasText: 'Preview settings saved' }).waitFor();
+  await settings.getByRole('button', { name: 'Close', exact: true }).click();
+  const largePreview = page.waitForResponse(response => response.url().endsWith('/large')
+    && response.status() === 200 && response.headers()['content-type'] === 'image/avif');
   await page.getByRole('button', { name: 'Open direct.jpg' }).click();
+  await largePreview;
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('heading', { name: 'direct', exact: true }).waitFor();
   await dialog.getByRole('button', { name: 'Add tag', exact: true }).click();

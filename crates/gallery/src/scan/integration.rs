@@ -1171,7 +1171,7 @@ end}
         tag_media::automatic_cover(&g.state, tag).await?,
         Some((chosen, 1))
     );
-    let cache = crate::media::preview_path(&g.state, chosen, 1, crate::media::Variant::Grid);
+    let cache = crate::media::preview_path(&g.state, chosen, 1, crate::media::Variant::Grid, "");
     fs::create_dir_all(cache.parent().expect("cache path"))?;
     fs::write(cache, b"catalog preview")?;
     let url = format!("/api/tags/{tag}/cover");

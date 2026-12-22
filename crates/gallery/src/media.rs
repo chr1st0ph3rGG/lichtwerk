@@ -1,6 +1,9 @@
+pub mod profiles;
 mod types;
 
 pub use types::{MediaKind, Variant};
+
+use profiles::{Format, Profile};
 
 use crate::{State, scan};
 use anyhow::{Context, Result, ensure};
@@ -42,12 +45,14 @@ struct Cached {
     version: i64,
     variant: Variant,
     bytes: i64,
+    file_suffix: String,
 }
 
 struct RetiredPreview {
     media_id: i64,
     version: i64,
     variant: Variant,
+    file_suffix: String,
 }
 
 pub async fn source(state: &State, id: i64) -> sqlx::Result<Option<Source>> {
@@ -60,39 +65,60 @@ pub async fn source(state: &State, id: i64) -> sqlx::Result<Option<Source>> {
     .await
 }
 
-pub fn preview_path(state: &State, id: i64, version: i64, variant: Variant) -> PathBuf {
+pub fn preview_path(
+    state: &State,
+    id: i64,
+    version: i64,
+    variant: Variant,
+    suffix: &str,
+) -> PathBuf {
+    let suffix = if suffix.is_empty() {
+        variant.legacy_extension()
+    } else {
+        suffix
+    };
     state
         .settings
         .cache
         .join((id / 1000).to_string())
-        .join(format!(
-            "{id}-{version}-{}.{}",
-            variant.as_str(),
-            variant.extension()
-        ))
+        .join(format!("{id}-{version}-{}.{suffix}", variant.as_str()))
 }
 
 pub enum Preview {
-    Ready(PathBuf),
+    Ready { path: PathBuf, current: bool },
     Pending,
     Failed,
 }
 
 pub async fn preview(state: &State, id: i64, version: i64, variant: Variant) -> Result<Preview> {
-    let path = preview_path(state, id, version, variant);
-    if let Ok(metadata) = fs::metadata(&path).await {
+    let cached = sqlx::query!(
+        "SELECT p.revision,p.format AS \"format: Format\",COALESCE(c.file_suffix,'') AS \"file_suffix!\"
+         FROM preview_profiles p LEFT JOIN cached_previews c
+           ON c.media_id=$1 AND c.version=$2 AND c.variant=$3
+         WHERE p.name=$4",
+        id,
+        version,
+        variant as _,
+        variant.profile()
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let path = preview_path(state, id, version, variant, &cached.file_suffix);
+    let current = cached.file_suffix == profiles::file_suffix(cached.revision, cached.format);
+    let ready = (current || variant.persistent()) && fs::metadata(&path).await.is_ok();
+    if ready && !variant.persistent() {
         sqlx::query!(
-            "INSERT INTO cached_previews(media_id,version,variant,bytes) VALUES($1,$2,$3,$4)
-             ON CONFLICT(media_id,version,variant) DO UPDATE SET touched=now()
-             WHERE cached_previews.touched<now()-interval '10 minutes'",
+            "UPDATE cached_previews SET touched=now() WHERE media_id=$1 AND version=$2 AND variant=$3
+             AND touched<now()-interval '10 minutes'",
             id,
             version,
-            variant as _,
-            i64::try_from(metadata.len())?
+            variant as _
         )
         .execute(&state.db)
         .await?;
-        return Ok(Preview::Ready(path));
+    }
+    if ready && current {
+        return Ok(Preview::Ready { path, current });
     }
     let attempts: i16 = sqlx::query_scalar!(
         "WITH raised AS (
@@ -108,7 +134,9 @@ pub async fn preview(state: &State, id: i64, version: i64, variant: Variant) -> 
     )
     .fetch_one(&state.db)
     .await?;
-    Ok(if attempts >= 3 {
+    Ok(if ready {
+        Preview::Ready { path, current }
+    } else if attempts >= 3 {
         Preview::Failed
     } else {
         Preview::Pending
@@ -250,37 +278,27 @@ async fn next(state: &State) -> Result<bool> {
     .fetch_optional(&state.db)
     .await?;
     let Some(job) = job else { return Ok(false) };
-    let output = preview_path(state, job.media_id, job.version, job.variant);
-    let temporary = output.with_extension(format!("{lease}.part.{}", job.variant.extension()));
+    let profile = profiles::profile(&state.db, job.variant.profile()).await?;
+    let suffix = profile.file_suffix();
+    let output = preview_path(state, job.media_id, job.version, job.variant, &suffix);
+    let temporary = output.with_extension(format!("{lease}.part.{}", profile.format.extension()));
     let result = async {
         scan::check_media_source_live(state, &job.path).await?;
-        let metadata = render(state, &job, &temporary).await?;
+        let metadata = render(state, &job, &profile, &temporary).await?;
         scan::check_media_source_live(state, &job.path).await?;
         Ok::<_, anyhow::Error>(metadata)
     }
     .await;
-    if let Err(error) = &result {
+    let online = if result.is_err() {
         let _ = fs::remove_file(&temporary).await;
-        let online = scan::check_media_source_live(state, &job.path)
+        scan::check_media_source_live(state, &job.path)
             .await
-            .is_ok();
-        sqlx::query!(
-            "UPDATE previews SET attempts=attempts+$5,error=$6,lease=NULL,
-             next_at=now()+make_interval(secs=>$7) WHERE media_id=$1 AND version=$2 AND variant=$3 AND lease=$4",
-            job.media_id,
-            job.version,
-            job.variant as _,
-            &lease,
-            i16::from(online),
-            format!("{error:#}").chars().take(500).collect::<String>(),
-            f64::from(15 * (job.attempts + 1))
-        )
-        .execute(&state.db)
-        .await?;
-        return Ok(true);
-    }
+            .is_ok()
+    } else {
+        true
+    };
 
-    if let Ok(Some(metadata)) = result {
+    if let Ok(Some(metadata)) = &result {
         sqlx::query!(
             "UPDATE media SET video_metadata=$3 WHERE id=$1 AND version=$2",
             job.media_id,
@@ -292,6 +310,12 @@ async fn next(state: &State) -> Result<bool> {
     }
 
     let mut transaction = state.db.begin().await?;
+    let revision = sqlx::query_scalar!(
+        "SELECT revision FROM preview_profiles WHERE name=$1 FOR SHARE",
+        job.variant.profile()
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
     let locked: Option<bool> = sqlx::query_scalar!(
         "SELECT true AS \"locked!\" FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3 AND lease=$4 FOR UPDATE",
         job.media_id,
@@ -305,25 +329,78 @@ async fn next(state: &State) -> Result<bool> {
         let _ = fs::remove_file(&temporary).await;
         return Ok(true);
     }
+    if revision != profile.revision || result.is_err() {
+        let (attempts, error, delay) = match result {
+            Err(error) if revision == profile.revision => (
+                job.attempts + i16::from(online),
+                Some(format!("{error:#}").chars().take(500).collect::<String>()),
+                f64::from(15 * (job.attempts + 1)),
+            ),
+            _ => (0, None, 0.0),
+        };
+        sqlx::query!(
+            "UPDATE previews SET attempts=$4,error=$5,lease=NULL,next_at=now()+make_interval(secs=>$6)
+             WHERE media_id=$1 AND version=$2 AND variant=$3",
+            job.media_id,
+            job.version,
+            job.variant as _,
+            attempts,
+            error,
+            delay
+        )
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        let _ = fs::remove_file(&temporary).await;
+        return Ok(true);
+    }
+
     let bytes = i64::try_from(
         fs::metadata(&temporary)
             .await
             .with_context(|| format!("Could not read temporary preview {}", temporary.display()))?
             .len(),
     )?;
-    fs::rename(&temporary, &output)
-        .await
-        .with_context(|| format!("Could not publish preview {}", output.display()))?;
     sqlx::query!(
-        "INSERT INTO cached_previews(media_id,version,variant,bytes) VALUES($1,$2,$3,$4)
-         ON CONFLICT(media_id,version,variant) DO UPDATE SET bytes=excluded.bytes,touched=now()",
+        "INSERT INTO retired_previews(media_id,version,variant,file_suffix)
+         SELECT media_id,version,variant,file_suffix FROM cached_previews
+         WHERE media_id=$1 AND variant=$3 AND
+           ((version=$2 AND file_suffix<>$4) OR ($5 AND version<$2))
+         ON CONFLICT DO NOTHING",
         job.media_id,
         job.version,
         job.variant as _,
-        bytes
+        &suffix,
+        job.variant.persistent()
     )
     .execute(&mut *transaction)
     .await?;
+    if job.variant.persistent() {
+        sqlx::query!(
+            "DELETE FROM cached_previews WHERE media_id=$1 AND version<$2 AND variant=$3",
+            job.media_id,
+            job.version,
+            job.variant as _
+        )
+        .execute(&mut *transaction)
+        .await?;
+    }
+    sqlx::query!(
+        "INSERT INTO cached_previews(media_id,version,variant,bytes,file_suffix)
+         VALUES($1,$2,$3,$4,$5)
+         ON CONFLICT(media_id,version,variant) DO UPDATE
+         SET bytes=excluded.bytes,file_suffix=excluded.file_suffix,touched=now()",
+        job.media_id,
+        job.version,
+        job.variant as _,
+        bytes,
+        &suffix
+    )
+    .execute(&mut *transaction)
+    .await?;
+    fs::rename(&temporary, &output)
+        .await
+        .with_context(|| format!("Could not publish preview {}", output.display()))?;
     sqlx::query!(
         "DELETE FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3",
         job.media_id,
@@ -336,7 +413,12 @@ async fn next(state: &State) -> Result<bool> {
     Ok(true)
 }
 
-async fn render(state: &State, job: &Job, output: &Path) -> Result<Option<serde_json::Value>> {
+async fn render(
+    state: &State,
+    job: &Job,
+    profile: &Profile,
+    output: &Path,
+) -> Result<Option<serde_json::Value>> {
     let input = scan::open_original(state, &job.path)
         .await
         .with_context(|| format!("Could not access original {}", job.path))?;
@@ -354,11 +436,13 @@ async fn render(state: &State, job: &Job, output: &Path) -> Result<Option<serde_
             } else {
                 "480"
             };
+            let mut destination = output.as_os_str().to_os_string();
+            destination.push(format!("[Q={},strip]", profile.quality));
             run_media_tool(
                 Command::new("vipsthumbnail")
                     .env("VIPS_CONCURRENCY", "1")
                     .args(["--size", pixels, "--output"])
-                    .arg(output)
+                    .arg(destination)
                     .arg(TOOL_INPUT),
                 &input,
             )
@@ -373,39 +457,70 @@ async fn render(state: &State, job: &Job, output: &Path) -> Result<Option<serde_
                 .video_frame_index()
                 .zip(metadata.as_ref().and_then(video_duration))
                 .map_or(0.0, |(frame, duration)| video_sample_times(duration)[frame]);
-            render_video_frame(&input, output, seconds).await?;
+            render_video_frame(&input, profile, output, seconds).await?;
             if seconds > 0.0 && !fs::metadata(output).await.is_ok_and(|file| file.len() > 0) {
                 // Some containers report a longer duration than the video track.
-                render_video_frame(&input, output, 0.0).await?;
+                render_video_frame(&input, profile, output, 0.0).await?;
             }
             Ok(metadata)
         }
     }
 }
 
-async fn render_video_frame(input: &File, output: &Path, seconds: f64) -> Result<()> {
-    run_media_tool(
-        Command::new("ffmpeg")
-            .args(["-nostdin", "-v", "error", "-ss"])
-            .arg(format!("{seconds:.6}"))
-            .args(["-threads", "1", "-i"])
-            .arg(TOOL_INPUT)
-            .args([
-                "-map",
-                "0:v:0",
-                "-frames:v",
-                "1",
-                "-vf",
-                "scale=480:480:force_original_aspect_ratio=decrease",
-                "-threads",
-                "1",
-                "-y",
-            ])
-            .arg(output),
-        input,
-    )
-    .await
-    .context("Could not render video preview")?;
+async fn render_video_frame(
+    input: &File,
+    profile: &Profile,
+    output: &Path,
+    seconds: f64,
+) -> Result<()> {
+    let mut command = Command::new("ffmpeg");
+    command
+        .args(["-nostdin", "-v", "error", "-ss"])
+        .arg(format!("{seconds:.6}"))
+        .args(["-threads", "1", "-i"])
+        .arg(TOOL_INPUT)
+        .args([
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=480:480:force_original_aspect_ratio=decrease",
+        ]);
+    match profile.format {
+        Format::Jpeg => {
+            let scale = 2 + (100 - profile.quality) * 29 / 99;
+            command
+                .args(["-c:v", "mjpeg", "-q:v"])
+                .arg(scale.to_string());
+        }
+        Format::Webp => {
+            command
+                .args(["-c:v", "libwebp", "-quality"])
+                .arg(profile.quality.to_string());
+        }
+        Format::Avif => {
+            let crf = (100 - profile.quality) * 63 / 99;
+            command
+                .args([
+                    "-c:v",
+                    "libaom-av1",
+                    "-still-picture",
+                    "1",
+                    "-cpu-used",
+                    "6",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-b:v",
+                    "0",
+                    "-crf",
+                ])
+                .arg(crf.to_string());
+        }
+    }
+    run_media_tool(command.args(["-threads", "1", "-y"]).arg(output), input)
+        .await
+        .context("Could not render video preview")?;
     Ok(())
 }
 
@@ -499,7 +614,9 @@ async fn remove_expired_parts(state: &State) -> Result<()> {
         while let Some(file) = files.next_entry().await? {
             let name = file.file_name();
             let name = name.to_string_lossy();
-            if (name.ends_with(".part.jpg") || name.ends_with(".part.webp"))
+            if [".part.jpg", ".part.webp", ".part.avif"]
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
                 && file
                     .metadata()
                     .await
@@ -517,8 +634,14 @@ async fn remove_expired_parts(state: &State) -> Result<()> {
     Ok(())
 }
 
-async fn remove_preview_file(state: &State, id: i64, version: i64, variant: Variant) -> Result<()> {
-    match fs::remove_file(preview_path(state, id, version, variant)).await {
+async fn remove_preview_file(
+    state: &State,
+    id: i64,
+    version: i64,
+    variant: Variant,
+    suffix: &str,
+) -> Result<()> {
+    match fs::remove_file(preview_path(state, id, version, variant, suffix)).await {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
@@ -530,8 +653,8 @@ async fn remove_retired_previews(state: &State) -> Result<()> {
         let mut tx = state.db.begin().await?;
         let retired = sqlx::query_as!(
             RetiredPreview,
-            "SELECT media_id,version,variant AS \"variant: _\" FROM retired_previews
-             ORDER BY media_id,version,variant LIMIT 128 FOR UPDATE SKIP LOCKED"
+            "SELECT media_id,version,variant AS \"variant: _\",file_suffix FROM retired_previews
+             ORDER BY media_id,version,variant,file_suffix LIMIT 128 FOR UPDATE SKIP LOCKED"
         )
         .fetch_all(&mut *tx)
         .await?;
@@ -539,12 +662,20 @@ async fn remove_retired_previews(state: &State) -> Result<()> {
             return Ok(());
         }
         for item in retired {
-            remove_preview_file(state, item.media_id, item.version, item.variant).await?;
-            sqlx::query!(
-                "DELETE FROM retired_previews WHERE media_id=$1 AND version=$2 AND variant=$3",
+            remove_preview_file(
+                state,
                 item.media_id,
                 item.version,
-                item.variant as _
+                item.variant,
+                &item.file_suffix,
+            )
+            .await?;
+            sqlx::query!(
+                "DELETE FROM retired_previews WHERE media_id=$1 AND version=$2 AND variant=$3 AND file_suffix=$4",
+                item.media_id,
+                item.version,
+                item.variant as _,
+                item.file_suffix
             )
             .execute(&mut *tx)
             .await?;
@@ -563,7 +694,8 @@ async fn evict(state: &State) -> Result<()> {
         return Ok(());
     }
     let mut total: i64 = sqlx::query_scalar!(
-        "SELECT COALESCE(sum(bytes),0)::bigint AS \"total!\" FROM cached_previews"
+        "SELECT COALESCE(sum(bytes),0)::bigint AS \"total!\" FROM cached_previews
+         WHERE variant NOT IN ('grid','video-start')"
     )
     .fetch_one(&mut *transaction)
     .await?;
@@ -571,7 +703,8 @@ async fn evict(state: &State) -> Result<()> {
     while total > limit {
         let batch: Vec<Cached> = sqlx::query_as!(
             Cached,
-            "SELECT media_id,version,variant AS \"variant: _\",bytes FROM cached_previews ORDER BY touched LIMIT 128 FOR UPDATE SKIP LOCKED"
+            "SELECT media_id,version,variant AS \"variant: _\",bytes,file_suffix FROM cached_previews
+             WHERE variant NOT IN ('grid','video-start') ORDER BY touched LIMIT 128 FOR UPDATE SKIP LOCKED"
         )
         .fetch_all(&mut *transaction)
         .await?;
@@ -579,7 +712,14 @@ async fn evict(state: &State) -> Result<()> {
             break;
         }
         for item in batch {
-            remove_preview_file(state, item.media_id, item.version, item.variant).await?;
+            remove_preview_file(
+                state,
+                item.media_id,
+                item.version,
+                item.variant,
+                &item.file_suffix,
+            )
+            .await?;
             sqlx::query!(
                 "DELETE FROM cached_previews WHERE media_id=$1 AND version=$2 AND variant=$3",
                 item.media_id,

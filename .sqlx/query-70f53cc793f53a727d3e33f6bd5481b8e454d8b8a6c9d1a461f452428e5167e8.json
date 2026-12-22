@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE previews SET attempts=0,next_at=now(),error=NULL,lease=NULL\n             WHERE ($1 AND variant IN ('grid','video-start','video-middle','video-end'))\n                OR ($2 AND variant='large')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "70f53cc793f53a727d3e33f6bd5481b8e454d8b8a6c9d1a461f452428e5167e8"
+}

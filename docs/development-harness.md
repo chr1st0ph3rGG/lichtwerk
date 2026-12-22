@@ -27,7 +27,7 @@ The `main` branch requires a pull request before merging, including for administ
 
 - Rust 1.93 with `rustfmt` and `clippy`, plus Node.js 22 and npm. These major versions match the Docker build.
 - PostgreSQL 17 server tools (`initdb`, `pg_ctl`, `postgres`) and the `pg_trgm` extension. The scale profile also needs `psql`.
-- Python 3.8 or newer, Bash, curl, FFmpeg with `libx264`, ffprobe, `vipsthumbnail` from libvips tools, and Chromium.
+- Python 3.8 or newer, Bash, curl, FFmpeg with `libx264`, `libwebp`, and `libaom-av1`, ffprobe, `vipsthumbnail` from libvips tools with AVIF encoding (Debian's `libheif-plugin-aomenc`), and Chromium.
 - Linux with procfs mounted at `/proc` and a non-root user for the native PostgreSQL cluster. Choose unused loopback ports for parallel runs.
 
 ## Run locally or in CI

@@ -244,8 +244,8 @@ async fn reset_catalog(connection: &mut PgConnection) -> sqlx::Result<()> {
     .execute(&mut *connection)
     .await?;
     sqlx::query!(
-        "INSERT INTO retired_previews (media_id,version,variant)
-         SELECT media_id,version,variant FROM cached_previews
+        "INSERT INTO retired_previews (media_id,version,variant,file_suffix)
+         SELECT media_id,version,variant,file_suffix FROM cached_previews
          ON CONFLICT DO NOTHING"
     )
     .execute(&mut *connection)

@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(sum(bytes),0)::bigint AS \"bytes!\" FROM cached_previews\n         WHERE variant IN ('grid', 'video-start')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "bytes!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "52ab115b22ba0bcc9d79cc63c11b4a86ad9849ce9d11cb258554bb47bf711524"
+}
