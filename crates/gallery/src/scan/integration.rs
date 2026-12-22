@@ -606,7 +606,7 @@ return {
     );
     install_tag_script(
         &mut g,
-        "return {api_version = 1, tags_for_media = function() return {} end}",
+        "return {api_version = 1, tags_for_media = function() return {'general::Other'} end}",
     )?;
     g.rescan().await?;
     assert_eq!(g.get("/api/status").await?["state"], "done");
@@ -626,6 +626,96 @@ return {
             .expect("album")
             .len(),
         2
+    );
+    Ok(())
+}
+
+#[sqlx::test]
+async fn empty_lua_result_skips_files_and_removes_existing_assignments(db: PgPool) -> Result<()> {
+    let mut g = Gallery::new(db).await?;
+    let skipped_id = g.id("clip.mp4").await?;
+    let manual = catalog::create_tag(&g.state, "theme", "Manual").await?.id;
+    assert_eq!(
+        g.post(
+            &format!("/api/asset/{skipped_id}/label"),
+            json!({"tag_id": manual})
+        )
+        .await?
+        .status(),
+        200
+    );
+    fs::create_dir_all(g.state.settings.source.join("New/Album"))?;
+    fs::write(
+        g.state.settings.source.join("New/Album/01.jpg"),
+        b"0123456789",
+    )?;
+
+    fs::write(
+        g.root.join("first.lua"),
+        r#"
+return {api_version=1,tags_for_media=function(media)
+    if media.name == "2.jpg" then return {"rank::First"} end
+    return {}
+end}
+"#,
+    )?;
+    fs::write(
+        g.root.join("second.lua"),
+        r#"
+return {api_version=1,tags_for_media=function(media)
+    if media.name == "10.jpg" then return {"rank::Second"} end
+    return {}
+end}
+"#,
+    )?;
+    install_plugin_config(&mut g, &["first.lua", "second.lua"])?;
+    g.rescan().await?;
+    let status = g.get("/api/status").await?;
+    assert_eq!(status["state"], "done", "{status}");
+
+    let media = g.get("/api/media").await?;
+    let items = media["items"].as_array().expect("media items");
+    let mut names: Vec<_> = items
+        .iter()
+        .map(|item| item["name"].as_str().expect("media name"))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["10.jpg", "2.jpg"]);
+
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM media WHERE id=$1")
+        .bind(skipped_id)
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!(count, 0);
+    let assignments: i64 = sqlx::query_scalar("SELECT count(*) FROM media_tags WHERE media_id=$1")
+        .bind(skipped_id)
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!(assignments, 0);
+    let new_people: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tags WHERE namespace='person' AND name='New'")
+            .fetch_one(&g.state.db)
+            .await?;
+    assert_eq!(new_people, 0);
+
+    // A tag from any plugin keeps the file; the combined result must not be empty.
+    let first = g.get("/api/options?q=rank%3A%3AFirst").await?["tags"][0]["id"]
+        .as_i64()
+        .expect("first tag ID");
+    let second = g.get("/api/options?q=rank%3A%3ASecond").await?["tags"][0]["id"]
+        .as_i64()
+        .expect("second tag ID");
+    assert_eq!(
+        g.get(&format!("/api/media?tags={first}")).await?["items"][0]["name"],
+        "2.jpg"
+    );
+    assert_eq!(
+        g.get(&format!("/api/media?tags={second}")).await?["items"][0]["name"],
+        "10.jpg"
+    );
+    assert_eq!(
+        g.get(&format!("/api/media?tags={first},{second}")).await?["items"],
+        json!([])
     );
     Ok(())
 }
@@ -1005,7 +1095,7 @@ return {api_version=1,tags_for_media=function(media)
     if media.name == "50%_off.jpg" then
         return {{name="theme::Ordered",image="Ada/Trip/10.jpg"}}
     end
-    return {}
+    return {"general::Fallback"}
 end}
 "#,
     )?;
@@ -1016,7 +1106,7 @@ return {api_version=1,tags_for_media=function(media)
     if #media.tags == 1 and media.tags[1]:lower() == "rank::first" then
         return {{name="theme::Ordered",image=media.path}, "rank::Second"}
     end
-    return {}
+    return {"general::Fallback"}
 end}
 "#,
     )?;

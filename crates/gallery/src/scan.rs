@@ -321,6 +321,32 @@ pub(crate) struct FileEntry {
     lua_tags: Option<Vec<Tag>>,
 }
 
+struct Batch {
+    files: Vec<FileEntry>,
+    directories: Vec<String>,
+    skipped: Vec<String>,
+}
+
+impl Batch {
+    fn new() -> Self {
+        Self {
+            files: Vec::with_capacity(BATCH),
+            directories: Vec::with_capacity(BATCH),
+            skipped: Vec::with_capacity(BATCH),
+        }
+    }
+
+    fn full(&self) -> bool {
+        self.files.len() == BATCH || self.directories.len() == BATCH || self.skipped.len() == BATCH
+    }
+
+    fn clear(&mut self) {
+        self.files.clear();
+        self.directories.clear();
+        self.skipped.clear();
+    }
+}
+
 pub fn kind(name: &str) -> Option<MediaKind> {
     let extension = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
     match extension.as_str() {
@@ -385,14 +411,13 @@ async fn flush_batch(
     path: &str,
     mounted_roots: bool,
     identity: &mut Option<(Option<i64>, Option<i64>)>,
-    files: &[FileEntry],
-    directories: &[String],
+    batch: &Batch,
 ) -> Result<()> {
-    if !files.is_empty() && identity.is_none() {
+    if !batch.files.is_empty() && identity.is_none() {
         *identity = Some(classify(connection, path, mounted_roots).await?);
     }
     let (person, album) = identity.unwrap_or((None, None));
-    flush(connection, scan, person, album, files, directories).await
+    flush(connection, scan, person, album, batch).await
 }
 
 async fn visit(
@@ -423,8 +448,7 @@ async fn visit(
             return Ok(());
         }
     };
-    let mut files = Vec::with_capacity(BATCH);
-    let mut directories = Vec::with_capacity(BATCH);
+    let mut batch = Batch::new();
     let mut identity: Option<(Option<i64>, Option<i64>)> = None;
     let mut count = 0i64;
 
@@ -465,7 +489,7 @@ async fn visit(
             continue;
         }
         if entry_type.is_dir() {
-            directories.push(relative);
+            batch.directories.push(relative);
         } else if let Some(kind) = kind(&name) {
             let metadata = match entry.metadata().await {
                 Ok(metadata) => metadata,
@@ -498,41 +522,26 @@ async fn visit(
                 ),
                 None => None,
             };
-            files.push(FileEntry {
-                path: relative,
-                name,
-                kind,
-                bytes: i64::try_from(metadata.len())?,
-                modified: i64::try_from(nanos)?,
-                lua_tags,
-            });
-            count += 1;
+            if lua_tags.as_ref().is_some_and(Vec::is_empty) {
+                batch.skipped.push(relative);
+            } else {
+                batch.files.push(FileEntry {
+                    path: relative,
+                    name,
+                    kind,
+                    bytes: i64::try_from(metadata.len())?,
+                    modified: i64::try_from(nanos)?,
+                    lua_tags,
+                });
+                count += 1;
+            }
         }
-        if files.len() == BATCH || directories.len() == BATCH {
-            flush_batch(
-                connection,
-                id,
-                path,
-                mounted_roots,
-                &mut identity,
-                &files,
-                &directories,
-            )
-            .await?;
-            files.clear();
-            directories.clear();
+        if batch.full() {
+            flush_batch(connection, id, path, mounted_roots, &mut identity, &batch).await?;
+            batch.clear();
         }
     }
-    flush_batch(
-        connection,
-        id,
-        path,
-        mounted_roots,
-        &mut identity,
-        &files,
-        &directories,
-    )
-    .await?;
+    flush_batch(connection, id, path, mounted_roots, &mut identity, &batch).await?;
     sqlx::query!(
         "WITH removed AS (DELETE FROM scan_dirs WHERE scan_id=$1 AND path=$2 RETURNING scan_id)
          UPDATE scans SET files=files+$3,directories=directories+1 WHERE id IN (SELECT scan_id FROM removed)",
@@ -620,24 +629,29 @@ async fn flush(
     scan: i64,
     person: Option<i64>,
     album: Option<i64>,
-    files: &[FileEntry],
-    directories: &[String],
+    batch: &Batch,
 ) -> Result<()> {
-    if !directories.is_empty() {
+    if !batch.skipped.is_empty() {
+        sqlx::query("DELETE FROM media WHERE path=ANY($1)")
+            .bind(&batch.skipped)
+            .execute(&mut *connection)
+            .await?;
+    }
+    if !batch.directories.is_empty() {
         sqlx::query!(
             "INSERT INTO scan_dirs SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING",
             scan,
-            directories
+            &batch.directories
         )
         .execute(&mut *connection)
         .await?;
     }
-    if files.is_empty() {
+    if batch.files.is_empty() {
         return Ok(());
     }
-    media::reconcile_scan_batch(connection, scan, person, album, files).await?;
-    if files[0].lua_tags.is_some() {
-        apply_lua_tags(connection, scan, files).await?;
+    media::reconcile_scan_batch(connection, scan, person, album, &batch.files).await?;
+    if batch.files[0].lua_tags.is_some() {
+        apply_lua_tags(connection, scan, &batch.files).await?;
     }
     Ok(())
 }
