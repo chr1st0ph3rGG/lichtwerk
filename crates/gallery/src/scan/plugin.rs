@@ -45,14 +45,10 @@ pub(super) struct Tag {
 }
 
 impl TagScripts {
-    pub(super) async fn load(
-        config: Option<&Path>,
-        legacy: Option<&Path>,
-        root: &Path,
-    ) -> Result<Self> {
+    pub(super) async fn load(config: Option<&Path>, root: &Path) -> Result<Self> {
         let paths = match config {
             Some(path) => config_paths(path).await?,
-            None => legacy.into_iter().map(Path::to_owned).collect(),
+            None => Vec::new(),
         };
         let mut scripts = Vec::with_capacity(paths.len());
         let mut digest = Sha256::new();
@@ -143,10 +139,7 @@ async fn config_paths(path: &Path) -> Result<Vec<PathBuf>> {
 }
 
 async fn read_script(path: &Path) -> Result<Vec<u8>> {
-    ensure!(
-        path.is_absolute(),
-        "GALLERY_TAG_SCRIPT must be an absolute path"
-    );
+    ensure!(path.is_absolute(), "Scan plugin paths must be absolute");
     let mut source = Vec::new();
     File::open(path)
         .await

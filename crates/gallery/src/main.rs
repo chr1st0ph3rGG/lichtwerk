@@ -31,7 +31,6 @@ struct Settings {
     password: Option<PasswordHashString>,
     secure_cookie: bool,
     scan_interval: Duration,
-    tag_script: Option<PathBuf>,
     scan_plugins_config: Option<PathBuf>,
     scan_excludes: Vec<String>,
     preview_overrides: media::profiles::EnvOverrides,
@@ -98,10 +97,6 @@ async fn start(role: &str, read: impl Fn(&str) -> Result<String, env::VarError>)
                     .parse()
                     .context("GALLERY_SCAN_SECONDS must be a non-negative integer in seconds")?,
             ),
-            tag_script: read("GALLERY_TAG_SCRIPT")
-                .ok()
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from),
             scan_plugins_config: read("GALLERY_SCAN_PLUGINS_CONFIG")
                 .ok()
                 .filter(|value| !value.is_empty())

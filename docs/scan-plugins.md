@@ -23,7 +23,7 @@ services:
 
 Recreate the indexer after modifying the environment, then start a scan from **Import**. The indexer reloads the file and scripts for each new scan. Each plugin gets its own Lua state. The configuration supports up to 16 plugins.
 
-Existing installations can keep using `GALLERY_TAG_SCRIPT` for one script. A configured JSON file takes precedence, including an empty `plugins` array, which disables scripting.
+Leave `GALLERY_SCAN_PLUGINS_CONFIG` unset, or use an empty `plugins` array, to disable scripting.
 
 ## API version 1
 

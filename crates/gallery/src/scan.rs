@@ -220,7 +220,6 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
 
     let scripts = TagScripts::load(
         state.settings.scan_plugins_config.as_deref(),
-        state.settings.tag_script.as_deref(),
         &state.settings.source,
     )
     .await?;

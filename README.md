@@ -61,6 +61,8 @@ Add `- *originals-m2` after `- *originals` for each of the three services. Licht
 
 When adopting a newer example Compose file for an existing installation, carry over the media and PostgreSQL bind mount sources from your current file. PostgreSQL uses the directory specified by the database mount for its catalog.
 
+Catalogs created by pre-release builds before v0.1.0 are not compatible with the v0.1.0 migration baseline. Start v0.1.0 with an empty PostgreSQL data directory and let the first scan rebuild the catalog from the read-only media library. Back up the old catalog first if you need to keep manual tags, assignments, or descriptions for reference.
+
 ```bash
 docker compose pull
 docker compose up -d

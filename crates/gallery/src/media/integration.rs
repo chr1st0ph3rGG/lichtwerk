@@ -177,9 +177,9 @@ async fn encoding_changes_replace_saved_thumbnails_and_regenerate_large_previews
     assert_eq!(initial["large"], json!({"format": "webp", "quality": 88}));
     assert_eq!(initial["persistent_bytes"], 0);
 
-    let old = preview_path(&g.state, id, 1, Variant::Grid, "");
-    write_cached_file(&old)?;
-    record_cache(&g, id, Variant::Grid, "").await?;
+    let old_grid = preview_path(&g.state, id, 1, Variant::Grid, "1.webp");
+    write_cached_file(&old_grid)?;
+    record_cache(&g, id, Variant::Grid, "1.webp").await?;
     let path = format!("/api/preview/{id}/1/grid");
     let request = |url: &str, etag: Option<axum::http::HeaderValue>| {
         let mut request = axum::http::Request::get(url).header("cookie", &g.cookie);
@@ -188,24 +188,20 @@ async fn encoding_changes_replace_saved_thumbnails_and_regenerate_large_previews
         }
         request.body(axum::body::Body::empty())
     };
-    assert_eq!(
-        g.request(request(&path, None)?).await?.headers()["content-type"],
-        "image/jpeg"
-    );
-
-    preview(&g.state, id, 1, Variant::Large).await?;
-    // The raster request above raised its priority. Render through both jobs.
-    assert!(next(&g.state).await?);
-    assert!(next(&g.state).await?);
-    let old_grid = published(&g, id, Variant::Grid, Format::Webp).await?;
-    let old_large = published(&g, id, Variant::Large, Format::Webp).await?;
-    let old_etag = g.request(request(&path, None)?).await?.headers()["etag"].clone();
+    let initial_grid = g.request(request(&path, None)?).await?;
+    assert_eq!(initial_grid.status(), 200);
+    assert_eq!(initial_grid.headers()["content-type"], "image/webp");
+    let old_etag = initial_grid.headers()["etag"].clone();
     assert_eq!(
         g.request(request(&path, Some(old_etag.clone()))?)
             .await?
             .status(),
         304
     );
+
+    preview(&g.state, id, 1, Variant::Large).await?;
+    assert!(next(&g.state).await?);
+    let old_large = published(&g, id, Variant::Large, Format::Webp).await?;
 
     assert_eq!(
         g.post(
@@ -251,7 +247,7 @@ async fn encoding_changes_replace_saved_thumbnails_and_regenerate_large_previews
     assert_eq!(g.post(settings, options).await?.status(), 200);
     assert!(!next(&g.state).await?);
     remove_retired_previews(&g.state).await?;
-    assert!(!old.exists() && !old_grid.exists() && !old_large.exists());
+    assert!(!old_grid.exists() && !old_large.exists());
     assert!(new_grid.exists() && new_large.exists());
     Ok(())
 }
@@ -404,7 +400,7 @@ async fn video_hover_previews_are_three_separate_frames(db: PgPool) -> Result<()
 async fn preview_failure_identifies_the_cache_directory(db: PgPool) -> Result<()> {
     let g = gallery_with_empty_queue(db).await?;
     let id = g.id("2.jpg").await?;
-    let output = preview_path(&g.state, id, 1, Variant::Grid, "");
+    let output = preview_path(&g.state, id, 1, Variant::Grid, "1.webp");
     let bucket = output.parent().expect("cache bucket");
     fs::create_dir_all(&g.state.settings.cache)?;
     // A file at the bucket path prevents directory creation for any test user.
@@ -454,7 +450,7 @@ async fn corrupt_media_retries_then_stops(db: PgPool) -> Result<()> {
         preview(&g.state, id, 1, Variant::Grid).await?,
         Preview::Failed
     ));
-    let path = preview_path(&g.state, id, 1, Variant::Grid, "");
+    let path = preview_path(&g.state, id, 1, Variant::Grid, "1.webp");
     assert_eq!(
         fs::read_dir(path.parent().expect("cache bucket"))?.count(),
         0
@@ -603,11 +599,11 @@ async fn clearing_preview_groups_preserves_settings_and_files_from_the_other_gro
     let video = g.id("clip.mp4").await?;
     let settings = "/api/preview-settings";
     let clear = "/api/preview-settings/clear-cache";
-    let legacy = preview_path(&g.state, photo, 1, Variant::Grid, "");
+    let grid_preview = preview_path(&g.state, photo, 1, Variant::Grid, "1.webp");
     let poster = preview_path(&g.state, video, 1, Variant::VideoStart, "1.webp");
     let hover = preview_path(&g.state, video, 1, Variant::VideoMiddle, "1.webp");
     for (path, id, variant, suffix) in [
-        (&legacy, photo, Variant::Grid, ""),
+        (&grid_preview, photo, Variant::Grid, "1.webp"),
         (&poster, video, Variant::VideoStart, "1.webp"),
         (&hover, video, Variant::VideoMiddle, "1.webp"),
     ] {
@@ -633,7 +629,7 @@ async fn clearing_preview_groups_preserves_settings_and_files_from_the_other_gro
     assert_ne!(new_large, old_large);
     remove_retired_previews(&g.state).await?;
     assert!(!old_large.exists());
-    assert!(legacy.exists() && poster.exists() && hover.exists() && new_large.exists());
+    assert!(grid_preview.exists() && poster.exists() && hover.exists() && new_large.exists());
 
     assert_eq!(g.post(clear, json!("grid")).await?.status(), 202);
     let after_clear = g.get(settings).await?;
@@ -641,8 +637,8 @@ async fn clearing_preview_groups_preserves_settings_and_files_from_the_other_gro
     assert_eq!(after_clear["large_bytes"], fs::metadata(&new_large)?.len());
     assert_eq!(after_clear["grid"], initial["grid"]);
     assert_eq!(after_clear["large"], initial["large"]);
-    // The volume still contains the legacy file until the worker retires it.
-    assert!(legacy.exists());
+    // The volume still contains cleared files until the worker retires them.
+    assert!(grid_preview.exists());
     assert!(matches!(
         preview(&g.state, photo, 1, Variant::Grid).await?,
         Preview::Pending
@@ -650,7 +646,7 @@ async fn clearing_preview_groups_preserves_settings_and_files_from_the_other_gro
     assert!(next(&g.state).await?);
     let new_grid = published(&g, photo, Variant::Grid, Format::Webp).await?;
     remove_retired_previews(&g.state).await?;
-    assert!(!legacy.exists() && !poster.exists() && !hover.exists());
+    assert!(!grid_preview.exists() && !poster.exists() && !hover.exists());
     assert!(new_grid.exists() && new_large.exists());
     Ok(())
 }
@@ -662,18 +658,12 @@ async fn eviction_preserves_grid_and_video_posters(db: PgPool) -> Result<()> {
         .expect("fixture owns settings")
         .cache_bytes = 4;
     let id = g.id("2.jpg").await?;
-    let old = preview_path(&g.state, id, 1, Variant::VideoMiddle, "");
+    let old = preview_path(&g.state, id, 1, Variant::VideoMiddle, "1.webp");
     let recent = preview_path(&g.state, id, 1, Variant::Large, "1.webp");
-    let legacy = preview_path(&g.state, id, 2, Variant::Animated, "");
     let grid = preview_path(&g.state, id, 1, Variant::Grid, "1.webp");
     let poster = preview_path(&g.state, id, 1, Variant::VideoStart, "1.webp");
-    assert_eq!(
-        legacy.extension().and_then(|value| value.to_str()),
-        Some("webp")
-    );
-    write_cached_file(&legacy)?;
     for (path, variant, suffix) in [
-        (&old, Variant::VideoMiddle, ""),
+        (&old, Variant::VideoMiddle, "1.webp"),
         (&recent, Variant::Large, "1.webp"),
         (&grid, Variant::Grid, "1.webp"),
         (&poster, Variant::VideoStart, "1.webp"),
@@ -681,11 +671,11 @@ async fn eviction_preserves_grid_and_video_posters(db: PgPool) -> Result<()> {
         write_cached_file(path)?;
         record_cache(&g, id, variant, suffix).await?;
     }
-    // A stale row whose file is already gone must still count toward eviction.
+    // Stale rows whose files are already gone must still count toward eviction.
     sqlx::query(
-        "INSERT INTO cached_previews(media_id,version,variant,bytes,touched)
-         VALUES($1,2,'large',4,now()-interval '2 hours'),
-               ($1,2,'animated',4,now()-interval '3 hours')",
+        "INSERT INTO cached_previews(media_id,version,variant,bytes,file_suffix,touched)
+         VALUES($1,2,'large',4,'1.webp',now()-interval '2 hours'),
+               ($1,2,'video-middle',4,'1.webp',now()-interval '3 hours')",
     )
     .bind(id)
     .execute(&g.state.db)
@@ -694,7 +684,6 @@ async fn eviction_preserves_grid_and_video_posters(db: PgPool) -> Result<()> {
         .bind(id).execute(&g.state.db).await?;
     evict(&g.state).await?;
     assert!(!old.exists());
-    assert!(!legacy.exists());
     assert!(grid.exists());
     assert!(poster.exists());
     assert_eq!(fs::read(recent)?, b"jpeg");

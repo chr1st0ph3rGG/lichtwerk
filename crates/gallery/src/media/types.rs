@@ -27,8 +27,6 @@ pub enum Variant {
     VideoStart,
     VideoMiddle,
     VideoEnd,
-    // Older releases stored animated WebP files that the cache still evicts.
-    Animated,
 }
 
 impl FromStr for Variant {
@@ -55,25 +53,13 @@ impl Variant {
             Self::VideoStart => "video-start",
             Self::VideoMiddle => "video-middle",
             Self::VideoEnd => "video-end",
-            Self::Animated => "animated",
-        }
-    }
-
-    pub(super) fn legacy_extension(self) -> &'static str {
-        match self {
-            Self::Grid | Self::Large | Self::VideoStart | Self::VideoMiddle | Self::VideoEnd => {
-                "jpg"
-            }
-            Self::Animated => "webp",
         }
     }
 
     pub(super) fn profile(self) -> &'static str {
         match self {
             Self::Large => "large",
-            Self::Grid | Self::VideoStart | Self::VideoMiddle | Self::VideoEnd | Self::Animated => {
-                "grid"
-            }
+            Self::Grid | Self::VideoStart | Self::VideoMiddle | Self::VideoEnd => "grid",
         }
     }
 
@@ -85,11 +71,11 @@ impl Variant {
         match kind {
             MediaKind::Image => match self {
                 Self::Grid | Self::Large => true,
-                Self::VideoStart | Self::VideoMiddle | Self::VideoEnd | Self::Animated => false,
+                Self::VideoStart | Self::VideoMiddle | Self::VideoEnd => false,
             },
             MediaKind::Video => match self {
                 Self::Grid | Self::VideoStart | Self::VideoMiddle | Self::VideoEnd => true,
-                Self::Large | Self::Animated => false,
+                Self::Large => false,
             },
         }
     }
@@ -99,7 +85,7 @@ impl Variant {
             Self::VideoStart => Some(0),
             Self::VideoMiddle => Some(1),
             Self::VideoEnd => Some(2),
-            Self::Grid | Self::Large | Self::Animated => None,
+            Self::Grid | Self::Large => None,
         }
     }
 }

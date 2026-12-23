@@ -594,10 +594,18 @@ async fn preview_requests_reuse_jobs_and_cached_bytes(db: PgPool) -> Result<()> 
     let path = format!("/api/preview/{id}/1/grid");
     for status in [202, 202, 200] {
         if status == 200 {
+            let cached = b"preview";
             let cache =
-                crate::media::preview_path(&g.state, id, 1, crate::media::Variant::Grid, "");
+                crate::media::preview_path(&g.state, id, 1, crate::media::Variant::Grid, "1.webp");
             fs::create_dir_all(cache.parent().expect("cache directory"))?;
-            fs::write(cache, b"preview")?;
+            fs::write(&cache, cached)?;
+            sqlx::query(
+                "INSERT INTO cached_previews(media_id,version,variant,bytes,file_suffix) VALUES($1,1,'grid',$2,'1.webp')",
+            )
+            .bind(id)
+            .bind(cached.len() as i64)
+            .execute(&g.state.db)
+            .await?;
         }
         let response = g
             .request(

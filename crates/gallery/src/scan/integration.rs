@@ -51,7 +51,6 @@ impl Gallery {
                 password: Some(auth::hash_password(&password)?),
                 secure_cookie: true,
                 scan_interval: Duration::ZERO,
-                tag_script: None,
                 scan_plugins_config: None,
                 scan_excludes: crate::scan::default_excludes(),
                 preview_overrides: Default::default(),
@@ -791,12 +790,8 @@ async fn imports_multiple_mounts_and_rejects_missing_or_replaced_directories(
 }
 
 fn install_tag_script(g: &mut Gallery, source: &str) -> Result<()> {
-    let path = g.root.join("tags.lua");
-    fs::write(&path, source)?;
-    Arc::get_mut(&mut g.state.settings)
-        .expect("fixture owns settings")
-        .tag_script = Some(path);
-    Ok(())
+    fs::write(g.root.join("tags.lua"), source)?;
+    install_plugin_config(g, &["tags.lua"])
 }
 
 #[sqlx::test]
@@ -1018,11 +1013,11 @@ async fn failing_lua_scripts_do_not_reconcile_missing_files(db: PgPool) -> Resul
 }
 
 #[sqlx::test]
-async fn lua_script_path_and_source_size_are_checked(db: PgPool) -> Result<()> {
+async fn plugin_config_path_and_script_size_are_checked(db: PgPool) -> Result<()> {
     let mut g = Gallery::new(db).await?;
     Arc::get_mut(&mut g.state.settings)
         .expect("fixture owns settings")
-        .tag_script = Some("tags.lua".into());
+        .scan_plugins_config = Some("scan-plugins.json".into());
     g.rescan().await?;
     assert!(
         g.get("/api/status").await?["error"]
@@ -1232,9 +1227,18 @@ end}
         tag_media::automatic_cover(&g.state, tag).await?,
         Some((chosen, 1))
     );
-    let cache = crate::media::preview_path(&g.state, chosen, 1, crate::media::Variant::Grid, "");
+    let cached = b"catalog preview";
+    let cache =
+        crate::media::preview_path(&g.state, chosen, 1, crate::media::Variant::Grid, "1.webp");
     fs::create_dir_all(cache.parent().expect("cache path"))?;
-    fs::write(cache, b"catalog preview")?;
+    fs::write(&cache, cached)?;
+    sqlx::query(
+        "INSERT INTO cached_previews(media_id,version,variant,bytes,file_suffix) VALUES($1,1,'grid',$2,'1.webp')",
+    )
+    .bind(chosen)
+    .bind(cached.len() as i64)
+    .execute(&g.state.db)
+    .await?;
     let url = format!("/api/tags/{tag}/cover");
     let cover_request = || {
         Request::get(&url)
@@ -1355,8 +1359,6 @@ return {api_version=1,tags_for_media=function(media)
 end}
 "#,
     )?;
-    // The configuration takes precedence over the legacy single-script setting.
-    install_tag_script(&mut g, "invalid legacy Lua")?;
     install_plugin_config(&mut g, &["first.lua", "second.lua"])?;
     g.first_scan().await?;
     let status = g.get("/api/status").await?;
@@ -1389,11 +1391,8 @@ end}
 }
 
 #[sqlx::test]
-async fn empty_plugin_config_disables_legacy_script_and_invalid_configs_fail(
-    db: PgPool,
-) -> Result<()> {
+async fn empty_plugin_config_is_valid_and_invalid_configs_fail(db: PgPool) -> Result<()> {
     let mut g = Gallery::new(db).await?;
-    install_tag_script(&mut g, "invalid legacy Lua")?;
     install_plugin_config(&mut g, &[])?;
     g.rescan().await?;
     assert_eq!(g.get("/api/status").await?["state"], "done");
@@ -1436,7 +1435,6 @@ async fn changed_plugin_order_aborts_resuming_scan_before_reconciliation(db: PgP
     install_plugin_config(&mut g, &["one.lua", "two.lua"])?;
     let revision = super::TagScripts::load(
         g.state.settings.scan_plugins_config.as_deref(),
-        None,
         &g.state.settings.source,
     )
     .await?

@@ -204,7 +204,6 @@ pub async fn clear_cache(state: &State, group: CacheGroup) -> sqlx::Result<()> {
                 Variant::VideoStart,
                 Variant::VideoMiddle,
                 Variant::VideoEnd,
-                Variant::Animated,
             ],
         ),
         CacheGroup::Large => (Variant::Large, &[Variant::Large]),

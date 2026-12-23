@@ -72,11 +72,6 @@ pub fn preview_path(
     variant: Variant,
     suffix: &str,
 ) -> PathBuf {
-    let suffix = if suffix.is_empty() {
-        variant.legacy_extension()
-    } else {
-        suffix
-    };
     state
         .settings
         .cache
@@ -113,12 +108,7 @@ pub async fn preview(state: &State, id: i64, version: i64, variant: Variant) -> 
     )
     .fetch_one(&state.db)
     .await?;
-    // A row with an empty suffix is a tracked legacy JPEG. Once the profile
-    // advances, a file with no cache row must not come back after a clear.
-    let suffix = cached
-        .file_suffix
-        .as_deref()
-        .or((cached.revision == 1).then_some(""));
+    let suffix = cached.file_suffix.as_deref();
     let current_suffix = profiles::file_suffix(cached.revision, cached.format);
     let current = suffix == Some(current_suffix.as_str());
     let path = match suffix {
