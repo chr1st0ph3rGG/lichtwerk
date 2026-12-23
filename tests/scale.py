@@ -64,6 +64,12 @@ def check_site_entry(label, page):
 sites = measure("sites directory", "/api/sites?limit=72", check_site_entry)
 site_id = next(item["id"] for item in sites["items"] if item["album_count"] > 0)
 
+def check_people_entry(label, page):
+    assert len(page["items"]) == 72 and page["next"] is not None, label
+    assert any(item["album_count"] > 0 for item in page["items"]), label
+
+measure("people directory", "/api/tags?scope=person&limit=72", check_people_entry)
+
 def check_site_albums(label, page):
     assert len(page["items"]) == 72 and page["next"] is not None, label
 
