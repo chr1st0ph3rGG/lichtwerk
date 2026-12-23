@@ -12,7 +12,12 @@ export default mergeConfig(
       coverage: {
         provider: 'v8',
         include: ['src/**/*.{js,svelte}'],
-        reporter: ['text', 'html', 'json-summary']
+        // The entry point only mounts the application root and has no standalone logic.
+        exclude: ['src/main.js'],
+        reporter: ['text', 'html', 'json-summary'],
+        thresholds: {
+          lines: 90
+        }
       }
     }
   })
