@@ -67,6 +67,7 @@ function mockGallery({
       case '/api/tags':
         return Response.json({ items: [], next: null });
       default:
+        if (/^\/api\/albums\/\d+\/previews$/.test(pathname)) return Response.json({ queued: 0 });
         if (/^\/api\/albums\/\d+\/tags$/.test(pathname)) return Response.json([]);
         throw Error(`Unexpected request ${path}`);
     }
@@ -308,6 +309,17 @@ test('opens an album from a shared link after resolving it', async () => {
     expect(Object.fromEntries(media[0].searchParams)).toEqual({ gallery: '3' });
   });
   expect(requests.some((entry) => entry.pathname === '/api/albums')).toBe(false);
+  await waitFor(() => {
+    const warm = requests.filter((entry) => entry.pathname === '/api/albums/3/previews');
+    expect(warm).toHaveLength(1);
+    expect(warm[0].init).toEqual(
+      expect.objectContaining({
+        method: 'POST',
+        body: '{}',
+        headers: { 'Content-Type': 'application/json', 'X-Gallery-Request': '1' }
+      })
+    );
+  });
 });
 
 test('records views in the history so the back button returns to the previous view', async () => {

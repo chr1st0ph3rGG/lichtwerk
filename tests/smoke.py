@@ -200,6 +200,16 @@ if fixture := os.environ.get("TEST_FIXTURE"):
     assert call(tag_path, {"description": ""})["description"] is None
     call(tag_path, {"description": "Notes for this collection"})
     print("Verified tag descriptions, uploaded and automatic thumbnails, and filename and manual order")
+    warm_item = next(item for item in call(f"/api/media?gallery={album['id']}")["items"] if item["name"] == "2.jpg")
+    call(f"/api/albums/{album['id']}/previews", {})
+    for _ in range(120):
+        status, _ = call(f"/api/preview/{warm_item['id']}/{warm_item['version']}/large", raw=True)
+        if status == 200:
+            break
+        time.sleep(0.5)
+    else:
+        raise AssertionError("Album large preview was not generated in the background")
+    print("Verified album large previews are prepared in the background")
 
 print("Login, Library hierarchy, album membership, AND filters, cursor, HTTP ranges and idempotent rescan passed")
 if fixture:

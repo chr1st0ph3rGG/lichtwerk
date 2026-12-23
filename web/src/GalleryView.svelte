@@ -51,6 +51,17 @@
     reordering = false;
   });
 
+  // Prepare the album's large previews while it is being browsed so opening
+  // a photo from the album does not wait for generation.
+  $effect(() => {
+    void coverRevision;
+    const album = route.album;
+    if (album === null) return;
+    const controller = new AbortController();
+    api(`/albums/${album}/previews`, { body: {}, signal: controller.signal }).catch(() => {});
+    return () => controller.abort();
+  });
+
   function resetFilters() {
     patch({ kind: null, q: null, tags: null, person: null });
   }

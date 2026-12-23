@@ -125,8 +125,11 @@ try {
     url.searchParams.set('limit', '2');
     return route.continue({ url: url.href });
   }, { times: 1 });
+  const albumPreviews = page.waitForResponse(response => response.request().method() === 'POST'
+    && /^\/api\/albums\/\d+\/previews$/.test(new URL(response.url()).pathname));
   await directoryAlbum.click();
   await page.getByRole('heading', { name: 'Studio', exact: true }).waitFor();
+  assert.equal((await albumPreviews).status(), 200);
   await waitForCards(2);
   const albumPhotoCount = page.locator('.heading').getByRole('img', { name: '4 photos', exact: true });
   assert.equal((await albumPhotoCount.innerText()).trim(), '4');
