@@ -27,6 +27,18 @@ def until(path, predicate):
         time.sleep(0.5)
     raise AssertionError(f"Timed out waiting for {path}")
 
+with client.open(base + "/health", timeout=5) as response:
+    assert response.status == 204
+    headers = response.headers
+    assert "default-src 'self'" in headers["Content-Security-Policy"]
+    assert "frame-ancestors 'none'" in headers["Content-Security-Policy"]
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert headers["X-Frame-Options"] == "DENY"
+    assert headers["Referrer-Policy"] == "no-referrer"
+    assert "camera=()" in headers["Permissions-Policy"]
+    assert headers["Cross-Origin-Opener-Policy"] == "same-origin"
+    assert "Strict-Transport-Security" not in headers
+
 try:
     call("/api/media")
     raise AssertionError("Anonymous API request accepted")

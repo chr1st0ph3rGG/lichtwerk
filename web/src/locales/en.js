@@ -154,6 +154,7 @@ export default {
     forbidden_request: 'Invalid request',
     sign_in_required: 'Sign in to continue',
     invalid_password: 'Incorrect password',
+    too_many_attempts: 'Too many sign-in attempts. Try again later.',
     invalid_person_name: 'Person names must contain 1 to 120 characters',
     invalid_tag: 'Enter a tag name or namespace::name',
     duplicate_tag: 'A tag with this name already exists in the namespace',

@@ -3,12 +3,19 @@ use crate::{Settings, State, auth, catalog, http, tag_media};
 use anyhow::Result;
 use axum::{
     body::{Body, to_bytes},
+    extract::ConnectInfo,
     http::Request,
     response::Response,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::{fs, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    fs,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 use tower::ServiceExt;
 
 pub(crate) struct Gallery {
@@ -42,6 +49,7 @@ impl Gallery {
         let state = State {
             db,
             mounts: Default::default(),
+            login: Default::default(),
             settings: Arc::new(Settings {
                 source: root.join("source"),
                 mountinfo: None,
@@ -54,6 +62,7 @@ impl Gallery {
                 tag_script: None,
                 scan_plugins_config: None,
                 scan_excludes: crate::scan::default_excludes(),
+                trusted_proxies: Vec::new(),
                 preview_overrides: Default::default(),
                 workers: 1,
             }),
@@ -94,19 +103,40 @@ impl Gallery {
         tick(&self.state).await
     }
 
-    pub(crate) async fn request(&self, request: Request<Body>) -> Result<Response> {
+    pub(crate) async fn request(&self, mut request: Request<Body>) -> Result<Response> {
+        if request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .is_none()
+        {
+            request.extensions_mut().insert(ConnectInfo(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                40000,
+            )));
+        }
         Ok(http::router(self.state.clone()).oneshot(request).await?)
     }
 
     pub(crate) async fn post(&self, path: &str, data: Value) -> Result<Response> {
-        self.request(
-            Request::post(path)
-                .header("cookie", &self.cookie)
-                .header("x-gallery-request", "1")
-                .header("content-type", "application/json")
-                .body(Body::from(data.to_string()))?,
-        )
-        .await
+        self.post_from(IpAddr::V4(Ipv4Addr::LOCALHOST), path, data)
+            .await
+    }
+
+    pub(crate) async fn post_from(
+        &self,
+        client: IpAddr,
+        path: &str,
+        data: Value,
+    ) -> Result<Response> {
+        let mut request = Request::post(path)
+            .header("cookie", &self.cookie)
+            .header("x-gallery-request", "1")
+            .header("content-type", "application/json")
+            .body(Body::from(data.to_string()))?;
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::new(client, 40000)));
+        self.request(request).await
     }
 
     pub(crate) async fn get(&self, path: &str) -> Result<Value> {
