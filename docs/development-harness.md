@@ -11,7 +11,7 @@ Never commit or push directly to `main`. Every change, including documentation a
 3. Open a pull request and complete the [pull request checklist](../.github/pull_request_template.md). When the pull request completes an issue, add `Closes #<issue number>` to its description. CI runs the same checks for every pull request.
 4. Merge once the applicable checks pass and the issue completion criteria below are met, then delete the branch.
 
-The `main` branch requires a pull request before merging, including for administrators, and rejects direct pushes and force pushes. A merged pull request still triggers the push workflow on `main`, including Docker Hub publishing.
+The `main` branch requires a pull request before merging, including for administrators, and rejects direct pushes and force pushes. A merged pull request triggers the Publish workflow on `main`. Publishing validates the actual merged Git tree before uploading Docker images.
 
 ## Complete an issue
 
@@ -40,7 +40,11 @@ Before final review, check the finished change against the issue's acceptance cr
 
 ## Run locally or in CI
 
-GitHub Actions runs [CI](../.github/workflows/ci.yml) for pull requests, pushes to main, release tags, and manual runs. The test job checks Rust formatting and unit tests, then runs the functional harness with PostgreSQL 17 and Chrome. A separate frontend job runs ESLint, Prettier checks, the type check, and Vitest with the coverage gate. Another job validates Compose and builds a local Docker image. These checks use disposable inputs. Eligible runs publish to Docker Hub after all checks pass.
+GitHub Actions runs [CI](../.github/workflows/ci.yml) for pull requests, merge groups, and manual runs. The test job checks Rust formatting and unit tests, then runs the functional harness with PostgreSQL 17 and Chrome. A separate frontend job runs ESLint, Prettier checks, the type check, and Vitest with the coverage gate. Another job validates Compose and builds a local Docker image. These checks use disposable inputs. The workflow exposes a stable required status check named `CI passed`.
+
+[Publish](../.github/workflows/publish.yml) calls the same CI workflow when a push reaches main or a version tag. It may reuse a recently completed, successful same-repository PR or merge-group validation only if all three checks and the exact Git tree marker succeeded. Fork runs, different trees, missing evidence, and API errors cause full validation instead. Manual runs always validate from scratch. Code scanning remains independently managed by GitHub.
+
+For parallel PRs, require `CI passed` on main and allow auto-merge. If a native merge queue is available, require it; otherwise leave the up-to-date branch requirement disabled if post-merge validation before publishing is acceptable. Without a queue, cross-PR incompatibilities may still reach main, but will not be published. Run `python3 -m unittest discover -s .github/scripts -v` when changing the validation reuse logic.
 
 From the repository root, run the following commands as a non-root user. The harness stops its processes on exit and keeps logs in the printed directory. Set `HARNESS_WORK_ROOT` to an existing writable directory to collect artifacts. Use separate checkouts and ports for parallel runs.
 
@@ -110,7 +114,7 @@ Open `web/coverage/index.html` for the local HTML report. GitHub Actions posts t
 
 Set `HARNESS_PROFILE=scale` before running `bash tests/harness.sh`. It creates a new database, applies the migrations through the web service, and seeds two million rows before sending authenticated HTTP requests. Set `HARNESS_SCALE_ROWS=100000` for a smaller rehearsal of the seed and query paths. It leaves the scanner and worker stopped. The seed changes table persistence and builds indexes, so it belongs in the disposable cluster created by the script.
 
-Keep the run directory if the benchmark fails. Compare the median and p95 in `scale.log` and record hardware, PostgreSQL version, Rust build profile, and dataset size. The benchmark measures catalog requests, including the Sites directory and site album listing. Real library scan throughput and preview I/O need a separate measurement.
+Keep the run directory if the benchmark fails. Compare the median and p95 in `scale.log` and record hardware, PostgreSQL version, Rust build profile, and dataset size. The benchmark measures catalog requests, including the Sites directory, site album listing, and People directory. Real library scan throughput and preview I/O need a separate measurement.
 
 ## Docker and Compose checks
 
@@ -129,9 +133,11 @@ For a runtime check, copy `compose.yaml` to `compose.test.yaml` and use a separa
 docker compose -f compose.test.yaml -p lichtwerk-test --env-file .env.test up -d --pull missing
 ```
 
-## Docker Hub publishing
+## Container image publishing
 
-The CI workflow publishes to `chr1st0ph3rgg/lichtwerk` after the API, frontend, and Docker checks pass on a push to `main` or a version tag such as `v0.1.0`. Maintain a GitHub Actions repository secret named `DOCKERHUB_TOKEN` with write access to that Docker Hub repository. A manual CI run on `main` also publishes, which allows bootstrapping after setting the secret.
+The Publish workflow publishes to `ghcr.io/lichtwerk-gallery/lichtwerk` after the API, frontend, and Docker checks pass (or an identical Git tree was already fully validated) on a push to `main` or a version tag such as `v0.1.0`. Transfer the repository to the `lichtwerk-gallery` organization before merging the registry migration. The GHCR build and manifest jobs use the automatically issued `GITHUB_TOKEN` with `packages: write`; no personal access token is required. After the first successful upload, set the package visibility to Public and confirm the linked repository has Actions access. A manual Publish run on `main` validates and publishes; a manual CI run only validates.
+
+During the transition, a separate mirror job copies the exact published GHCR manifest and both architectures to `docker.io/chr1st0ph3rgg/lichtwerk` by digest using Skopeo, without rebuilding. Keep the existing `DOCKERHUB_TOKEN` repository secret available to that job. Set the repository Actions variable `MIRROR_DOCKERHUB` to `false` when the transition is complete, then remove the obsolete secret. Existing Docker Hub tags remain available. Existing Compose users can change only `x-app.image` to the new GHCR reference once it is public.
 
 The workflow publishes both Linux AMD64 and ARM64 in one image reference. A successful `main` run updates `latest` and publishes a commit SHA tag. Version tags publish the version without the leading `v`. Pull request workflows run the checks with local build output.
 

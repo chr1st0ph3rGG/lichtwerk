@@ -5,19 +5,19 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="CI status on main" /></a>
+  <a href="https://github.com/lichtwerk-gallery/lichtwerk/actions/workflows/publish.yml?query=branch%3Amain"><img src="https://github.com/lichtwerk-gallery/lichtwerk/actions/workflows/publish.yml/badge.svg?branch=main&amp;event=push" alt="Validation and publishing status on main" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue" alt="License: AGPL-3.0-only" /></a>
-  <a href="https://hub.docker.com/r/chr1st0ph3rgg/lichtwerk"><img src="https://img.shields.io/docker/pulls/chr1st0ph3rgg/lichtwerk?logo=docker" alt="Docker Hub pulls" /></a>
-  <a href="https://github.com/chr1st0ph3rGG/lichtwerk"><img src="https://badgen.net/github/stars/chr1st0ph3rGG/lichtwerk" alt="GitHub stars" /></a>
+  <a href="https://github.com/lichtwerk-gallery/lichtwerk/pkgs/container/lichtwerk"><img src="https://img.shields.io/badge/container-GHCR-blue?logo=github" alt="GitHub Container Registry" /></a>
+  <a href="https://github.com/lichtwerk-gallery/lichtwerk"><img src="https://badgen.net/github/stars/lichtwerk-gallery/lichtwerk" alt="GitHub stars" /></a>
 </p>
 
 Lichtwerk is a self-hosted gallery for photos and videos in an existing media library. It uses Rust for the API, scanner, and preview worker, Svelte for the browser interface, and PostgreSQL for the catalog and job queue. The Rust web service serves the compiled Svelte files. Docker Compose runs the services using the published Docker image.
 
-[GitHub repository](https://github.com/chr1st0ph3rGG/lichtwerk)
+[GitHub repository](https://github.com/lichtwerk-gallery/lichtwerk)
 
 ## Deploy with Docker Compose
 
-Compose pulls `chr1st0ph3rgg/lichtwerk:latest` for the web service, indexer, and preview worker. The image is published for Linux AMD64 and ARM64. [Docker Hub](https://hub.docker.com/r/chr1st0ph3rgg/lichtwerk)
+Compose pulls `ghcr.io/lichtwerk-gallery/lichtwerk:latest` for the web service, indexer, and preview worker. The image is published for Linux AMD64 and ARM64. [GitHub Container Registry](https://github.com/lichtwerk-gallery/lichtwerk/pkgs/container/lichtwerk). The old [Docker Hub repository](https://hub.docker.com/r/chr1st0ph3rgg/lichtwerk) is temporarily mirrored for existing installations.
 
 1. Download [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example) into the same directory on the Docker host.
 2. Copy `.env.example` to `.env` and set `GALLERY_DB_PASSWORD`. Set `GALLERY_ADMIN_PASSWORD` if you want a login. Leave it empty for direct access on your private network. Use `.env` for application settings and credentials. Configure Docker images, ports, users, and host paths in `compose.yaml`.
@@ -28,7 +28,7 @@ Compose mounts the media directory read-only at `/media/originals` and the `prev
 
 You can optionally manage the Compose stack through Dockge using the same `compose.yaml` and `.env`.
 
-If access to the Docker Hub repository requires authentication, run `docker login` on the Docker host before pulling.
+The public GHCR image can be pulled anonymously; a GitHub account or token is not required.
 
 With password protection, Lichtwerk allows five failed sign-in attempts per client within 15 minutes before responding with HTTP 429 and a `Retry-After` header. One client cannot block other clients from signing in. Clients are identified by their connecting address; behind an HTTPS reverse proxy, set `GALLERY_TRUSTED_PROXIES` to the proxy's address or CIDR range so Lichtwerk uses the forwarded client address instead. All responses include a Content-Security-Policy and related security headers; setting `GALLERY_SECURE_COOKIE=true` also adds HTTP Strict Transport Security.
 
@@ -74,7 +74,7 @@ docker compose up -d
 
 If your Compose file still bind-mounts the preview cache, copy the `x-cache` and top-level `volumes` sections from the current example to switch to the Docker-managed cache. Lichtwerk regenerates previews as needed. If jobs already failed, use **Media source → Preview failures → Retry** once after recreating the containers.
 
-Set `x-app.image` in `compose.yaml` to an exact version or digest to control which image Compose pulls. GitHub Actions publishes `latest` after CI passes on `main`. Version tags such as `v0.1.0` publish images tagged `0.1.0`.
+If your existing Compose file uses `chr1st0ph3rgg/lichtwerk:latest`, change only `x-app.image` to `ghcr.io/lichtwerk-gallery/lichtwerk:latest` after the new package is public. Keep your database and media bind mounts, environment file, and Compose project name unchanged. Set `x-app.image` in `compose.yaml` to an exact version or digest to control which image Compose pulls. GitHub Actions publishes `latest` after CI passes on `main`. Version tags such as `v0.1.0` publish images tagged `0.1.0`.
 
 ## Organize your library
 
