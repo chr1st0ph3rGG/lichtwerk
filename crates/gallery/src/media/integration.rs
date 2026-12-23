@@ -112,6 +112,30 @@ async fn generate_photo(g: &Gallery) -> Result<()> {
     Ok(())
 }
 
+async fn generate_video(g: &Gallery) -> Result<()> {
+    run_tool(
+        Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=128x96:rate=5",
+                "-t",
+                "1",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1",
+                "-y",
+            ])
+            .arg(g.state.settings.source.join("Ada/clip.mp4")),
+    )
+    .await?;
+    Ok(())
+}
+
 #[sqlx::test]
 async fn worker_renders_both_image_sizes(db: PgPool) -> Result<()> {
     let g = gallery_with_empty_queue(db).await?;
@@ -435,6 +459,102 @@ async fn corrupt_media_retries_then_stops(db: PgPool) -> Result<()> {
         fs::read_dir(path.parent().expect("cache bucket"))?.count(),
         0
     );
+    Ok(())
+}
+
+#[sqlx::test]
+async fn publish_failure_consumes_attempts_and_cleans_temporary_files(db: PgPool) -> Result<()> {
+    let g = gallery_with_empty_queue(db).await?;
+    generate_video(&g).await?;
+    let id = g.id("clip.mp4").await?;
+    preview(&g.state, id, 1, Variant::VideoStart).await?;
+    let output = preview_path(&g.state, id, 1, Variant::VideoStart, "1.webp");
+    // A directory at the published path makes the atomic rename fail.
+    fs::create_dir_all(&output)?;
+    let bucket = output.parent().expect("cache bucket");
+    for attempt in 1..=3 {
+        if attempt > 1 {
+            sqlx::query("UPDATE previews SET next_at=now() WHERE media_id=$1")
+                .bind(id)
+                .execute(&g.state.db)
+                .await?;
+        }
+        assert!(next(&g.state).await?);
+        let (attempts, error, lease_released): (i16, Option<String>, bool) = sqlx::query_as(
+            "SELECT attempts,error,lease IS NULL FROM previews
+             WHERE media_id=$1 AND version=1 AND variant='video-start'",
+        )
+        .bind(id)
+        .fetch_one(&g.state.db)
+        .await?;
+        assert_eq!(attempts, attempt);
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|message| message.contains("Could not publish preview")),
+            "{error:?}"
+        );
+        assert!(lease_released);
+        assert_eq!(fs::read_dir(bucket)?.count(), 1);
+    }
+    assert!(!next(&g.state).await?);
+    assert!(matches!(
+        preview(&g.state, id, 1, Variant::VideoStart).await?,
+        Preview::Failed
+    ));
+    Ok(())
+}
+
+#[sqlx::test]
+async fn commit_failure_removes_the_published_file_and_records_an_attempt(
+    db: PgPool,
+) -> Result<()> {
+    let g = gallery_with_empty_queue(db).await?;
+    generate_video(&g).await?;
+    let id = g.id("clip.mp4").await?;
+    preview(&g.state, id, 1, Variant::VideoStart).await?;
+    sqlx::query(
+        "CREATE FUNCTION fail_preview_commit() RETURNS trigger AS $$
+         BEGIN RAISE EXCEPTION 'simulated commit failure'; END;
+         $$ LANGUAGE plpgsql",
+    )
+    .execute(&g.state.db)
+    .await?;
+    sqlx::query(
+        "CREATE CONSTRAINT TRIGGER fail_preview_commit AFTER DELETE ON previews
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+         WHEN (OLD.variant='video-start')
+         EXECUTE FUNCTION fail_preview_commit()",
+    )
+    .execute(&g.state.db)
+    .await?;
+    let output = preview_path(&g.state, id, 1, Variant::VideoStart, "1.webp");
+    assert!(next(&g.state).await?);
+    assert!(!output.exists());
+    assert_eq!(
+        fs::read_dir(output.parent().expect("cache bucket"))?.count(),
+        0
+    );
+    let (attempts, error, lease_released, cached): (i16, Option<String>, bool, bool) =
+        sqlx::query_as(
+            "SELECT p.attempts,p.error,p.lease IS NULL,
+                    EXISTS(SELECT 1 FROM cached_previews c
+                           WHERE c.media_id=p.media_id AND c.version=p.version AND c.variant=p.variant)
+             FROM previews p
+             WHERE p.media_id=$1 AND p.version=1 AND p.variant='video-start'",
+        )
+        .bind(id)
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!(attempts, 1);
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|message| message.contains("Could not publish preview")),
+        "{error:?}"
+    );
+    assert!(lease_released);
+    assert!(!cached);
     Ok(())
 }
 
