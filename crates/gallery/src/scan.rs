@@ -416,18 +416,22 @@ async fn publish_rebuild_catalog(
         .execute(&mut *connection)
         .await?;
     }
-    sqlx::query("CREATE VIEW public.media_tag_assignments AS
+    sqlx::query(
+        "CREATE VIEW public.media_tag_assignments AS
         SELECT media_id,tag_id,tag_namespace,imported,lua_managed,position FROM public.media_tags
         UNION ALL SELECT id,site_id,'site'::text,site_imported,site_lua_managed,site_position
-        FROM public.media WHERE site_id IS NOT NULL")
-        .execute(&mut *connection)
-        .await?;
-    sqlx::query("CREATE VIEW public.tag_assignments AS
+        FROM public.media WHERE site_id IS NOT NULL",
+    )
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query(
+        "CREATE VIEW public.tag_assignments AS
         SELECT owner_tag_id,tag_id,imported FROM public.tag_links
         UNION ALL SELECT id,site_id,false FROM public.tags
-        WHERE namespace='album' AND site_id IS NOT NULL")
-        .execute(&mut *connection)
-        .await?;
+        WHERE namespace='album' AND site_id IS NOT NULL",
+    )
+    .execute(&mut *connection)
+    .await?;
     Ok(())
 }
 
@@ -761,7 +765,11 @@ async fn flush_batch(
                 albums.push(0);
                 continue;
             }
-            let mut site_tags = file.lua_tags.iter().flatten().filter(|tag| tag.namespace == "site");
+            let mut site_tags = file
+                .lua_tags
+                .iter()
+                .flatten()
+                .filter(|tag| tag.namespace == "site");
             let site = if let Some(tag) = site_tags.next() {
                 ensure!(
                     site_tags.all(|other| other.key == tag.key),
@@ -774,7 +782,9 @@ async fn flush_batch(
             };
             sites.push(site.unwrap_or(0));
             let album = if !file.has_plugin_album && folder.album.is_some() {
-                directory.ensure_album(&mut tx, resolved_person, site).await?
+                directory
+                    .ensure_album(&mut tx, resolved_person, site)
+                    .await?
             } else {
                 None
             };

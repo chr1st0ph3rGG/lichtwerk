@@ -46,11 +46,17 @@ impl From<sqlx::Error> for Error {
                 "Media and albums must have the same optional Site; remove incompatible assignments first",
             ),
             sqlx::Error::Database(ref cause)
-                if matches!(cause.constraint(), Some("media_tags_album_scope" | "media_tags_media_scope")) => Self(
-                StatusCode::BAD_REQUEST,
-                "invalid_assignment",
-                "Media and albums must have the same optional Site; remove incompatible assignments first",
-            ),
+                if matches!(
+                    cause.constraint(),
+                    Some("media_tags_album_scope" | "media_tags_media_scope")
+                ) =>
+            {
+                Self(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_assignment",
+                    "Media and albums must have the same optional Site; remove incompatible assignments first",
+                )
+            }
             sqlx::Error::Database(ref cause) if cause.is_foreign_key_violation() => Self(
                 StatusCode::BAD_REQUEST,
                 "invalid_assignment",

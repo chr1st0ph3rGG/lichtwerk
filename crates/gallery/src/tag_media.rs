@@ -191,7 +191,11 @@ pub async fn move_item(state: &State, tag: i64, id: i64, direction: i8) -> sqlx:
     let Some(position) = position else {
         return tx.rollback().await;
     };
-    let (comparison, order) = if direction < 0 { ("<", "DESC") } else { (">", "ASC") };
+    let (comparison, order) = if direction < 0 {
+        ("<", "DESC")
+    } else {
+        (">", "ASC")
+    };
     let neighbour: Option<(i64, Option<i64>)> = sqlx::query_as(&format!(
         "SELECT r.media_id,r.position FROM media_tag_assignments r JOIN media m ON m.id=r.media_id AND m.available
          WHERE r.tag_id=$1 AND r.position{comparison}$2 AND (NOT $3 OR m.kind='image')
@@ -240,10 +244,12 @@ pub async fn reset_order(state: &State, tag: i64) -> sqlx::Result<()> {
     )
     .execute(&mut *tx)
     .await?;
-    sqlx::query("UPDATE media SET site_position=NULL WHERE site_id=$1 AND site_position IS NOT NULL")
-        .bind(tag)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE media SET site_position=NULL WHERE site_id=$1 AND site_position IS NOT NULL",
+    )
+    .bind(tag)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await
 }
 

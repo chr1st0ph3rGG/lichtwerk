@@ -191,7 +191,9 @@ pub async fn site_albums(
     };
     let key_expr = match sort {
         Some(sort) if sort.by_name() => "lower(a.name)",
-        Some(_) => "(SELECT max(m.modified_ns) FROM media_tags r JOIN media m ON m.id=r.media_id WHERE r.tag_id=a.id AND m.available AND m.kind='image')",
+        Some(_) => {
+            "(SELECT max(m.modified_ns) FROM media_tags r JOIN media m ON m.id=r.media_id WHERE r.tag_id=a.id AND m.available AND m.kind='image')"
+        }
         None => "NULL::bigint",
     };
     let mut builder = QueryBuilder::new("WITH ");

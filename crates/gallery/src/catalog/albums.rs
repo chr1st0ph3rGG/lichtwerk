@@ -278,7 +278,9 @@ pub async fn albums(
     };
     let sort_key_expr = match sort {
         Some(sort) if sort.by_name() => "lower(a.name)",
-        Some(_) => "(SELECT max(m.modified_ns) FROM media_tags r JOIN media m ON m.id=r.media_id WHERE r.tag_id=c.album_id AND m.available AND m.kind='image')",
+        Some(_) => {
+            "(SELECT max(m.modified_ns) FROM media_tags r JOIN media m ON m.id=r.media_id WHERE r.tag_id=c.album_id AND m.available AND m.kind='image')"
+        }
         None => "NULL::bigint",
     };
     let video_key_expr = match sort {

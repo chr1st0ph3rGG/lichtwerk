@@ -290,8 +290,7 @@ pub(super) fn push_album_cards<'a>(
 }
 
 /// Available photo memberships of a concrete album, aliased c.
-pub(super) const ALBUM_CARD_COUNT: &str =
-    "(SELECT count(*) FROM media_tags r JOIN media m ON m.id=r.media_id \
+pub(super) const ALBUM_CARD_COUNT: &str = "(SELECT count(*) FROM media_tags r JOIN media m ON m.id=r.media_id \
       WHERE m.available AND m.kind='image' AND r.tag_id=c.id)";
 
 fn pattern(text: &str) -> String {

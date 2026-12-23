@@ -122,10 +122,18 @@ async fn apply_site(
         }
     }
     let sql = match (target, remove) {
-        (Target::Asset, true) => "UPDATE media SET site_id=NULL,site_imported=false,site_lua_managed=false,site_position=NULL WHERE id=ANY($1) AND site_id=$2",
-        (Target::Asset, false) => "UPDATE media SET site_id=$2,site_imported=false,site_lua_managed=false WHERE id=ANY($1) AND (site_id IS DISTINCT FROM $2 OR site_lua_managed)",
-        (Target::Album, true) => "UPDATE tags SET site_id=NULL WHERE namespace='album' AND id=ANY($1) AND site_id=$2",
-        (Target::Album, false) => "UPDATE tags SET site_id=$2 WHERE namespace='album' AND id=ANY($1) AND site_id IS DISTINCT FROM $2",
+        (Target::Asset, true) => {
+            "UPDATE media SET site_id=NULL,site_imported=false,site_lua_managed=false,site_position=NULL WHERE id=ANY($1) AND site_id=$2"
+        }
+        (Target::Asset, false) => {
+            "UPDATE media SET site_id=$2,site_imported=false,site_lua_managed=false WHERE id=ANY($1) AND (site_id IS DISTINCT FROM $2 OR site_lua_managed)"
+        }
+        (Target::Album, true) => {
+            "UPDATE tags SET site_id=NULL WHERE namespace='album' AND id=ANY($1) AND site_id=$2"
+        }
+        (Target::Album, false) => {
+            "UPDATE tags SET site_id=$2 WHERE namespace='album' AND id=ANY($1) AND site_id IS DISTINCT FROM $2"
+        }
     };
     Ok(sqlx::query(sql)
         .bind(ids)
@@ -216,7 +224,11 @@ pub async fn label(state: &State, target: Target, id: i64, label: Label) -> sqlx
             } else {
                 None
             };
-            Some(upsert_scoped_tag(&mut transaction, &namespace, name, site).await?.id)
+            Some(
+                upsert_scoped_tag(&mut transaction, &namespace, name, site)
+                    .await?
+                    .id,
+            )
         }
         _ => label.tag_id,
     };
@@ -254,12 +266,11 @@ pub async fn bulk_label(
         return Err(sqlx::Error::RowNotFound);
     }
 
-    let mut site_ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM tags WHERE id=ANY($1) AND namespace='site' ORDER BY id",
-    )
-    .bind(&tag_ids)
-    .fetch_all(&mut *transaction)
-    .await?;
+    let mut site_ids: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM tags WHERE id=ANY($1) AND namespace='site' ORDER BY id")
+            .bind(&tag_ids)
+            .fetch_all(&mut *transaction)
+            .await?;
     if let Some(("site", name)) = new_tag {
         let tag = upsert_scoped_tag(&mut transaction, "site", name, None).await?;
         if !site_ids.contains(&tag.id) {
@@ -272,7 +283,8 @@ pub async fn bulk_label(
             return Err(scope_conflict());
         }
         if let Some(site) = site_ids.first() {
-            affected += apply_site(&mut transaction, Target::Asset, media_ids, *site, false).await?;
+            affected +=
+                apply_site(&mut transaction, Target::Asset, media_ids, *site, false).await?;
         }
     }
     if let Some((namespace, name)) = new_tag

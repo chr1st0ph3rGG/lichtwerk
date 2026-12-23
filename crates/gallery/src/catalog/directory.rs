@@ -1,6 +1,4 @@
-use super::{
-    ALBUM_CARD_COUNT, Cursor, Filter, Page, PageError, Sort, pattern, push_album_cards,
-};
+use super::{ALBUM_CARD_COUNT, Cursor, Filter, Page, PageError, Sort, pattern, push_album_cards};
 use crate::State;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder};
