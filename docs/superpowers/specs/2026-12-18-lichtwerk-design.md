@@ -14,9 +14,9 @@ The browser interface uses Svelte with Vite. The Rust web service serves the bui
 
 ## Web interface
 
-- The URL is the source of truth for the visible view. Paths name the page and its opened entity, such as `/media`, `/albums/3`, `/people/7`, `/people/7/albums/3`, `/tags/5`, and `/import`. Query parameters carry the gallery filters (`kind`, `q`, `tags`, `person`, `sort`) and the person profile tab (`view`). A reload restores the view and links to albums, people, and tags can be shared. The web service answers every application path with the built `index.html`.
-- Opening a view pushes a history entry, so the browser buttons move between views. Changing a filter replaces the current entry, so the back button steps through views rather than through every keystroke.
-- A link that names an album, person, or tag the browser has not seen yet resolves it through `GET /api/tags/{id}` before the gallery loads. A missing entry shows a not-found state with a link back to its list.
+- The URL is the source of truth for the visible view. Paths name the page and its opened entity, such as `/media`, `/albums`, `/albums/3`, `/people`, `/people/7`, `/sites`, `/sites/5`, `/sites/5/albums/3`, `/tags/5`, and `/import`. Query parameters carry the gallery filters (`kind`, `q`, `tags`, `person`, `sort`) and the person profile tab (`view`). A reload restores the view and links to albums, people, sites, and tags can be shared. The web service answers every application path with the built `index.html`. Legacy `/people/<person>/albums/<album>` links resolve to the canonical site-scoped or standalone album route.
+- Opening a view pushes a history entry, so the browser buttons move between views. Changing a filter replaces the current entry, so the back button steps through views rather than through every keystroke. Native browser history restores the previous route, scroll position, filters, search query, sorting, and loaded listing pages for the session. In-app contextual back buttons are not rendered; ordinary navigation and browser history provide movement between views.
+- A link that names an album, person, site, or tag the browser has not seen yet resolves it through the catalog before the gallery loads. Site-scoped album routes validate that the album belongs to the site. A missing or invalid entry shows a not-found state with a link to its list.
 - Components import the shared `api()` request helper from a module instead of receiving it as a prop. A rejected session is shared module state, so every caller observes it.
 
 ## Source and storage
@@ -49,7 +49,8 @@ The browser interface uses Svelte with Vite. The Rust web service serves the bui
 
 ## Tag views and descriptions
 
-- A tag group can provide a dedicated view. For example, `person::` can open a people directory with portrait cards and a profile per tag. The profile uses the same tag assignments and media filters as the main gallery. Groups without a dedicated view use the standard tag gallery.
+- A tag group can provide a dedicated view. For example, `person::` opens the people directory with portrait cards and a profile per tag, and `site::` opens the Sites directory with cards showing representative covers and distinct album counts plus a site detail view listing album cards. The profile and site views reuse the same tag assignments and media filters as the main gallery. Groups without a dedicated view use the standard tag gallery.
+- Site membership for an album combines explicit album-level `site::` assignments with `site::` tags on the album's available photos. Results are distinct per album and site, and an album's contents are never restricted to the person or site it was opened through. Clicking a site tag elsewhere opens the Sites detail view, while selecting it as a gallery filter keeps generic tag filtering.
 - Every tag can have an optional plain-text description, including tags without a namespace. Users can edit or clear it in the tag editor. The standard tag page and dedicated detail views display the description when present.
 
 ## Tag thumbnails

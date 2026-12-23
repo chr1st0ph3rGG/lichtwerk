@@ -2,19 +2,21 @@ mod albums;
 mod directory;
 mod labels;
 mod media;
+mod sites;
 
 use crate::media::MediaKind;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize, de::Error as _};
 use sqlx::{Postgres, QueryBuilder};
 
-pub use albums::{Album, AlbumTagGroup, album_tags, albums};
+pub use albums::{Album, AlbumDetail, AlbumTagGroup, album_detail, album_tags, albums};
 pub use directory::{
     DirectoryEntry, Options, Term, create_person, create_tag, delete_tag, directory, get_tag,
     normalize_description, options, tag_parts, update_tag,
 };
 pub use labels::{Label, Labels, Target, bulk_label, label, labels};
 pub use media::{Asset, media};
+pub use sites::{SiteEntry, site, site_albums, sites};
 
 /// Position where a paged list continues. Each list kind emits and accepts
 /// only its own cursor variants; on the API the cursor travels as URL-safe
@@ -29,6 +31,8 @@ pub enum Cursor {
     Media(i64),
     /// A row of the tag directory, addressed by its tag id.
     Tag(i64),
+    /// A row of the site directory, addressed by its tag id.
+    Site(i64),
 }
 
 impl Cursor {
@@ -38,12 +42,17 @@ impl Cursor {
             Self::Video(_) => 'v',
             Self::Media(_) => 'm',
             Self::Tag(_) => 't',
+            Self::Site(_) => 's',
         }
     }
 
     const fn id(self) -> i64 {
         match self {
-            Self::Album(id) | Self::Video(id) | Self::Media(id) | Self::Tag(id) => id,
+            Self::Album(id)
+            | Self::Video(id)
+            | Self::Media(id)
+            | Self::Tag(id)
+            | Self::Site(id) => id,
         }
     }
 
@@ -72,6 +81,7 @@ impl Cursor {
             'v' => Some(Self::Video(id)),
             'm' => Some(Self::Media(id)),
             't' => Some(Self::Tag(id)),
+            's' => Some(Self::Site(id)),
             _ => None,
         }
     }
@@ -88,6 +98,22 @@ impl Cursor {
     pub fn tag_id(self) -> Option<i64> {
         match self {
             Self::Tag(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Tag id for [`Self::Site`] cursors; other kinds belong to other lists.
+    pub fn site_id(self) -> Option<i64> {
+        match self {
+            Self::Site(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Tag id for [`Self::Album`] cursor rows.
+    pub fn album_id(self) -> Option<i64> {
+        match self {
+            Self::Album(id) => Some(id),
             _ => None,
         }
     }
@@ -238,6 +264,7 @@ mod tests {
             Cursor::Video(i64::MAX),
             Cursor::Media(1),
             Cursor::Tag(1234567890),
+            Cursor::Site(9876543210),
         ] {
             let encoded = cursor.encode();
             assert_eq!(Cursor::decode(&encoded), Some(cursor), "{encoded:?}");

@@ -2,10 +2,10 @@
   import { text } from './i18n.js';
   import {
     Album,
-    ArrowLeft,
     ChevronRight,
     Database,
     FolderOpen,
+    Globe,
     Grid2X2,
     LogOut,
     Menu,
@@ -13,15 +13,15 @@
     Tag,
     Users
   } from 'lucide-svelte';
-  import { route, goToParent, openTags } from './router.svelte.js';
-  import TagLabel from './TagLabel.svelte';
+  import { route } from './router.svelte.js';
   import BrandMark from './BrandMark.svelte';
 
-  let { activeTag, parentLabel, authRequired, options, scan, onlogout, onopensettings, onnavigate } = $props();
+  let { authRequired, scan, onlogout, onopensettings, onnavigate } = $props();
   const navigation = [
     { id: 'media', label: text.media, icon: Grid2X2 },
     { id: 'albums', label: text.albums, icon: Album },
     { id: 'people', label: text.people, icon: Users },
+    { id: 'sites', label: text.sites, icon: Globe },
     { id: 'tags', label: text.tags, icon: Tag },
     { id: 'import', label: text.import, icon: Database }
   ];
@@ -31,7 +31,7 @@
 
   // A new view closes the mobile navigation menu.
   $effect(() => {
-    void [route.page, route.album, route.person, route.tag, route.view];
+    void [route.page, route.album, route.site, route.person, route.tag, route.view];
     mobileMenu = false;
   });
 </script>
@@ -46,11 +46,6 @@
     <Menu size={21} />
   </button>
   <button class="brand" onclick={() => onnavigate('media')}><BrandMark size={36} />Lichtwerk</button>
-  {#if activeTag}
-    <button class="back" onclick={goToParent}>
-      <ArrowLeft size={17} /><span class="back-label">{parentLabel}</span>
-    </button>
-  {/if}
   <div class="topbar-actions">
     <button
       class="icon-button"
@@ -86,14 +81,6 @@
       </button>
     {/each}
   </nav>
-  {#if options.tags.length}
-    <nav class="tag-nav" aria-label={text.tags}>
-      <p class="nav-title">{text.tags}</p>
-      {#each options.tags.slice(0, 8) as tag (tag.id)}
-        <button onclick={() => openTags(tag)}><TagLabel {tag} icon={Tag} iconSize={15} /></button>
-      {/each}
-    </nav>
-  {/if}
   <button class="sidebar-source" onclick={() => onnavigate('import')}>
     <FolderOpen size={19} />
     <span><strong>{text.mediaSource}</strong><small>{scan ? states[scan.state] : text.checkStatus}</small></span>

@@ -1264,3 +1264,242 @@ async fn responses_include_security_headers(db: PgPool) -> Result<()> {
     assert!(!response.headers().contains_key("strict-transport-security"));
     Ok(())
 }
+
+#[sqlx::test]
+async fn site_directory_and_albums_resolve_derived_and_explicit_memberships(
+    db: PgPool,
+) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let ada_album = g.album().await?;
+    let sam_album: i64 = sqlx::query_scalar(
+        "SELECT id FROM tags WHERE namespace='album' AND source_path='Sam/Trip'",
+    )
+    .fetch_one(&g.state.db)
+    .await?;
+    let sam_person: i64 =
+        sqlx::query_scalar("SELECT id FROM tags WHERE namespace='person' AND name='Sam'")
+            .fetch_one(&g.state.db)
+            .await?;
+    let alps = catalog::create_tag(&g.state, "site", "Alps").await?.id;
+    let coast = catalog::create_tag(&g.state, "site", "Coast").await?.id;
+    let explicit = catalog::create_tag(&g.state, "site", "Explicit").await?.id;
+    let empty = catalog::create_tag(&g.state, "site", "Empty").await?.id;
+    let solo = catalog::create_tag(&g.state, "album", "Solo").await?.id;
+
+    let two = g.id("2.jpg").await?;
+    let ten = g.id("10.jpg").await?;
+    let sam_photo = g.id("50%_off.jpg").await?;
+    catalog::bulk_label(&g.state, &[two], vec![solo], None, false).await?;
+    // Derived membership: Alps reaches Ada/Trip through two photos and Solo
+    // through one, plus Sam/Trip through its photo.
+    catalog::bulk_label(&g.state, &[two, ten, sam_photo], vec![alps], None, false).await?;
+    // Coast is both explicitly assigned to Ada/Trip and derived from its media.
+    catalog::bulk_label(&g.state, &[ten], vec![coast], None, false).await?;
+    catalog::label(
+        &g.state,
+        catalog::Target::Album,
+        ada_album,
+        catalog::Label {
+            person_id: None,
+            tag: None,
+            tag_id: Some(coast),
+            remove: false,
+        },
+    )
+    .await?;
+    // Explicit-only membership without any media-level site tag.
+    catalog::label(
+        &g.state,
+        catalog::Target::Album,
+        solo,
+        catalog::Label {
+            person_id: None,
+            tag: None,
+            tag_id: Some(explicit),
+            remove: false,
+        },
+    )
+    .await?;
+    // An album can belong to multiple persons.
+    catalog::label(
+        &g.state,
+        catalog::Target::Album,
+        ada_album,
+        catalog::Label {
+            person_id: Some(sam_person),
+            tag: None,
+            tag_id: None,
+            remove: false,
+        },
+    )
+    .await?;
+
+    let sites = g.get("/api/sites?limit=2").await?;
+    let first = sites["items"].as_array().expect("site page");
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[0]["name"], "Alps");
+    assert_eq!(first[0]["album_count"], 3);
+    assert_eq!(first[0]["namespace"], "site");
+    assert_eq!(first[1]["name"], "Coast");
+    assert_eq!(first[1]["album_count"], 1);
+    let cursor = sites["next"].as_str().expect("site cursor");
+    let rest = g
+        .get(&format!("/api/sites?limit=2&cursor={cursor}"))
+        .await?;
+    let rest_items = rest["items"].as_array().expect("remaining sites");
+    assert_eq!(rest_items.len(), 2);
+    assert_eq!(rest_items[0]["name"], "Empty");
+    assert_eq!(rest_items[0]["album_count"], 0);
+    assert_eq!(rest_items[1]["name"], "Explicit");
+    assert_eq!(rest_items[1]["album_count"], 1);
+    assert!(rest["next"].is_null());
+
+    let search = g.get("/api/sites?q=coast").await?;
+    assert_eq!(search["items"].as_array().expect("search").len(), 1);
+    assert_eq!(search["items"][0]["id"], coast);
+    let sorted = g.get("/api/sites?sort=name_desc").await?;
+    let names: Vec<&str> = sorted["items"]
+        .as_array()
+        .expect("sorted sites")
+        .iter()
+        .map(|site| site["name"].as_str().expect("site name"))
+        .collect();
+    assert_eq!(names, ["Explicit", "Empty", "Coast", "Alps"]);
+
+    let detail = g.get(&format!("/api/sites/{alps}")).await?;
+    assert_eq!(detail["album_count"], 3);
+    let pages = g.get(&format!("/api/sites/{alps}/albums?limit=1")).await?;
+    assert_eq!(pages["items"].as_array().expect("albums").len(), 1);
+    let cursor = pages["next"].as_str().expect("album cursor");
+    let next = g
+        .get(&format!("/api/sites/{alps}/albums?limit=1&cursor={cursor}"))
+        .await?;
+    assert_eq!(next["items"].as_array().expect("albums").len(), 1);
+    let mut seen = vec![pages["items"][0]["id"].as_i64().expect("album id")];
+    seen.push(next["items"][0]["id"].as_i64().expect("album id"));
+    let cursor = next["next"].as_str().expect("second album cursor");
+    let last = g
+        .get(&format!("/api/sites/{alps}/albums?limit=1&cursor={cursor}"))
+        .await?;
+    seen.push(last["items"][0]["id"].as_i64().expect("album id"));
+    assert!(last["next"].is_null());
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), 3);
+    assert!(seen.contains(&ada_album) && seen.contains(&sam_album) && seen.contains(&solo));
+
+    let by_name = g
+        .get(&format!("/api/sites/{alps}/albums?sort=name_asc"))
+        .await?;
+    let album_names: Vec<&str> = by_name["items"]
+        .as_array()
+        .expect("sorted albums")
+        .iter()
+        .map(|album| album["name"].as_str().expect("album name"))
+        .collect();
+    assert_eq!(album_names, ["Solo", "Trip", "Trip"]);
+
+    let people_albums = g.get(&format!("/api/albums?person={sam_person}")).await?;
+    let album_ids: Vec<i64> = people_albums["items"]
+        .as_array()
+        .expect("person albums")
+        .iter()
+        .filter(|album| album["video"].is_null())
+        .map(|album| album["id"].as_i64().expect("album id"))
+        .collect();
+    assert!(album_ids.contains(&ada_album) && album_ids.contains(&sam_album));
+    assert!(!album_ids.contains(&solo));
+    assert_eq!(album_ids.iter().filter(|id| **id == ada_album).count(), 1);
+
+    let solo_detail = g.get(&format!("/api/albums/{solo}")).await?;
+    assert_eq!(solo_detail["media_count"], 1);
+    assert_eq!(solo_detail["site_ids"], json!([alps, explicit]));
+    assert!(
+        g.get(&format!("/api/albums?person={sam_person}")).await?["items"]
+            .as_array()
+            .expect("person albums")
+            .iter()
+            .all(|album| album["video"].is_null() && album["id"] != solo)
+    );
+
+    let ada_detail = g.get(&format!("/api/albums/{ada_album}")).await?;
+    let mut sites_seen: Vec<i64> = ada_detail["site_ids"]
+        .as_array()
+        .expect("site ids")
+        .iter()
+        .map(|id| id.as_i64().expect("site id"))
+        .collect();
+    sites_seen.sort_unstable();
+    assert_eq!(sites_seen, [alps, coast]);
+    assert_eq!(
+        g.get(&format!("/api/sites/{alps}/albums/{ada_album}"))
+            .await?["id"],
+        ada_album
+    );
+    for path in [
+        format!("/api/sites/{empty}/albums/{ada_album}"),
+        format!("/api/sites/{ada_album}/albums/{ada_album}"),
+    ] {
+        let response = g
+            .request(
+                Request::get(&path)
+                    .header("cookie", &g.cookie)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), 404, "{path}");
+    }
+    for path in [
+        format!("/api/albums/{empty}"),
+        "/api/albums/999999".to_string(),
+        format!("/api/sites/{alps}/albums/999999"),
+        format!("/api/sites?cursor={}", catalog::Cursor::Tag(empty).encode()),
+    ] {
+        let response = g
+            .request(
+                Request::get(&path)
+                    .header("cookie", &g.cookie)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert!(
+            response.status() == 404 || response.status() == 400,
+            "{path}: {}",
+            response.status()
+        );
+    }
+    let invalid_cursor = g
+        .request(
+            Request::get(format!(
+                "/api/sites/{alps}/albums?sort=name_asc&cursor={}",
+                catalog::Cursor::Album(999999).encode()
+            ))
+            .header("cookie", &g.cookie)
+            .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(invalid_cursor.status(), 400);
+    assert_eq!(decode(invalid_cursor).await?["code"], "invalid_cursor");
+    assert_eq!(
+        g.get(&format!("/api/sites/{empty}")).await?["album_count"],
+        0
+    );
+
+    let alps_cover = g
+        .request(
+            Request::get(format!("/api/tags/{alps}/cover"))
+                .header("cookie", &g.cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert!(matches!(alps_cover.status().as_u16(), 200 | 202));
+    let missing_cover = g
+        .request(
+            Request::get(format!("/api/tags/{empty}/cover"))
+                .header("cookie", &g.cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(missing_cover.status(), 404);
+    Ok(())
+}

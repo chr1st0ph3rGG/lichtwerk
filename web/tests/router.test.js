@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { route, navigate, patch, pagePath } from '../src/router.svelte.js';
+import { albumPath, route, navigate, patch, pagePath } from '../src/router.svelte.js';
 
 test('parses views, nested paths, and filters while ignoring malformed segments', () => {
   navigate('/people/7/albums/3?view=media&kind=image&q=a+b&tags=1,x,2&person=9&sort=name_asc', { replace: true });
@@ -7,6 +7,7 @@ test('parses views, nested paths, and filters while ignoring malformed segments'
     page: 'people',
     person: 7,
     album: 3,
+    legacy: true,
     view: 'media',
     kind: 'image',
     query: 'a b',
@@ -14,6 +15,20 @@ test('parses views, nested paths, and filters while ignoring malformed segments'
     personFilter: 9,
     sort: 'name_asc'
   });
+  navigate('/sites/5/albums/3?q=sun&sort=name_asc', { replace: true });
+  expect(route).toMatchObject({
+    page: 'sites',
+    site: 5,
+    album: 3,
+    person: null,
+    legacy: false,
+    query: 'sun',
+    sort: 'name_asc'
+  });
+  navigate('/sites/5', { replace: true });
+  expect(route).toMatchObject({ page: 'sites', site: 5, album: null });
+  navigate('/sites', { replace: true });
+  expect(route).toMatchObject({ page: 'sites', site: null, album: null });
   navigate('/albums/abc', { replace: true });
   expect(route).toMatchObject({ page: 'albums', album: null });
   navigate('/tags/5?kind=audio&tags=', { replace: true });
@@ -34,10 +49,20 @@ test('patches query parameters on the current entry', () => {
   expect(history.length).toBe(before);
 });
 
-test('builds nested paths', () => {
+test('builds nested site album paths and standalone album paths', () => {
   expect(pagePath({ page: 'albums', id: 3 })).toBe('/albums/3');
-  expect(pagePath({ page: 'people', id: 7, album: 3 })).toBe('/people/7/albums/3');
+  expect(pagePath({ page: 'sites', id: 7, album: 3 })).toBe('/sites/7/albums/3');
+  expect(pagePath({ page: 'sites', id: 7 })).toBe('/sites/7');
+  expect(pagePath({ page: 'sites' })).toBe('/sites');
   expect(pagePath({ page: 'people' })).toBe('/people');
+});
+
+test('chooses canonical album paths without arbitrary site selection', () => {
+  expect(albumPath({ id: 3, site_ids: [7] })).toBe('/sites/7/albums/3');
+  expect(albumPath({ id: 3, site_ids: [] })).toBe('/albums/3');
+  expect(albumPath({ id: 3, site_ids: [7, 8] })).toBe('/albums/3');
+  expect(albumPath({ id: 3, site_ids: [7, 8] }, 8)).toBe('/sites/8/albums/3');
+  expect(albumPath({ id: 3, site_ids: [7, 8] }, 9)).toBe('/albums/3');
 });
 
 test('pushes a history entry for a new view but not for the current one', () => {

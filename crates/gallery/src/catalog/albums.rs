@@ -14,6 +14,53 @@ pub struct Album {
     video: Option<Json<Asset>>,
 }
 
+impl Album {
+    pub(super) fn id(&self) -> i64 {
+        self.id
+    }
+}
+
+/// Person-independent album lookup with the sites the album belongs to.
+#[derive(Serialize, FromRow)]
+pub struct AlbumDetail {
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    tag: Term,
+    media_count: i64,
+    site_ids: Json<Vec<i64>>,
+}
+
+impl AlbumDetail {
+    pub fn belongs_to_site(&self, site_id: i64) -> bool {
+        self.site_ids.0.contains(&site_id)
+    }
+}
+
+pub async fn album_detail(state: &State, id: i64) -> sqlx::Result<AlbumDetail> {
+    sqlx::query_as::<_, AlbumDetail>(
+        "SELECT a.id,a.name,a.namespace,COALESCE(a.description,a.lua_description) AS description,
+                a.source_path,a.manual_order,
+                (SELECT count(*) FROM media_tags r JOIN media m ON m.id=r.media_id
+                 WHERE m.available AND m.kind='image' AND r.tag_id=a.id) AS media_count,
+                COALESCE((SELECT jsonb_agg(site_id ORDER BY site_id) FROM (
+                  SELECT l.tag_id AS site_id
+                  FROM tag_links l JOIN tags s ON s.id=l.tag_id AND s.namespace='site'
+                  WHERE l.owner_tag_id=a.id
+                  UNION
+                  SELECT sr.tag_id
+                  FROM media_tags ar
+                  JOIN media m ON m.id=ar.media_id AND m.available AND m.kind='image'
+                  JOIN media_tags sr ON sr.media_id=m.id
+                  JOIN tags s ON s.id=sr.tag_id AND s.namespace='site'
+                  WHERE ar.tag_id=a.id
+                ) sites), '[]'::jsonb) AS site_ids
+         FROM tags a WHERE a.id=$1 AND a.namespace='album'",
+    )
+    .bind(id)
+    .fetch_one(&state.db)
+    .await
+}
+
 enum AnchorKey {
     Name(String),
     Date(i64),

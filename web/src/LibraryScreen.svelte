@@ -1,11 +1,21 @@
 <script>
   import { text, countLabel } from './i18n.js';
   import { tick, untrack } from 'svelte';
-  import { CircleAlert, Database, Images, RefreshCw, Settings2, Tag, X } from 'lucide-svelte';
+  import { Album, CircleAlert, Database, Images, RefreshCw, Settings2, Tag, X } from 'lucide-svelte';
   import { api, session } from './api.svelte.js';
   import { createGallery } from './gallery.svelte.js';
   import { createSelection } from './selection.svelte.js';
-  import { route, patch, goToParent, openPage, openDirectoryTag } from './router.svelte.js';
+  import {
+    albumPath,
+    historyNavigation,
+    navigate,
+    openDirectoryTag,
+    openPage,
+    pagePath,
+    patch,
+    restoreScrollForEntry,
+    route
+  } from './router.svelte.js';
   import { tagStore, refreshOptions, remember, bumpCover } from './tagStore.svelte.js';
   import LibraryShell from './LibraryShell.svelte';
   import GalleryView from './GalleryView.svelte';
@@ -25,34 +35,81 @@
   const authRequired = $derived(session.required);
   const page = $derived(route.page);
   const scan = $derived(monitor.status);
-  // Tags by id back the header of the album, person, or tag the URL names.
-  // Lists and directories fill the cache while browsing; a shared link that
-  // names an unseen tag resolves it through /tags/{id}. A failed lookup stores
-  // null.
+  // Tags by id back the header of the album, site, person, or tag the URL
+  // names. Lists and directories fill the cache while browsing; a shared
+  // link resolves unseen ids through the dedicated endpoint. Failed lookups
+  // store null.
   const known = $derived(tagStore.known);
-  const options = $derived(tagStore.options);
   const coverRevision = $derived(tagStore.coverRevision);
-  const album = $derived(route.album === null ? null : (known[route.album] ?? null));
+  const album = $derived.by(() => {
+    if (route.album === null) return null;
+    const tag = known[route.album];
+    if (!tag) return tag ?? null;
+    if (tag.namespace && tag.namespace !== 'album') return null;
+    return tag;
+  });
+  const site = $derived(route.site !== null && known[route.site]?.namespace === 'site' ? known[route.site] : null);
   const profile = $derived(route.person === null ? null : (known[route.person] ?? null));
   const openedTag = $derived(route.tag === null ? null : (known[route.tag] ?? null));
-  const namedIds = () =>
-    [route.album, route.person, route.tag, route.personFilter, ...route.tags].filter((id) => id !== null);
-  const pending = $derived(namedIds().some((id) => known[id] === undefined));
-  const missing = $derived([route.album, route.person, route.tag].some((id) => id !== null && known[id] === null));
-  const resolving = new Set();
+  const activeTag = $derived(
+    route.legacy ? null : (album ?? openedTag ?? profile ?? (page === 'sites' && route.album === null ? site : null))
+  );
   let bulkMessage = $state('');
   let overlay = $state(null);
+  let membership = $state({ key: '', checking: false, invalid: false });
+  let legacyStatus = $state('idle');
   const selection = createSelection();
   const selecting = $derived(selection.active);
-  const activeTag = $derived(album ?? openedTag ?? profile);
+  const siteAlbum = $derived(route.page === 'sites' && route.site !== null && route.album !== null);
+  const membershipKey = $derived(siteAlbum ? `${route.site}:${route.album}` : '');
+
+  function resolutionTargets() {
+    if (route.legacy) return [];
+    const targets = [];
+    const add = (id, path, role) => {
+      if (id !== null && !targets.some((target) => target.id === id)) {
+        targets.push({ id, path, role });
+      }
+    };
+    if (route.site !== null) add(route.site, `/tags/${route.site}`, 'site');
+    if (route.page !== 'sites' && route.album !== null) {
+      add(route.album, `/tags/${route.album}`, 'album');
+    }
+    if (route.person !== null) add(route.person, `/tags/${route.person}`, 'person');
+    if (route.tag !== null) add(route.tag, `/tags/${route.tag}`, 'tag');
+    if (route.personFilter !== null) {
+      add(route.personFilter, `/tags/${route.personFilter}`, 'personFilter');
+    }
+    for (const tag of route.tags) add(tag, `/tags/${tag}`, 'tagFilter');
+    return targets;
+  }
+
+  const targets = $derived(resolutionTargets());
+  const pending = $derived(
+    (route.legacy && legacyStatus !== 'missing') ||
+      targets.some((target) => known[target.id] === undefined) ||
+      (siteAlbum && (membership.key !== membershipKey || membership.checking))
+  );
+  const missing = $derived(
+    (route.legacy && legacyStatus === 'missing') ||
+      (route.site !== null &&
+        known[route.site] !== undefined &&
+        (known[route.site] === null || known[route.site].namespace !== 'site')) ||
+      (route.page !== 'sites' &&
+        route.album !== null &&
+        !route.legacy &&
+        known[route.album] !== undefined &&
+        (known[route.album] === null ||
+          (known[route.album].namespace != null && known[route.album].namespace !== 'album'))) ||
+      (route.person !== null && !route.legacy && known[route.person] === null) ||
+      (route.tag !== null && known[route.tag] === null) ||
+      (siteAlbum && membership.key === membershipKey && membership.invalid)
+  );
   const gallery = createGallery({
-    enabled: () => session.status === 'active' && !pending && !missing,
+    enabled: () => session.status === 'active' && !route.legacy && !pending && !missing,
     activeTag: () => activeTag,
     onReload: selection.clear,
-    setError: (message) => setError(message),
-    onProfileRestored: (scroll) => {
-      tick().then(() => window.scrollTo(0, scroll));
-    }
+    setError: (message) => setError(message)
   });
   const items = $derived(gallery.items);
   const next = $derived(gallery.next);
@@ -62,26 +119,40 @@
   const mediaIndex = $derived(
     overlay?.type === 'asset' ? viewerItems.findIndex((item) => item.id === overlay.item.id) : -1
   );
-  const parentLabel = $derived(
-    route.album !== null && route.person !== null
-      ? (profile?.name ?? text.people)
-      : route.album !== null
-        ? text.allAlbums
-        : route.tag !== null
-          ? text.tags
-          : text.allPeople
-  );
+  const fallback = $derived.by(() => {
+    if (route.album !== null) {
+      if (route.site !== null) {
+        return site
+          ? { path: pagePath({ page: 'sites', id: route.site }), label: site.name }
+          : { path: '/sites', label: text.sites };
+      }
+      return { path: '/albums', label: text.allAlbums };
+    }
+    if (route.tag !== null) return { path: '/tags', label: text.tags };
+    if (route.person !== null) return { path: '/people', label: text.allPeople };
+    if (route.site !== null) return { path: '/sites', label: text.sites };
+    return { path: '/', label: text.allMedia };
+  });
   const title = $derived(
     activeTag?.name ??
-      { media: text.allMedia, albums: text.albums, people: text.people, tags: text.tags, import: text.import }[page]
+      {
+        media: text.allMedia,
+        albums: text.albums,
+        people: text.people,
+        sites: text.sites,
+        tags: text.tags,
+        import: text.import
+      }[page]
   );
+  const pendingScroll = $derived(historyNavigation.entry === route.entry ? historyNavigation.pendingScroll : null);
+  const resolving = new Set();
   let seenScan = untrack(() => scanRevision);
   let seenRebuild = untrack(() => rebuildRevision);
 
   // Another view leaves selection mode and closes overlays. This also covers
   // the browser buttons, which change the route without calling a handler.
   $effect(() => {
-    void [route.page, route.album, route.person, route.tag, route.view];
+    void [route.page, route.album, route.site, route.person, route.tag, route.view];
     selection.stop();
     bulkMessage = '';
     overlay = null;
@@ -90,20 +161,75 @@
 
   $effect(() => {
     if (session.status !== 'active') return;
-    for (const id of namedIds()) {
-      if (known[id] !== undefined || resolving.has(id)) continue;
-      resolving.add(id);
-      api('/tags/' + id)
+    for (const target of targets) {
+      if (known[target.id] !== undefined || resolving.has(target.id)) continue;
+      resolving.add(target.id);
+      api(target.path)
         .then((tag) => remember(tag))
         .catch((cause) => {
-          if (!namedIds().includes(id)) return;
+          const current = resolutionTargets().find((entry) => entry.id === target.id);
+          if (!current) return;
           setError(cause.message);
-          if (route.album === id || route.person === id || route.tag === id) tagStore.known[id] = null;
-          else if (route.personFilter === id) patch({ person: null });
-          else if (route.tags.includes(id)) patch({ tags: route.tags.filter((entry) => entry !== id) });
+          if (['site', 'album', 'person', 'tag'].includes(current.role)) {
+            tagStore.known[target.id] = null;
+          } else if (current.role === 'personFilter') {
+            patch({ person: null });
+          } else if (current.role === 'tagFilter') {
+            patch({ tags: route.tags.filter((entry) => entry !== target.id) });
+          }
         })
-        .finally(() => resolving.delete(id));
+        .finally(() => resolving.delete(target.id));
     }
+  });
+
+  $effect(() => {
+    if (!route.legacy) {
+      legacyStatus = 'idle';
+      return;
+    }
+    if (session.status !== 'active' || route.album === null) return;
+    const controller = new AbortController();
+    legacyStatus = 'loading';
+    api(`/albums/${route.album}`, { signal: controller.signal })
+      .then((detail) => {
+        if (controller.signal.aborted) return;
+        remember(detail);
+        navigate(albumPath(detail) + location.search, { replace: true });
+      })
+      .catch((cause) => {
+        if (controller.signal.aborted) return;
+        legacyStatus = 'missing';
+        setError(cause.message);
+      });
+    return () => controller.abort();
+  });
+
+  $effect(() => {
+    if (session.status !== 'active' || !siteAlbum) {
+      if (membership.key !== '') membership = { key: '', checking: false, invalid: false };
+      return;
+    }
+    const key = membershipKey;
+    const controller = new AbortController();
+    membership = { key, checking: true, invalid: false };
+    api(`/sites/${route.site}/albums/${route.album}`, { signal: controller.signal })
+      .then((detail) => {
+        if (controller.signal.aborted) return;
+        remember(detail);
+        membership = { key, checking: false, invalid: false };
+      })
+      .catch((cause) => {
+        if (controller.signal.aborted) return;
+        setError(cause.message);
+        membership = { key, checking: false, invalid: true };
+      });
+    return () => controller.abort();
+  });
+
+  $effect(() => {
+    if (!isGallery || pending || missing || loading || pendingScroll === null) return;
+    const entry = route.entry;
+    tick().then(() => restoreScrollForEntry(entry));
   });
 
   $effect(() => {
@@ -114,6 +240,7 @@
       seenRebuild = rebuildRevision;
       selection.stop();
       overlay = null;
+      gallery.clearCache();
     }
     if (isGallery && !selecting && !pending && !missing) gallery.load(false);
   });
@@ -163,6 +290,11 @@
     openPage(destination);
   }
 
+  function openFallback() {
+    navigate(fallback.path);
+    window.scrollTo(0, 0);
+  }
+
   function openModal(node) {
     node.showModal();
   }
@@ -171,10 +303,7 @@
 <svelte:window onkeydown={selectionKeys} />
 
 <LibraryShell
-  {activeTag}
-  {parentLabel}
   {authRequired}
-  {options}
   {scan}
   {onlogout}
   onopensettings={() => (overlay = { type: 'settings' })}
@@ -191,12 +320,15 @@
       {#if album?.media_count != null}
         <p><IconCount icon={Images} labels={text.photoTotal} count={album.media_count} /></p>
       {/if}
+      {#if page === 'sites' && route.album === null && site?.album_count != null}
+        <p><IconCount icon={Album} labels={text.albumTotal} count={site.album_count} /></p>
+      {/if}
       {#if album}
         <AlbumTags albumId={album.id} revision={scanRevision} />
       {/if}
       {#if activeTag?.description}<p class="tag-description">{activeTag.description}</p>{/if}
       {#if page === 'media'}<p>{text.mediaDescription}</p>{/if}
-      {#if profile && route.album === null}
+      {#if profile && route.album === null && !route.legacy}
         <p>
           {#if profile.album_count != null}
             {countLabel(text.albumTotal, profile.album_count)} · {countLabel(text.videoTotal, profile.video_count)}
@@ -240,8 +372,10 @@
       <section class="empty">
         <CircleAlert size={32} strokeWidth={1.3} />
         <h2>{text.errors.not_found}</h2>
-        <button class="secondary" onclick={goToParent}>{parentLabel}</button>
+        <button class="secondary" onclick={openFallback}>{fallback.label}</button>
       </section>
+    {:else if route.legacy}
+      <p class="empty" aria-live="polite">{text.loadingGallery}</p>
     {:else}
       <GalleryView
         {gallery}
@@ -256,9 +390,15 @@
         onopenbulk={(ids) => (overlay = { type: 'bulk', ids })}
       />
     {/if}
-  {:else if page === 'people' || page === 'tags'}
+  {:else if page === 'people' || page === 'tags' || page === 'sites'}
     {#key page}
-      <TagDirectory revision={coverRevision} {scanRevision} peopleOnly={page === 'people'} oncreate={createTag} />
+      <TagDirectory
+        revision={coverRevision}
+        {scanRevision}
+        peopleOnly={page === 'people'}
+        sitesOnly={page === 'sites'}
+        oncreate={createTag}
+      />
     {/key}
   {:else if page === 'import'}
     <ImportPage {scan} {monitor} />

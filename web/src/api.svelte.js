@@ -45,7 +45,10 @@ export async function api(path, { body, signal } = {}) {
     /** @type {{code?: keyof typeof text.errors, error?: string} | null} */
     const data = await response.json().catch(() => null);
     const message = data?.code ? text.errors[data.code] : undefined;
-    throw Error(message ?? data?.error ?? text.requestFailed);
+    throw Object.assign(new Error(message ?? data?.error ?? text.requestFailed), {
+      status: response.status,
+      code: data?.code
+    });
   }
   return response.json();
 }

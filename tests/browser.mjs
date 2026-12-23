@@ -22,6 +22,7 @@ try {
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('heading', { name: 'All media' }).waitFor();
   assert.equal(await page.title(), 'Lichtwerk');
+  assert.equal(await page.getByRole('navigation', { name: 'Tags' }).count(), 0);
   await page.getByRole('button', { name: 'Open direct.jpg' }).locator('img').waitFor();
   const order = await page.locator('.media-card').evaluateAll(cards => cards.map(card => card.getAttribute('aria-label').slice(5)));
   const directIndex = order.indexOf('direct.jpg');
@@ -97,7 +98,10 @@ try {
   await viewer.waitFor({ state: 'hidden' });
   await page.setViewportSize({ width: 1280, height: 900 });
   assert.equal(await page.locator('.gallery-grid').getByRole('button', { name: 'Photo actions' }).count(), 0);
-  await page.getByRole('navigation', { name: 'Tags' }).getByRole('button', { name: 'Browser-Test' }).click();
+  await page.getByRole('navigation', { name: 'Library' }).getByRole('button', { name: 'Tags', exact: true }).click();
+  await page.getByRole('heading', { name: 'Tags', exact: true }).waitFor();
+  await page.getByRole('searchbox', { name: 'Search tags, people, and albums' }).fill('Browser-Test');
+  await page.locator('.directory-card').filter({ hasText: 'Browser-Test' }).click();
   await page.getByRole('heading', { name: 'Browser-Test', exact: true }).waitFor();
   await waitForCards(1);
   await page.getByRole('button', { name: 'Open direct.jpg' }).waitFor();
@@ -136,8 +140,8 @@ try {
   await page.getByRole('button', { name: 'Load more', exact: true }).click();
   await waitForCards(4);
   assert.equal((await albumPhotoCount.innerText()).trim(), '4');
-  // Album links are shareable: the URL names the album and a reload returns to it.
-  assert.match(new URL(page.url()).pathname, /^\/albums\/\d+$/);
+  // Site-scoped album links are shareable: the URL names site and album and a reload returns to it.
+  assert.match(new URL(page.url()).pathname, /^\/sites\/\d+\/albums\/\d+$/);
   await page.reload();
   await page.getByRole('heading', { name: 'Studio', exact: true }).waitFor();
   await waitForCards(4);
@@ -174,12 +178,12 @@ try {
   await initials.getByRole('button', { name: 'P', exact: true }).click();
   await personCard.waitFor();
   assert.equal(await page.getByRole('button', { name: /Guest person/ }).count(), 0);
-  // Returning from a profile restores the letter filter and scroll position of All people.
+  // Returning from a profile with browser history restores the letter filter and scroll position.
   const peopleScroll = await page.addStyleTag({ content: '.content { min-height: 1800px; }' });
   await page.evaluate(() => window.scrollTo(0, 400));
   await personCard.evaluate(card => card.click());
   await page.getByRole('heading', { name: 'Person B', exact: true }).waitFor();
-  await page.getByRole('banner').getByRole('button', { name: 'All people', exact: true }).click();
+  await page.goBack();
   await page.getByRole('heading', { name: 'People', exact: true }).waitFor();
   assert.equal(await initials.getByRole('button', { name: 'P', exact: true }).getAttribute('aria-pressed'), 'true');
   await page.waitForFunction(() => window.scrollY === 400);
@@ -226,24 +230,27 @@ try {
   await dialog.getByRole('button', { name: 'Remove Person B assignment' }).waitFor();
   await dialog.getByRole('button', { name: 'Close' }).click();
   const header = page.getByRole('banner');
-  const backButton = header.getByRole('button', { name: 'Person B', exact: true });
-  assert.ok(await page.evaluate(() => {
-    const back = document.querySelector('.back');
-    const heading = document.querySelector('.heading h1');
-    return back && heading && Math.abs(back.getBoundingClientRect().left - heading.getBoundingClientRect().left) < 1;
-  }), 'header back button aligns with the content column');
-  const scrollFixture = await page.addStyleTag({ content: '.content { min-height: 1800px; }' });
-  await page.evaluate(() => window.scrollTo(0, 600));
-  assert.ok(await backButton.isVisible());
+  assert.equal(await header.locator('.back').count(), 0);
   await page.setViewportSize({ width: 320, height: 720 });
-  await page.evaluate(() => window.scrollTo(0, 600));
-  assert.ok(await backButton.isVisible());
   assert.equal(await header.evaluate(element => element.scrollWidth <= element.clientWidth), true);
-  await backButton.click();
+  await page.goBack();
   await page.getByRole('heading', { name: 'Person B', exact: true }).waitFor();
   await page.waitForFunction(() => window.scrollY === 300);
-  await scrollFixture.evaluate(style => style.remove());
   await profileScroll.evaluate(style => style.remove());
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await library.getByRole('button', { name: 'Sites', exact: true }).click();
+  await page.getByRole('heading', { name: 'Sites', exact: true }).waitFor();
+  const studioSite = page.locator('.person-grid button').filter({ hasText: 'Studio site' });
+  await studioSite.getByRole('img', { name: '1 album', exact: true }).waitFor();
+  await page.getByRole('button', { name: /Empty site/ }).getByRole('img', { name: '0 albums', exact: true }).waitFor();
+  await studioSite.click();
+  await page.getByRole('heading', { name: 'Studio site', exact: true }).waitFor();
+  const siteAlbumCard = page.getByRole('button', { name: /Open Studio/ });
+  await siteAlbumCard.getByRole('img', { name: '4 photos', exact: true }).waitFor();
+  assert.equal(await page.locator('.gallery-grid').getByRole('button', { name: 'Open album.jpg', exact: true }).count(), 0);
+  await siteAlbumCard.click();
+  await page.getByRole('heading', { name: 'Studio', exact: true }).waitFor();
+  assert.match(new URL(page.url()).pathname, /^\/sites\/\d+\/albums\/\d+$/);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Open menu' }).click();
   await page.getByRole('navigation', { name: 'Library' }).getByRole('button', { name: 'Media', exact: true }).click();
@@ -266,11 +273,18 @@ try {
   assert.equal(await dialog.locator('video').evaluate(video => Boolean(video.currentSrc) || Boolean(video.src)), true);
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 1280, height: 900 });
-  const hasTagFixture = await page.getByRole('navigation', { name: 'Tags' })
-    .getByRole('button', { name: 'theme::Library review', exact: true }).count();
+  await library.getByRole('button', { name: 'Tags', exact: true }).click();
+  await page.getByRole('heading', { name: 'Tags', exact: true }).waitFor();
+  const reviewResponse = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/tags' && url.searchParams.get('q') === 'theme::Library review';
+  });
+  await page.getByRole('searchbox', { name: 'Search tags, people, and albums' }).fill('theme::Library review');
+  await reviewResponse;
+  const reviewCard = page.locator('.directory-card').filter({ hasText: 'Library review' });
+  const hasTagFixture = await reviewCard.count();
   if (hasTagFixture) {
-    await page.getByRole('navigation', { name: 'Tags' })
-      .getByRole('button', { name: 'theme::Library review', exact: true }).click();
+    await reviewCard.click();
     await page.getByRole('heading', { name: 'Library review', exact: true }).waitFor();
     await page.getByText('Notes for this collection', { exact: true }).waitFor();
     const tagDetails = url => /^\/api\/tags\/\d+$/.test(url.pathname);

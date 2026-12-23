@@ -2,8 +2,7 @@
   import { text } from './i18n.js';
   import { onMount } from 'svelte';
   import { api, session } from './api.svelte.js';
-  import { resetPeopleDirectory } from './peopleDirectory.svelte.js';
-  import { resetProfileView } from './profileView.svelte.js';
+  import { resetDirectories } from './directoryState.svelte.js';
   import { createScanMonitor } from './scan.svelte.js';
   import { route } from './router.svelte.js';
   import { tagStore, refreshOptions, bumpCover, startTagStore } from './tagStore.svelte.js';
@@ -26,8 +25,7 @@
       bumpCover();
       if (current.rebuild) {
         tagStore.known = {};
-        resetPeopleDirectory();
-        resetProfileView();
+        resetDirectories();
         rebuildRevision += 1;
       }
       refreshOptions().catch((cause) => setError(cause.message));

@@ -318,10 +318,6 @@ p {
 .nav-arrow {
   margin-left: auto;
 }
-.sidebar .tag-nav button {
-  min-height: 33px;
-  color: var(--muted);
-}
 .sidebar-source {
   margin-top: auto;
   border: 1px solid var(--line);
@@ -360,29 +356,6 @@ p {
   margin-top: 9px;
   color: var(--muted);
   font-size: 14px;
-}
-.back {
-  position: absolute;
-  left: calc(var(--side) + var(--content-pad));
-  top: 0;
-  bottom: 0;
-  max-width: calc(100% - var(--side) - var(--content-pad) - 200px);
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  border: 0;
-  padding: 0;
-  background: none;
-  color: var(--accent-ink);
-  font-size: 13px;
-  font-weight: 650;
-  min-width: 0;
-  overflow: hidden;
-}
-.back-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .toolbar {
   display: flex;
@@ -1138,12 +1111,6 @@ body:has(.media-viewer[open]) {
   .content {
     margin-left: 0;
     padding: 23px var(--content-pad) 40px;
-  }
-  .back {
-    position: static;
-    top: auto;
-    bottom: auto;
-    max-width: none;
   }
   .heading-row {
     margin-bottom: 18px;
