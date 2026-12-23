@@ -1,6 +1,6 @@
 # Lichtwerk
 
-![Lichtwerk gallery showing the media grid, filters, and tag navigation](docs/images/gallery.png)
+<img src="web/public/mark.svg" alt="Lichtwerk logo" width="240" height="240" />
 
 [![CI status on main](https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/ci.yml?query=branch%3Amain)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
