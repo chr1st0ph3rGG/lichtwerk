@@ -2,6 +2,12 @@ use super::Variant;
 use crate::State;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool};
+use std::str::FromStr;
+
+pub const GRID_FORMAT_ENV: &str = "GALLERY_PREVIEW_GRID_FORMAT";
+pub const GRID_QUALITY_ENV: &str = "GALLERY_PREVIEW_GRID_QUALITY";
+pub const LARGE_FORMAT_ENV: &str = "GALLERY_PREVIEW_LARGE_FORMAT";
+pub const LARGE_QUALITY_ENV: &str = "GALLERY_PREVIEW_LARGE_QUALITY";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
@@ -22,17 +28,41 @@ impl Format {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+impl FromStr for Format {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "jpg" | "jpeg" => Ok(Self::Jpeg),
+            "webp" => Ok(Self::Webp),
+            "avif" => Ok(Self::Avif),
+            _ => Err(()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Options {
     pub format: Format,
     pub quality: i16,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Settings {
     pub grid: Options,
     pub large: Options,
 }
+
+pub const DEFAULT_SETTINGS: Settings = Settings {
+    grid: Options {
+        format: Format::Webp,
+        quality: 80,
+    },
+    large: Options {
+        format: Format::Webp,
+        quality: 88,
+    },
+};
 
 impl Settings {
     pub fn valid(&self) -> bool {
@@ -40,6 +70,56 @@ impl Settings {
             && [&self.grid, &self.large]
                 .iter()
                 .all(|options| (1..=100).contains(&options.quality))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FieldOverrides {
+    pub format: Option<Format>,
+    pub quality: Option<i16>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EnvOverrides {
+    pub grid: FieldOverrides,
+    pub large: FieldOverrides,
+}
+
+#[derive(Serialize)]
+pub struct OverrideFlags {
+    pub format: bool,
+    pub quality: bool,
+}
+
+#[derive(Serialize)]
+pub struct OverrideView {
+    pub grid: OverrideFlags,
+    pub large: OverrideFlags,
+}
+
+impl EnvOverrides {
+    pub fn apply(&self, settings: &Settings) -> Settings {
+        Settings {
+            grid: Options {
+                format: self.grid.format.unwrap_or(settings.grid.format),
+                quality: self.grid.quality.unwrap_or(settings.grid.quality),
+            },
+            large: Options {
+                format: self.large.format.unwrap_or(settings.large.format),
+                quality: self.large.quality.unwrap_or(settings.large.quality),
+            },
+        }
+    }
+
+    pub fn view(&self) -> OverrideView {
+        let flags = |overrides: &FieldOverrides| OverrideFlags {
+            format: overrides.format.is_some(),
+            quality: overrides.quality.is_some(),
+        };
+        OverrideView {
+            grid: flags(&self.grid),
+            large: flags(&self.large),
+        }
     }
 }
 
@@ -156,7 +236,13 @@ pub async fn clear_cache(state: &State, group: CacheGroup) -> sqlx::Result<()> {
     tx.commit().await
 }
 
+pub async fn apply_env(state: &State) -> sqlx::Result<()> {
+    let current = settings(state).await?;
+    save(state, &current).await
+}
+
 pub async fn save(state: &State, settings: &Settings) -> sqlx::Result<()> {
+    let settings = state.settings.preview_overrides.apply(settings);
     let mut tx = state.db.begin().await?;
     let grid = update(&mut tx, "grid", &settings.grid).await?;
     let large = update(&mut tx, "large", &settings.large).await?;

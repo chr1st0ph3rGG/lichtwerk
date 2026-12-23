@@ -10,9 +10,9 @@
   <!-- List updated guidance or explain why the existing documentation still applies. -->
 - [ ] Development harness reviewed and updated where affected.
   <!-- List updated checks, fixtures, CI steps, or harness instructions. If no updates are needed, explain why the existing checks still apply. -->
-- [ ] Results of the applicable checks and any blockers recorded below.
-  <!-- Include any checks blocked by the environment and why. -->
+- [ ] Results of the applicable checks recorded below.
+  <!-- List the commands that ran and their outcomes. Do not mention checks that could not run locally. -->
 
 ## Verification
 
-<!-- List commands and outcomes. -->
+<!-- List commands that ran and their outcomes. Omit unavailable checks and local environment limitations. -->
