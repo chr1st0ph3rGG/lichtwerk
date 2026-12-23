@@ -27,6 +27,18 @@ def until(path, predicate):
         time.sleep(0.5)
     raise AssertionError(f"Timed out waiting for {path}")
 
+with client.open(base + "/health", timeout=5) as response:
+    assert response.status == 204
+    headers = response.headers
+    assert "default-src 'self'" in headers["Content-Security-Policy"]
+    assert "frame-ancestors 'none'" in headers["Content-Security-Policy"]
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert headers["X-Frame-Options"] == "DENY"
+    assert headers["Referrer-Policy"] == "no-referrer"
+    assert "camera=()" in headers["Permissions-Policy"]
+    assert headers["Cross-Origin-Opener-Policy"] == "same-origin"
+    assert "Strict-Transport-Security" not in headers
+
 try:
     call("/api/media")
     raise AssertionError("Anonymous API request accepted")
@@ -200,6 +212,16 @@ if fixture := os.environ.get("TEST_FIXTURE"):
     assert call(tag_path, {"description": ""})["description"] is None
     call(tag_path, {"description": "Notes for this collection"})
     print("Verified tag descriptions, uploaded and automatic thumbnails, and filename and manual order")
+    warm_item = next(item for item in call(f"/api/media?gallery={album['id']}")["items"] if item["name"] == "2.jpg")
+    call(f"/api/albums/{album['id']}/previews", {})
+    for _ in range(120):
+        status, _ = call(f"/api/preview/{warm_item['id']}/{warm_item['version']}/large", raw=True)
+        if status == 200:
+            break
+        time.sleep(0.5)
+    else:
+        raise AssertionError("Album large preview was not generated in the background")
+    print("Verified album large previews are prepared in the background")
 
 print("Login, Library hierarchy, album membership, AND filters, cursor, HTTP ranges and idempotent rescan passed")
 if fixture:

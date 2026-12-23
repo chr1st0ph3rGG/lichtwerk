@@ -27,7 +27,7 @@ Before final review, check the finished change against the issue's acceptance cr
 | --- | --- |
 | Rust code | `cargo fmt --all -- --check`, `cargo check --locked --workspace --all-targets`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo test --locked --workspace` succeed. Run the functional harness for behavior changes. |
 | Svelte or UI copy | `npm ci --prefix web`, `npm run lint --prefix web`, `npm run format:check --prefix web`, `npm run check --prefix web`, `npm test --prefix web`, `npm run test:coverage --prefix web`, and `npm run build --prefix web` succeed. The Chromium check covers English login and error copy, thumbnails, tags, shared albums, dialogs, mobile navigation, the video player, and URL routing (an album link survives a reload). |
-| Import, assignments, storage, or serving media | The functional harness covers initial setup before the first import, album and media assignment independence, tag intersection, cursor pagination, HTTP byte ranges, repeat scans, a replaced media directory, and preview invalidation after file replacement. It also checks atomic batch tagging and selection across pages. |
+| Import, assignments, storage, or serving media | The functional harness covers initial setup before the first import, album and media assignment independence, tag intersection, cursor pagination, HTTP byte ranges, repeat scans, a replaced media directory, preview invalidation after file replacement, and background album preview generation. It also checks atomic batch tagging and selection across pages. |
 | Catalog SQL, indexes, or pagination | Run the functional harness and the separate scale profile. Compare results with the same fixture, database settings, build profile, and hardware. |
 | Dockerfile, Compose, or environment variables | Validate the rendered Compose configuration and build the image. Start the stack with disposable bind mounts to verify changes to entry points, permissions, or service startup. |
 
@@ -52,7 +52,7 @@ cargo test --locked --workspace
 bash tests/harness.sh
 ```
 
-Set `PG_BIN` if `pg_config` points to another PostgreSQL version. Set `HARNESS_DB_PORT=auto` to select a free loopback port as CI does. Set `CHROMIUM` to a browser executable if its command is named differently. The browser test requires the person-to-album assignment created by the smoke test, so keep that order on each fresh run. The unauthenticated `/health` route returns HTTP 204 when PostgreSQL answers and HTTP 503 on a database error or timeout. The smoke test checks that the indexer and worker can do useful work.
+Set `PG_BIN` if `pg_config` points to another PostgreSQL version. Set `HARNESS_DB_PORT=auto` to select a free loopback port as CI does. Set `CHROMIUM` to a browser executable if its command is named differently. The browser test requires the person-to-album assignment created by the smoke test, so keep that order on each fresh run. The unauthenticated `/health` route returns HTTP 204 when PostgreSQL answers and HTTP 503 on a database error or timeout. The smoke test checks the security response headers and that the indexer and worker can do useful work.
 
 When a local environment lacks a prerequisite or cannot run a check, report that limitation to the operator outside the pull request. List only the checks that ran and their outcomes in the pull request description; CI reports the remaining checks on the pull request.
 

@@ -1,11 +1,15 @@
-# Lichtwerk
+<h1 align="center">Lichtwerk</h1>
 
-![Lichtwerk gallery showing the media grid, filters, and tag navigation](docs/images/gallery.png)
+<p align="center">
+  <img src="web/public/mark.svg" alt="Lichtwerk logo" width="240" height="240" />
+</p>
 
-[![CI status on main](https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/ci.yml?query=branch%3Amain)
-[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
-[![Docker Hub pulls](https://img.shields.io/docker/pulls/chr1st0ph3rgg/lichtwerk?logo=docker)](https://hub.docker.com/r/chr1st0ph3rgg/lichtwerk)
-[![GitHub stars](https://badgen.net/github/stars/chr1st0ph3rGG/lichtwerk)](https://github.com/chr1st0ph3rGG/lichtwerk)
+<p align="center">
+  <a href="https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="CI status on main" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue" alt="License: AGPL-3.0-only" /></a>
+  <a href="https://hub.docker.com/r/chr1st0ph3rgg/lichtwerk"><img src="https://img.shields.io/docker/pulls/chr1st0ph3rgg/lichtwerk?logo=docker" alt="Docker Hub pulls" /></a>
+  <a href="https://github.com/chr1st0ph3rGG/lichtwerk"><img src="https://badgen.net/github/stars/chr1st0ph3rGG/lichtwerk" alt="GitHub stars" /></a>
+</p>
 
 Lichtwerk is a self-hosted gallery for photos and videos in an existing media library. It uses Rust for the API, scanner, and preview worker, Svelte for the browser interface, and PostgreSQL for the catalog and job queue. The Rust web service serves the compiled Svelte files. Docker Compose runs the services using the published Docker image.
 
@@ -25,6 +29,8 @@ Compose mounts the media directory read-only at `/media/originals` and the `prev
 You can optionally manage the Compose stack through Dockge using the same `compose.yaml` and `.env`.
 
 If access to the Docker Hub repository requires authentication, run `docker login` on the Docker host before pulling.
+
+With password protection, Lichtwerk allows five failed sign-in attempts per client within 15 minutes before responding with HTTP 429 and a `Retry-After` header. One client cannot block other clients from signing in. Clients are identified by their connecting address; behind an HTTPS reverse proxy, set `GALLERY_TRUSTED_PROXIES` to the proxy's address or CIDR range so Lichtwerk uses the forwarded client address instead. All responses include a Content-Security-Policy and related security headers; setting `GALLERY_SECURE_COOKIE=true` also adds HTTP Strict Transport Security.
 
 When you open a new catalog, check the media source under **Initial setup** and choose **Start first scan**. The first scan runs after confirmation, including when `GALLERY_SCAN_SECONDS=0`. After setup, start additional scans from **Import** or use the configured interval. Set the interval to zero to disable scheduled scans. With password protection and an HTTPS reverse proxy, set `GALLERY_SECURE_COOKIE=true`. The default configuration is for a private network. Restarting the web service clears stored sessions and requires signing in again, so restart it after changing `GALLERY_ADMIN_PASSWORD` to end existing sessions.
 
@@ -107,7 +113,7 @@ Use **Select media** to tag several photos or videos at once. Click individual c
 - `GALLERY_WORKERS` controls concurrent preview jobs. The default is two CPU workers.
 - Video cards show the first still by default. Hover over the thumbnail to cycle through three stills for two seconds each. Move the pointer away to reset to the first still. Lichtwerk samples at 30 seconds, halfway through, and 30 seconds from the end. Videos up to a minute long use the 25%, 50%, and 75% points.
 - **Settings → Preview encoding** lets you choose format and quality separately for grid thumbnails and large photo previews. Grid thumbnails support WebP, AVIF, and JPEG. Large photo previews support WebP and AVIF. Set `GALLERY_PREVIEW_GRID_FORMAT`, `GALLERY_PREVIEW_GRID_QUALITY`, `GALLERY_PREVIEW_LARGE_FORMAT`, or `GALLERY_PREVIEW_LARGE_QUALITY` to override individual options. Options controlled by an environment variable are disabled with a note naming the variable. **Reset to defaults** restores WebP with quality 80 for grid thumbnails and WebP with quality 88 for large photo previews.
-- The same settings show disk use for persistent thumbnails and large photo previews. Use **Clear thumbnails** or **Clear previews** to queue removal for that group. The worker regenerates files as they are requested.
+- The same settings show disk use for persistent thumbnails and large photo previews. Use **Clear thumbnails** or **Clear previews** to queue removal for that group. The worker regenerates grid thumbnails and video stills in the background. While an album is open, the worker prepares large photo previews for its photos in the background; other large photo previews regenerate when opened.
 - Photo thumbnails and initial video frames stay on the preview volume across restarts. After an encoding change, the worker replaces saved thumbnails in the background. Existing thumbnails are available until their replacements are ready.
 - `GALLERY_CACHE_MIB` limits the cache for large photo previews and video hover frames in MiB. The worker evicts the least recently used files in that cache. Persistent grid thumbnails use space on the same volume outside that budget.
 - Back up PostgreSQL regularly, for example with `docker compose exec -T db pg_dump -U gallery -Fc gallery > gallery.dump`. This backup includes manually maintained tags and person assignments.
@@ -134,7 +140,7 @@ The historical baseline below used two million entries, 400 people, and 8,000 al
 
 | Path | Responsibility |
 | --- | --- |
-| `crates/gallery/src/catalog.rs` | Queries, filters, and assignments |
+| `crates/gallery/src/catalog/` | Queries, filters, and assignments |
 | `crates/gallery/src/scan.rs` | Media scans, recovery, and file reconciliation |
 | `crates/gallery/src/media.rs` | Preview jobs, FFmpeg, libvips, and cache |
 | `crates/gallery/src/http.rs` | Authentication, HTTP API, and original-file streaming |

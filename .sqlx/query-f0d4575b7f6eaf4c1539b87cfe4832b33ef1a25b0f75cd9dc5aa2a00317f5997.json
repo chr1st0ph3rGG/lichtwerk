@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM tags\n         WHERE namespace='person' AND (source_key=$1 OR tag_key=$1)\n         ORDER BY (source_key=$1) DESC, id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f0d4575b7f6eaf4c1539b87cfe4832b33ef1a25b0f75cd9dc5aa2a00317f5997"
+}

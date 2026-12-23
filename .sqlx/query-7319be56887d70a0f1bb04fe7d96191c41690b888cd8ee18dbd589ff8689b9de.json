@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO scan_skips(scan_id,path,error) VALUES($1,$2,$3)\n         ON CONFLICT(scan_id,path) DO UPDATE SET error=excluded.error",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7319be56887d70a0f1bb04fe7d96191c41690b888cd8ee18dbd589ff8689b9de"
+}
