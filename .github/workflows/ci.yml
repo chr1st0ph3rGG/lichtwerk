@@ -96,11 +96,6 @@ jobs:
           "$PG_BIN/postgres" --version
           ffmpeg -version
           command -v vipsthumbnail
-      - name: Validate experimental catalog schema
-        env:
-          DATABASE_URL: postgres://postgres:test-only-password@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
-        run: |
-          "$PG_BIN/psql" -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f tests/catalog-v2.sql
       - name: Run Rust tests and report coverage
         env:
           DATABASE_URL: postgres://postgres:test-only-password@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres

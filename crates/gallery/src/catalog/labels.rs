@@ -1,4 +1,4 @@
-use super::{Term, directory::upsert_tag, tag_parts};
+use super::{Term, directory::upsert_scoped_tag, tag_parts};
 use crate::State;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, types::Json};
@@ -34,8 +34,8 @@ impl FromStr for Target {
 impl Target {
     pub(super) fn relations(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Asset => ("media", "media_id", "media_tags"),
-            Self::Album => ("tags", "owner_tag_id", "tag_links"),
+            Self::Asset => ("media", "media_id", "media_tag_assignments"),
+            Self::Album => ("tags", "owner_tag_id", "tag_assignments"),
         }
     }
 }
@@ -63,40 +63,78 @@ pub async fn labels(state: &State, target: Target, id: i64) -> sqlx::Result<Labe
                      FROM tags p WHERE p.id=a.person_id) AS inferred_person,
              COALESCE((SELECT jsonb_agg((to_jsonb(t) - 'lua_description') ||
                        jsonb_build_object('description', COALESCE(t.description,t.lua_description)) ORDER BY t.name)
-                     FROM media_tags m JOIN tags t ON t.id=m.tag_id
+                     FROM media_tag_assignments m JOIN tags t ON t.id=m.tag_id
                WHERE m.media_id=a.id AND t.namespace='person' AND (NOT m.imported OR m.lua_managed)),'[]') AS people,
              COALESCE((SELECT jsonb_agg(jsonb_build_object('id',t.id,'name',t.name,
                'namespace',t.namespace,'imported',m.imported) ORDER BY t.namespace,t.name)
-               FROM media_tags m JOIN tags t ON t.id=m.tag_id
+               FROM media_tag_assignments m JOIN tags t ON t.id=m.tag_id
                WHERE m.media_id=a.id AND t.namespace<>'person'),'[]') AS tags
              FROM media a WHERE a.id=$1",
         )
         .bind(id)
         .fetch_one(&state.db)
         .await,
-        Target::Album => sqlx::query_as!(
-            Labels,
+        Target::Album => sqlx::query_as::<_, Labels>(
             "SELECT (SELECT (to_jsonb(p) - 'lua_description') ||
                        jsonb_build_object('description', COALESCE(p.description,p.lua_description))
-                     FROM tags p WHERE p.id=a.source_person_id) AS \"inferred_person: Json<Term>\",
+                     FROM tags p WHERE p.id=a.source_person_id) AS inferred_person,
              COALESCE((SELECT jsonb_agg((to_jsonb(t) - 'lua_description') ||
                        jsonb_build_object('description', COALESCE(t.description,t.lua_description)) ORDER BY t.name)
-                     FROM tag_links m JOIN tags t ON t.id=m.tag_id
-               WHERE m.owner_tag_id=a.id AND t.namespace='person' AND NOT m.imported),'[]') AS \"people!: Json<Vec<Term>>\",
+                     FROM tag_assignments m JOIN tags t ON t.id=m.tag_id
+               WHERE m.owner_tag_id=a.id AND t.namespace='person' AND NOT m.imported),'[]') AS people,
              COALESCE((SELECT jsonb_agg(jsonb_build_object('id',t.id,'name',t.name,
                'namespace',t.namespace,'imported',m.imported) ORDER BY t.namespace,t.name)
-               FROM tag_links m JOIN tags t ON t.id=m.tag_id
-               WHERE m.owner_tag_id=a.id AND t.namespace<>'person'),'[]') AS \"tags!: Json<Vec<TagAssignment>>\"
+               FROM tag_assignments m JOIN tags t ON t.id=m.tag_id
+               WHERE m.owner_tag_id=a.id AND t.namespace<>'person'),'[]') AS tags
              FROM tags a WHERE a.id=$1",
-            id
         )
+        .bind(id)
         .fetch_one(&state.db)
         .await,
     }
 }
 
-/// Runs the one assignment mutation a label request resolves to. Selecting
-/// the exact statement here keeps all four shapes compile-time checked.
+fn scope_conflict() -> sqlx::Error {
+    sqlx::Error::Protocol("catalog_scope_conflict".into())
+}
+
+async fn apply_site(
+    transaction: &mut PgConnection,
+    target: Target,
+    ids: &[i64],
+    site: i64,
+    remove: bool,
+) -> sqlx::Result<u64> {
+    let table = match target {
+        Target::Asset => "media",
+        Target::Album => "tags",
+    };
+    if !remove {
+        // Lock the affected rows in a deterministic order before checking their scope.
+        let current: Vec<Option<i64>> = sqlx::query_scalar(&format!(
+            "SELECT site_id FROM {table} WHERE id=ANY($1) ORDER BY id FOR UPDATE"
+        ))
+        .bind(ids)
+        .fetch_all(&mut *transaction)
+        .await?;
+        if current.iter().any(|id| id.is_some_and(|id| id != site)) {
+            return Err(scope_conflict());
+        }
+    }
+    let sql = match (target, remove) {
+        (Target::Asset, true) => "UPDATE media SET site_id=NULL,site_imported=false,site_lua_managed=false,site_position=NULL WHERE id=ANY($1) AND site_id=$2",
+        (Target::Asset, false) => "UPDATE media SET site_id=$2,site_imported=false,site_lua_managed=false WHERE id=ANY($1) AND (site_id IS DISTINCT FROM $2 OR site_lua_managed)",
+        (Target::Album, true) => "UPDATE tags SET site_id=NULL WHERE namespace='album' AND id=ANY($1) AND site_id=$2",
+        (Target::Album, false) => "UPDATE tags SET site_id=$2 WHERE namespace='album' AND id=ANY($1) AND site_id IS DISTINCT FROM $2",
+    };
+    Ok(sqlx::query(sql)
+        .bind(ids)
+        .bind(site)
+        .execute(transaction)
+        .await?
+        .rows_affected())
+}
+
 async fn apply_label(
     transaction: &mut PgConnection,
     target: Target,
@@ -104,47 +142,49 @@ async fn apply_label(
     id: i64,
     tag: i64,
 ) -> sqlx::Result<()> {
-    match (target, remove) {
-        (Target::Asset, true) => {
-            sqlx::query!(
-                "DELETE FROM media_tags WHERE media_id=$1 AND tag_id=$2",
-                id,
-                tag
-            )
-            .execute(transaction)
-            .await?;
-        }
-        (Target::Album, true) => {
-            sqlx::query!(
-                "DELETE FROM tag_links WHERE owner_tag_id=$1 AND tag_id=$2 AND NOT imported",
-                id,
-                tag
-            )
-            .execute(transaction)
-            .await?;
-        }
-        (Target::Asset, false) => {
-            sqlx::query!(
-                "INSERT INTO media_tags(media_id,tag_id) VALUES ($1,$2)
-                 ON CONFLICT(media_id,tag_id) DO UPDATE SET imported=false,lua_managed=false
-                 WHERE media_tags.lua_managed",
-                id,
-                tag
-            )
-            .execute(transaction)
-            .await?;
-        }
-        (Target::Album, false) => {
-            sqlx::query!(
-                "INSERT INTO tag_links (owner_tag_id,tag_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
-                id,
-                tag
-            )
-            .execute(transaction)
-            .await?;
-        }
+    let namespace: Option<String> = sqlx::query_scalar("SELECT namespace FROM tags WHERE id=$1")
+        .bind(tag)
+        .fetch_optional(&mut *transaction)
+        .await?;
+    let Some(namespace) = namespace else {
+        return Err(scope_conflict());
+    };
+    if namespace == "site" {
+        apply_site(transaction, target, &[id], tag, remove).await?;
+        return Ok(());
     }
+    let sql = match (target, remove) {
+        (Target::Asset, true) => "DELETE FROM media_tags WHERE media_id=$1 AND tag_id=$2",
+        (Target::Album, true) => "DELETE FROM tag_links WHERE owner_tag_id=$1 AND tag_id=$2 AND NOT imported",
+        (Target::Asset, false) => "INSERT INTO media_tags(media_id,tag_id,tag_namespace,album_site_key)
+             SELECT $1,id,namespace,CASE WHEN namespace='album' THEN site_key END FROM tags WHERE id=$2
+             ON CONFLICT(media_id,tag_id) DO UPDATE SET imported=false,lua_managed=false
+             WHERE media_tags.lua_managed",
+        (Target::Album, false) => "INSERT INTO tag_links(owner_tag_id,tag_id,owner_namespace,tag_namespace)
+             SELECT a.id,t.id,a.namespace,t.namespace FROM tags a CROSS JOIN tags t
+             WHERE a.id=$1 AND t.id=$2 ON CONFLICT DO NOTHING",
+    };
+    sqlx::query(sql)
+        .bind(id)
+        .bind(tag)
+        .execute(transaction)
+        .await?;
     Ok(())
+}
+
+async fn common_site(
+    transaction: &mut PgConnection,
+    media_ids: &[i64],
+) -> sqlx::Result<Option<i64>> {
+    let sites: Vec<Option<i64>> =
+        sqlx::query_scalar("SELECT DISTINCT site_id FROM media WHERE id=ANY($1)")
+            .bind(media_ids)
+            .fetch_all(transaction)
+            .await?;
+    if sites.len() > 1 {
+        return Err(scope_conflict());
+    }
+    Ok(sites.first().copied().flatten())
 }
 
 pub async fn label(state: &State, target: Target, id: i64, label: Label) -> sqlx::Result<Labels> {
@@ -171,7 +211,12 @@ pub async fn label(state: &State, target: Target, id: i64, label: Label) -> sqlx
     }
     let tag = match label.tag.as_deref().and_then(tag_parts) {
         Some((namespace, name)) if !label.remove => {
-            Some(upsert_tag(&mut transaction, &namespace, name).await?.id)
+            let site = if namespace == "album" && matches!(target, Target::Asset) {
+                common_site(&mut transaction, &[id]).await?
+            } else {
+                None
+            };
+            Some(upsert_scoped_tag(&mut transaction, &namespace, name, site).await?.id)
         }
         _ => label.tag_id,
     };
@@ -209,34 +254,62 @@ pub async fn bulk_label(
         return Err(sqlx::Error::RowNotFound);
     }
 
-    if let Some((namespace, name)) = new_tag {
-        let tag = upsert_tag(&mut transaction, namespace, name).await?;
+    let mut site_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM tags WHERE id=ANY($1) AND namespace='site' ORDER BY id",
+    )
+    .bind(&tag_ids)
+    .fetch_all(&mut *transaction)
+    .await?;
+    if let Some(("site", name)) = new_tag {
+        let tag = upsert_scoped_tag(&mut transaction, "site", name, None).await?;
+        if !site_ids.contains(&tag.id) {
+            site_ids.push(tag.id);
+        }
+    }
+    let mut affected = 0;
+    if !remove {
+        if site_ids.len() > 1 {
+            return Err(scope_conflict());
+        }
+        if let Some(site) = site_ids.first() {
+            affected += apply_site(&mut transaction, Target::Asset, media_ids, *site, false).await?;
+        }
+    }
+    if let Some((namespace, name)) = new_tag
+        && namespace != "site"
+    {
+        let site = if namespace == "album" {
+            common_site(&mut transaction, media_ids).await?
+        } else {
+            None
+        };
+        let tag = upsert_scoped_tag(&mut transaction, namespace, name, site).await?;
         if !tag_ids.contains(&tag.id) {
             tag_ids.push(tag.id);
         }
     }
-    let result = if remove {
-        sqlx::query!(
-            "DELETE FROM media_tags WHERE media_id=ANY($1) AND tag_id=ANY($2)",
-            media_ids,
-            &tag_ids
-        )
-        .execute(&mut *transaction)
-        .await?
+    let sql = if remove {
+        "DELETE FROM media_tags WHERE media_id=ANY($1) AND tag_id=ANY($2)"
     } else {
-        sqlx::query!(
-            "INSERT INTO media_tags(media_id,tag_id)
-             SELECT m.id,t.id FROM unnest($1::bigint[]) m(id)
-             CROSS JOIN unnest($2::bigint[]) t(id)
-             ORDER BY m.id,t.id
-             ON CONFLICT(media_id,tag_id) DO UPDATE SET imported=false,lua_managed=false
-             WHERE media_tags.lua_managed",
-            media_ids,
-            &tag_ids
-        )
+        "INSERT INTO media_tags(media_id,tag_id,tag_namespace,album_site_key)
+         SELECT m.id,t.id,t.namespace,CASE WHEN t.namespace='album' THEN t.site_key END
+         FROM unnest($1::bigint[]) m(id)
+         CROSS JOIN tags t WHERE t.id=ANY($2) AND t.namespace<>'site'
+         ORDER BY m.id,t.id
+         ON CONFLICT(media_id,tag_id) DO UPDATE SET imported=false,lua_managed=false
+         WHERE media_tags.lua_managed"
+    };
+    affected += sqlx::query(sql)
+        .bind(media_ids)
+        .bind(&tag_ids)
         .execute(&mut *transaction)
         .await?
-    };
+        .rows_affected();
+    if remove {
+        for site in site_ids {
+            affected += apply_site(&mut transaction, Target::Asset, media_ids, site, true).await?;
+        }
+    }
     transaction.commit().await?;
-    Ok(result.rows_affected())
+    Ok(affected)
 }

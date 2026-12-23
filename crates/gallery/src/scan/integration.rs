@@ -1548,7 +1548,7 @@ async fn tag_id(g: &Gallery, namespace: &str, name: &str) -> Result<Option<i64>>
 
 async fn assignment_names(g: &Gallery, file: &str, namespace: &str) -> Result<Vec<String>> {
     Ok(sqlx::query_scalar(
-        "SELECT t.name FROM media_tags r
+        "SELECT t.name FROM media_tag_assignments r
          JOIN media m ON m.id=r.media_id JOIN tags t ON t.id=r.tag_id
          WHERE m.name=$1 AND t.namespace=$2 ORDER BY t.name",
     )
