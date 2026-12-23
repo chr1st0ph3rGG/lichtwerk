@@ -754,9 +754,12 @@ button.chip:hover,
   white-space: nowrap;
 }
 .card-copy > .site-name {
-  justify-self: end;
   gap: 3px;
-  max-width: 100%;
+  min-width: 0;
+}
+.card-copy > .site-name > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .card-copy > .site-name svg {
   flex: none;

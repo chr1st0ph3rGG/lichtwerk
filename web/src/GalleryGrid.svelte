@@ -133,7 +133,7 @@
         <div class="card-copy">
           <strong title={item.source_path ?? title}>{title}</strong>
           {#if albumMode && item.site_name}
-            <span class="site-name"><Globe size={13} aria-hidden="true" />{item.site_name}</span>
+            <span class="site-name"><Globe size={13} aria-hidden="true" /><span>{item.site_name}</span></span>
           {/if}
         </div>
       </button>
