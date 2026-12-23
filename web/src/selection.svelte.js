@@ -15,9 +15,9 @@ export function createSelection() {
 
   function select(items, item, extend) {
     const updated = new Set(ids);
-    const from = anchor === null ? -1 : items.findIndex(entry => entry.id === anchor);
+    const from = anchor === null ? -1 : items.findIndex((entry) => entry.id === anchor);
     if (extend && from !== -1) {
-      const to = items.findIndex(entry => entry.id === item.id);
+      const to = items.findIndex((entry) => entry.id === item.id);
       for (const entry of items.slice(Math.min(from, to), Math.max(from, to) + 1)) updated.add(entry.id);
     } else {
       if (updated.has(item.id)) updated.delete(item.id);
@@ -28,7 +28,7 @@ export function createSelection() {
   }
 
   function selectLoaded(items) {
-    ids = new Set(items.map(item => item.id));
+    ids = new Set(items.map((item) => item.id));
     anchor = null;
   }
 
@@ -36,17 +36,30 @@ export function createSelection() {
     if (!active) return;
     if (event.key === 'Escape') {
       stop();
-    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a'
-      && !event.target.closest?.('input, textarea, select, [contenteditable]')) {
+    } else if (
+      (event.ctrlKey || event.metaKey) &&
+      event.key.toLowerCase() === 'a' &&
+      !event.target.closest?.('input, textarea, select, [contenteditable]')
+    ) {
       event.preventDefault();
       selectLoaded(items);
     }
   }
 
   return {
-    get active() { return active; },
-    get ids() { return ids; },
-    start() { active = true; },
-    clear, stop, select, selectLoaded, handleKey,
+    get active() {
+      return active;
+    },
+    get ids() {
+      return ids;
+    },
+    start() {
+      active = true;
+    },
+    clear,
+    stop,
+    select,
+    selectLoaded,
+    handleKey
   };
 }

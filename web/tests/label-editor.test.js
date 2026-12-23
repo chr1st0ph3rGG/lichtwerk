@@ -10,40 +10,53 @@ const trip = { id: 13, name: 'Trip', namespace: 'album', imported: false };
 
 afterEach(() => vi.unstubAllGlobals());
 
-function mockLabels(initial, { update = labels => labels, tags = () => ({ items: [], next: null }) } = {}) {
+function mockLabels(initial, { update = (labels) => labels, tags = () => ({ items: [], next: null }) } = {}) {
   let current = initial;
   const requests = [];
-  vi.stubGlobal('fetch', vi.fn(async (path, init) => {
-    requests.push({ path, init });
-    const url = new URL(path, 'http://localhost');
-    if (url.pathname === '/api/tags') {
-      return Response.json(await tags(url.searchParams));
-    }
-    if (init?.method === 'POST') current = update(JSON.parse(init.body), current);
-    return Response.json(current);
-  }));
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (path, init) => {
+      requests.push({ path, init });
+      const url = new URL(path, 'http://localhost');
+      if (url.pathname === '/api/tags') {
+        return Response.json(await tags(url.searchParams));
+      }
+      if (init?.method === 'POST') current = update(JSON.parse(init.body), current);
+      return Response.json(current);
+    })
+  );
   return requests;
 }
 
 function fromTags(list) {
-  return params => {
+  return (params) => {
     const namespace = params.get('namespace') ?? '';
     const needle = (params.get('q') ?? '').toLowerCase();
     return {
-      items: list.filter(tag => tag.namespace === namespace && tag.name.toLowerCase().includes(needle)),
-      next: null,
+      items: list.filter((tag) => tag.namespace === namespace && tag.name.toLowerCase().includes(needle)),
+      next: null
     };
   };
 }
 
 test('shows people and tags in one cloud and lets an imported album be removed from a photo', async () => {
-  const inferred = { id: 30, name: 'Inferred', namespace: 'person', description: null, source_path: null, manual_order: false };
+  const inferred = {
+    id: 30,
+    name: 'Inferred',
+    namespace: 'person',
+    description: null,
+    source_path: null,
+    manual_order: false
+  };
   const imported = { id: 14, name: 'Vacation', namespace: 'album', imported: true };
-  const requests = mockLabels({ inferred_person: inferred, people: [ada], tags: [travel, imported] }, {
-    update: (_, labels) => ({ ...labels, tags: [travel] }),
-  });
+  const requests = mockLabels(
+    { inferred_person: inferred, people: [ada], tags: [travel, imported] },
+    {
+      update: (_, labels) => ({ ...labels, tags: [travel] })
+    }
+  );
   const { container } = render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [ada], allTags: [travel, trip], onupdate: vi.fn() },
+    props: { target: 'asset', id: 8, people: [ada], allTags: [travel, trip], onupdate: vi.fn() }
   });
 
   await screen.findByRole('heading', { name: 'Tags' });
@@ -59,7 +72,7 @@ test('shows people and tags in one cloud and lets an imported album be removed f
   expect(screen.getByRole('button', { name: 'Remove tag Travel' })).toBeTruthy();
   await fireEvent.click(screen.getByRole('button', { name: 'Remove tag Vacation' }));
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Album Vacation' })).toBeNull());
-  const post = requests.find(request => request.init?.method === 'POST');
+  const post = requests.find((request) => request.init?.method === 'POST');
   expect(JSON.parse(post.init.body)).toEqual({ tag_id: imported.id, remove: true });
   expect(screen.getAllByRole('button', { name: 'Add tag' })).toHaveLength(1);
   expect(screen.queryByRole('combobox')).toBeNull();
@@ -67,46 +80,50 @@ test('shows people and tags in one cloud and lets an imported album be removed f
 
 test('offers namespaces first, then tags in the chosen namespace', async () => {
   const requests = mockLabels(emptyLabels, {
-    update: body => body.tag_id === ada.id ? { ...emptyLabels, people: [ada] } : emptyLabels,
-    tags: fromTags([ada]),
+    update: (body) => (body.tag_id === ada.id ? { ...emptyLabels, people: [ada] } : emptyLabels),
+    tags: fromTags([ada])
   });
   render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [ada], allTags: [travel, trip], onupdate: vi.fn() },
+    props: { target: 'asset', id: 8, people: [ada], allTags: [travel, trip], onupdate: vi.fn() }
   });
   await screen.findByRole('heading', { name: 'Tags' });
   const user = userEvent.setup();
 
   await user.click(screen.getByRole('button', { name: 'Add tag' }));
   const input = screen.getByRole('combobox', { name: 'Add tag' });
-  const initialOptions = (await screen.findAllByRole('option')).map(option => option.textContent.trim());
-  expect(initialOptions).toEqual([
-    'age::', 'album::', 'person::', 'releasedate::', 'site::', 'theme::',
-  ]);
+  const initialOptions = (await screen.findAllByRole('option')).map((option) => option.textContent.trim());
+  expect(initialOptions).toEqual(['age::', 'album::', 'person::', 'releasedate::', 'site::', 'theme::']);
 
   await user.type(input, 'per');
-  expect((await screen.findAllByRole('option')).map(option => option.textContent.trim()))
-    .toContain('person::');
+  expect((await screen.findAllByRole('option')).map((option) => option.textContent.trim())).toContain('person::');
   await user.click(screen.getByRole('option', { name: 'person::' }));
   expect(input.value).toBe('person::');
 
   await screen.findByRole('option', { name: /Ada/ });
   await user.type(input, 'Ad');
   await user.click(screen.getByRole('option', { name: /Ada/ }));
-  await waitFor(() => expect(requests.some(request => request.init?.method === 'POST')).toBe(true));
-  const post = requests.find(request => request.init?.method === 'POST');
+  await waitFor(() => expect(requests.some((request) => request.init?.method === 'POST')).toBe(true));
+  const post = requests.find((request) => request.init?.method === 'POST');
   expect(JSON.parse(post.init.body)).toEqual({ tag_id: ada.id });
   expect(await screen.findByRole('button', { name: 'Person Ada' })).toBeTruthy();
   expect(screen.queryByRole('combobox')).toBeNull();
 });
 
 test('adds a typed tag that does not exist yet', async () => {
-  const grace = { id: 31, name: 'Grace', namespace: 'person', description: null, source_path: null, manual_order: false };
+  const grace = {
+    id: 31,
+    name: 'Grace',
+    namespace: 'person',
+    description: null,
+    source_path: null,
+    manual_order: false
+  };
   const requests = mockLabels(emptyLabels, {
     update: () => ({ ...emptyLabels, people: [grace] }),
-    tags: fromTags([ada]),
+    tags: fromTags([ada])
   });
   render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [ada], allTags: [], onupdate: vi.fn() },
+    props: { target: 'asset', id: 8, people: [ada], allTags: [], onupdate: vi.fn() }
   });
   await screen.findByRole('heading', { name: 'Tags' });
   const user = userEvent.setup();
@@ -115,8 +132,8 @@ test('adds a typed tag that does not exist yet', async () => {
   const input = screen.getByRole('combobox', { name: 'Add tag' });
   await user.type(input, 'person::Grace');
   await user.click(await screen.findByRole('option', { name: 'Create tag person::Grace' }));
-  await waitFor(() => expect(requests.some(request => request.init?.method === 'POST')).toBe(true));
-  const post = requests.find(request => request.init?.method === 'POST');
+  await waitFor(() => expect(requests.some((request) => request.init?.method === 'POST')).toBe(true));
+  const post = requests.find((request) => request.init?.method === 'POST');
   expect(post.path).toBe('/api/asset/8/label');
   expect(JSON.parse(post.init.body)).toEqual({ tag: 'person::Grace' });
   expect(await screen.findByRole('button', { name: 'Person Grace' })).toBeTruthy();
@@ -126,10 +143,10 @@ test('creates a general tag when Enter submits a name without a namespace', asyn
   const outdoor = { id: 40, name: 'Outdoor', namespace: '', imported: false };
   const requests = mockLabels(emptyLabels, {
     update: () => ({ ...emptyLabels, tags: [outdoor] }),
-    tags: fromTags([outdoor]),
+    tags: fromTags([outdoor])
   });
   render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [], allTags: [], onupdate: vi.fn() },
+    props: { target: 'asset', id: 8, people: [], allTags: [], onupdate: vi.fn() }
   });
   await screen.findByRole('heading', { name: 'Tags' });
   const user = userEvent.setup();
@@ -138,19 +155,19 @@ test('creates a general tag when Enter submits a name without a namespace', asyn
   const input = screen.getByRole('combobox', { name: 'Add tag' });
   await user.type(input, 'Outdoor');
   await user.keyboard('{Enter}');
-  await waitFor(() => expect(requests.some(request => request.init?.method === 'POST')).toBe(true));
-  const post = requests.find(request => request.init?.method === 'POST');
+  await waitFor(() => expect(requests.some((request) => request.init?.method === 'POST')).toBe(true));
+  const post = requests.find((request) => request.init?.method === 'POST');
   expect(JSON.parse(post.init.body)).toEqual({ tag: 'Outdoor' });
   expect(await screen.findByRole('button', { name: 'Outdoor' })).toBeTruthy();
 });
 
 test('navigates suggestions with the keyboard and closes the input with Escape', async () => {
   const requests = mockLabels(emptyLabels, {
-    update: body => body.tag_id === travel.id ? { ...emptyLabels, tags: [travel] } : emptyLabels,
-    tags: fromTags([travel]),
+    update: (body) => (body.tag_id === travel.id ? { ...emptyLabels, tags: [travel] } : emptyLabels),
+    tags: fromTags([travel])
   });
   render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [], allTags: [travel], onupdate: vi.fn() },
+    props: { target: 'asset', id: 8, people: [], allTags: [travel], onupdate: vi.fn() }
   });
   await screen.findByRole('heading', { name: 'Tags' });
   const user = userEvent.setup();
@@ -162,9 +179,10 @@ test('navigates suggestions with the keyboard and closes the input with Escape',
   await fireEvent.keyDown(input, { key: 'ArrowDown' });
   expect(option.getAttribute('aria-selected')).toBe('true');
   await fireEvent.keyDown(input, { key: 'Enter' });
-  await waitFor(() => expect(requests.some(request => request.init?.method === 'POST')).toBe(true));
-  expect(JSON.parse(requests.find(request => request.init?.method === 'POST').init.body))
-    .toEqual({ tag_id: travel.id });
+  await waitFor(() => expect(requests.some((request) => request.init?.method === 'POST')).toBe(true));
+  expect(JSON.parse(requests.find((request) => request.init?.method === 'POST').init.body)).toEqual({
+    tag_id: travel.id
+  });
 
   await user.click(screen.getByRole('button', { name: 'Add tag' }));
   const reopened = screen.getByRole('combobox', { name: 'Add tag' });
@@ -175,7 +193,7 @@ test('navigates suggestions with the keyboard and closes the input with Escape',
 test('hides suggestions while the tag input is not focused', async () => {
   mockLabels(emptyLabels, { tags: fromTags([ada]) });
   render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [ada], allTags: [], onupdate: vi.fn() },
+    props: { target: 'asset', id: 8, people: [ada], allTags: [], onupdate: vi.fn() }
   });
   await screen.findByRole('heading', { name: 'Tags' });
   const user = userEvent.setup();
@@ -198,14 +216,14 @@ test('loads more suggestions when scrolling to the bottom', async () => {
   const cleo = { id: 23, name: 'Cleo', namespace: 'person', description: null, source_path: null, manual_order: false };
   const pageRequests = [];
   mockLabels(emptyLabels, {
-    tags: params => {
+    tags: (params) => {
       pageRequests.push(params);
       if (params.get('cursor') === 'cursor-2') return { items: [cleo], next: null };
       return { items: [ada, bea], next: 'cursor-2' };
-    },
+    }
   });
   render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [], allTags: [], onupdate: vi.fn() },
+    props: { target: 'asset', id: 8, people: [], allTags: [], onupdate: vi.fn() }
   });
   await screen.findByRole('heading', { name: 'Tags' });
   const user = userEvent.setup();
@@ -232,13 +250,13 @@ test('searches all matching tags on the server as the user types', async () => {
   const zoe = { id: 99, name: 'Zoe', namespace: 'person', description: null, source_path: null, manual_order: false };
   const queries = [];
   mockLabels(emptyLabels, {
-    tags: params => {
+    tags: (params) => {
       queries.push({ namespace: params.get('namespace'), q: params.get('q') });
       return { items: params.get('q') === 'Zo' ? [zoe] : [], next: null };
-    },
+    }
   });
   render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [ada], allTags: [], onupdate: vi.fn() },
+    props: { target: 'asset', id: 8, people: [ada], allTags: [], onupdate: vi.fn() }
   });
   await screen.findByRole('heading', { name: 'Tags' });
   const user = userEvent.setup();

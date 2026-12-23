@@ -36,7 +36,7 @@
     }
     return entries;
   });
-  const assignedIds = $derived(new Set(cloud.map(entry => entry.id)));
+  const assignedIds = $derived(new Set(cloud.map((entry) => entry.id)));
   const knownTags = $derived.by(() => {
     const known = new Map();
     for (const entry of [...cloud, ...(people ?? []), ...(allTags ?? [])]) {
@@ -44,10 +44,11 @@
     }
     return [...known.values()];
   });
-  const namespaces = $derived([...new Set([
-    ...Object.keys(tagNamespaces),
-    ...knownTags.map(entry => entry.namespace).filter(Boolean),
-  ])].sort((left, right) => left.localeCompare(right)));
+  const namespaces = $derived(
+    [...new Set([...Object.keys(tagNamespaces), ...knownTags.map((entry) => entry.namespace).filter(Boolean)])].sort(
+      (left, right) => left.localeCompare(right)
+    )
+  );
   const remoteKey = $derived.by(() => {
     const { namespaced, namespace, name } = splitTagInput(tag);
     if (namespaced) {
@@ -59,19 +60,22 @@
   const remoteTags = $derived(remote.key !== '' && remote.key === remoteKey ? remote.tags : null);
   const suggestions = $derived(suggestTags(tag, knownTags, namespaces, assignedIds, remoteTags));
   const options = $derived([
-    ...suggestions.namespaces.map(namespace => ({ kind: 'namespace', id: 'namespace-' + namespace, namespace })),
-    ...suggestions.tags.map(entry => ({ kind: 'tag', id: 'tag-' + entry.id, tag: entry })),
-    ...(suggestions.create ? [{ kind: 'create', id: 'create', value: suggestions.create }] : []),
+    ...suggestions.namespaces.map((namespace) => ({ kind: 'namespace', id: 'namespace-' + namespace, namespace })),
+    ...suggestions.tags.map((entry) => ({ kind: 'tag', id: 'tag-' + entry.id, tag: entry })),
+    ...(suggestions.create ? [{ kind: 'create', id: 'create', value: suggestions.create }] : [])
   ]);
   const showSuggestions = $derived(adding && inputFocused && (options.length > 0 || remote.loading));
-  const activeId = $derived(activeIndex >= 0 && options[activeIndex]
-    ? 'tag-option-' + options[activeIndex].id : undefined);
+  const activeId = $derived(
+    activeIndex >= 0 && options[activeIndex] ? 'tag-option-' + options[activeIndex].id : undefined
+  );
 
   $effect(() => {
     const controller = new AbortController();
     api(`/${target}/${id}/label`, { signal: controller.signal })
-      .then(result => labels = result)
-      .catch(cause => { if (!controller.signal.aborted) error = cause.message; });
+      .then((result) => (labels = result))
+      .catch((cause) => {
+        if (!controller.signal.aborted) error = cause.message;
+      });
     return () => controller.abort();
   });
 
@@ -108,17 +112,20 @@
       const controller = new AbortController();
       remoteController = controller;
       fetchTagPage(targetNamespace, name, null, controller.signal)
-        .then(result => {
+        .then((result) => {
           if (generation !== remoteGeneration || controller.signal.aborted) return;
           remote = { key, tags: result.items, next: result.next, loading: false };
         })
-        .catch(cause => {
+        .catch((cause) => {
           if (generation !== remoteGeneration || controller.signal.aborted) return;
           remote = { key, tags: [], next: null, loading: false };
           error = cause.message;
         });
     }, delay);
-    return () => { clearTimeout(remoteTimer); remoteController?.abort(); };
+    return () => {
+      clearTimeout(remoteTimer);
+      remoteController?.abort();
+    };
   });
 
   async function fetchTagPage(namespace, query, cursor, signal) {
@@ -144,12 +151,12 @@
     try {
       const result = await fetchTagPage(targetNamespace, name, previous.next, controller.signal);
       if (generation !== remoteGeneration || controller.signal.aborted) return;
-      const seen = new Set(previous.tags.map(entry => entry.id));
+      const seen = new Set(previous.tags.map((entry) => entry.id));
       remote = {
         key,
-        tags: [...previous.tags, ...result.items.filter(entry => !seen.has(entry.id))],
+        tags: [...previous.tags, ...result.items.filter((entry) => !seen.has(entry.id))],
         next: result.next,
-        loading: false,
+        loading: false
       };
     } catch (cause) {
       if (generation !== remoteGeneration || controller.signal.aborted) return;
@@ -174,13 +181,15 @@
     } catch (cause) {
       error = cause.message;
       return false;
-    } finally { busy = false; }
+    } finally {
+      busy = false;
+    }
   }
 
   function remove(entry) {
-    return save(entry.namespace === 'person'
-      ? { person_id: entry.id, remove: true }
-      : { tag_id: entry.id, remove: true });
+    return save(
+      entry.namespace === 'person' ? { person_id: entry.id, remove: true } : { tag_id: entry.id, remove: true }
+    );
   }
 
   async function closeAdding() {
@@ -210,7 +219,7 @@
     const value = tag.trim();
     if (!value || busy) return;
     if (!value.includes('::')) {
-      const match = suggestions.namespaces.find(entry => entry.toLowerCase() === value.toLowerCase());
+      const match = suggestions.namespaces.find((entry) => entry.toLowerCase() === value.toLowerCase());
       if (match) {
         tag = match + '::';
         await focusTagInput(true);
@@ -272,35 +281,78 @@
     <h3>{text.tags}</h3>
     <div class="chips">
       {#each cloud as entry (entry.key)}
-        <span class="chip" data-tag-tone={tagTone(entry.namespace)}
-          title={entry.imported ? text.importFolder : entry.inferred ? text.importedPerson : undefined}>
+        <span
+          class="chip"
+          data-tag-tone={tagTone(entry.namespace)}
+          title={entry.imported ? text.importFolder : entry.inferred ? text.importedPerson : undefined}
+        >
           <button class="chip-link" onclick={() => onopen?.(entry)}><TagLabel tag={entry} /></button>
           {#if !entry.inferred && (target === 'asset' || !entry.imported)}
-            <button disabled={busy}
-              aria-label={format(entry.namespace === 'person' ? text.removePerson : text.removeTag, { name: entry.name })}
-              onclick={() => remove(entry)}><X size={13} /></button>
+            <button
+              disabled={busy}
+              aria-label={format(entry.namespace === 'person' ? text.removePerson : text.removeTag, {
+                name: entry.name
+              })}
+              onclick={() => remove(entry)}
+            >
+              <X size={13} />
+            </button>
           {/if}
         </span>
       {/each}
-      <button class="chip chip-add" bind:this={addButton} aria-label={text.addTag}
-        aria-expanded={adding} disabled={busy} onclick={toggleAdding}><Plus size={15} /></button>
+      <button
+        class="chip chip-add"
+        bind:this={addButton}
+        aria-label={text.addTag}
+        aria-expanded={adding}
+        disabled={busy}
+        onclick={toggleAdding}
+      >
+        <Plus size={15} />
+      </button>
     </div>
     {#if adding}
       <form class="editor-row tag-add" onsubmit={submit}>
         <div class="tag-autocomplete">
-          <input maxlength="154" role="combobox" autocomplete="off" spellcheck="false"
-            aria-label={text.addTag} placeholder={text.addTag} aria-autocomplete="list"
-            aria-expanded={showSuggestions} aria-controls={showSuggestions ? 'tag-suggestions' : undefined}
+          <input
+            maxlength="154"
+            role="combobox"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label={text.addTag}
+            placeholder={text.addTag}
+            aria-autocomplete="list"
+            aria-expanded={showSuggestions}
+            aria-controls={showSuggestions ? 'tag-suggestions' : undefined}
             aria-activedescendant={showSuggestions ? activeId : undefined}
-            bind:value={tag} bind:this={tagInput} onkeydown={keydown}
-            onfocus={() => inputFocused = true} onblur={() => inputFocused = false} />
+            bind:value={tag}
+            bind:this={tagInput}
+            onkeydown={keydown}
+            onfocus={() => (inputFocused = true)}
+            onblur={() => (inputFocused = false)}
+          />
           {#if showSuggestions}
-            <ul id="tag-suggestions" class="tag-suggestions" role="listbox" aria-label={text.tagSuggestions}
-              onscroll={suggestionsScroll}>
+            <ul
+              id="tag-suggestions"
+              class="tag-suggestions"
+              role="listbox"
+              aria-label={text.tagSuggestions}
+              onscroll={suggestionsScroll}
+            >
               {#each options as option, index (option.id)}
-                <li id={'tag-option-' + option.id} role="option" aria-selected={activeIndex === index}
-                  onmousedown={event => event.preventDefault()} onclick={() => choose(option)}
-                  onkeydown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); choose(option); } }}>
+                <li
+                  id={'tag-option-' + option.id}
+                  role="option"
+                  aria-selected={activeIndex === index}
+                  onmousedown={(event) => event.preventDefault()}
+                  onclick={() => choose(option)}
+                  onkeydown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      choose(option);
+                    }
+                  }}
+                >
                   {#if option.kind === 'namespace'}
                     <span>{option.namespace}::</span>
                   {:else if option.kind === 'tag'}
@@ -317,7 +369,9 @@
             </ul>
           {/if}
         </div>
-        <button class="icon-button" disabled={busy || !validTagInput(tag)} aria-label={text.saveTag}><Plus size={18} /></button>
+        <button class="icon-button" disabled={busy || !validTagInput(tag)} aria-label={text.saveTag}>
+          <Plus size={18} />
+        </button>
       </form>
     {/if}
   </section>

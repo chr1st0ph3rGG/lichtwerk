@@ -26,7 +26,7 @@ Before final review, check the finished change against the issue's acceptance cr
 | Change | Checks and expected results |
 | --- | --- |
 | Rust code | `cargo fmt --all -- --check`, `cargo check --locked --workspace --all-targets`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo test --locked --workspace` succeed. Run the functional harness for behavior changes. |
-| Svelte or UI copy | `npm ci --prefix web`, `npm run check --prefix web`, `npm test --prefix web`, and `npm run build --prefix web` succeed. The Chromium check covers English login and error copy, thumbnails, tags, shared albums, dialogs, mobile navigation, the video player, and URL routing (an album link survives a reload). |
+| Svelte or UI copy | `npm ci --prefix web`, `npm run lint --prefix web`, `npm run format:check --prefix web`, `npm run check --prefix web`, `npm test --prefix web`, `npm run test:coverage --prefix web`, and `npm run build --prefix web` succeed. The Chromium check covers English login and error copy, thumbnails, tags, shared albums, dialogs, mobile navigation, the video player, and URL routing (an album link survives a reload). |
 | Import, assignments, storage, or serving media | The functional harness covers initial setup before the first import, album and media assignment independence, tag intersection, cursor pagination, HTTP byte ranges, repeat scans, a replaced media directory, and preview invalidation after file replacement. It also checks atomic batch tagging and selection across pages. |
 | Catalog SQL, indexes, or pagination | Run the functional harness and the separate scale profile. Compare results with the same fixture, database settings, build profile, and hardware. |
 | Dockerfile, Compose, or environment variables | Validate the rendered Compose configuration and build the image. Start the stack with disposable bind mounts to verify changes to entry points, permissions, or service startup. |
@@ -40,7 +40,7 @@ Before final review, check the finished change against the issue's acceptance cr
 
 ## Run locally or in CI
 
-GitHub Actions runs [CI](../.github/workflows/ci.yml) for pull requests, pushes to main, release tags, and manual runs. The test job checks Rust formatting and unit tests, then runs the functional harness with PostgreSQL 17 and Chrome. A separate job validates Compose and builds a local Docker image. These checks use disposable inputs. Eligible runs publish to Docker Hub after all checks pass.
+GitHub Actions runs [CI](../.github/workflows/ci.yml) for pull requests, pushes to main, release tags, and manual runs. The test job checks Rust formatting and unit tests, then runs the functional harness with PostgreSQL 17 and Chrome. A separate frontend job runs ESLint, Prettier checks, the type check, and Vitest with the coverage gate. Another job validates Compose and builds a local Docker image. These checks use disposable inputs. Eligible runs publish to Docker Hub after all checks pass.
 
 From the repository root, run the following commands as a non-root user. The harness stops its processes on exit and keeps logs in the printed directory. Set `HARNESS_WORK_ROOT` to an existing writable directory to collect artifacts. Use separate checkouts and ports for parallel runs.
 
@@ -96,11 +96,15 @@ Vitest runs the Svelte component tests with jsdom. The tests replace API respons
 
 ```bash
 npm ci --prefix web
+npm run lint --prefix web
+npm run format:check --prefix web
 npm test --prefix web
 npm run test:coverage --prefix web
 ```
 
-Open `web/coverage/index.html` for the local HTML report. GitHub Actions posts the totals in the workflow summary and uploads the HTML report as the `frontend-coverage` artifact. The frontend report covers all JavaScript and Svelte files under `web/src`. The 90% minimum applies to Rust line coverage.
+ESLint reads `web/eslint.config.js` and applies the JavaScript and Svelte recommended rules. Prettier reads `web/.prettierrc.json` with `prettier-plugin-svelte`; run `npm run format --prefix web` to rewrite files in place. CI runs both the lint and format check in the frontend job before the type check.
+
+Open `web/coverage/index.html` for the local HTML report. GitHub Actions posts the totals in the workflow summary and uploads the HTML report as the `frontend-coverage` artifact. The frontend report covers all JavaScript and Svelte files under `web/src` except `src/main.js`, which only applies the theme and mounts the application root. CI requires at least 90% frontend line coverage, matching the Rust line gate.
 
 ## Scale profile
 

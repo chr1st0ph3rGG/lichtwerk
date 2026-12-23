@@ -28,15 +28,20 @@
     const request = new AbortController();
     const timer = setTimeout(() => {
       api('/options?q=' + encodeURIComponent(query), { signal: request.signal })
-        .then(result => matches = result)
-        .catch(cause => { if (!request.signal.aborted) error = cause.message; });
+        .then((result) => (matches = result))
+        .catch((cause) => {
+          if (!request.signal.aborted) error = cause.message;
+        });
     }, 200);
-    return () => { clearTimeout(timer); request.abort(); };
+    return () => {
+      clearTimeout(timer);
+      request.abort();
+    };
   });
 
   function toggle(tag) {
-    picked = picked.some(entry => entry.id === tag.id)
-      ? picked.filter(entry => entry.id !== tag.id)
+    picked = picked.some((entry) => entry.id === tag.id)
+      ? picked.filter((entry) => entry.id !== tag.id)
       : [...picked, tag];
   }
 
@@ -45,45 +50,85 @@
     busy = true;
     error = '';
     try {
-      const result = await api('/media/labels', { body: {
-        media_ids: ids,
-        tag_ids: picked.map(tag => tag.id),
-        new_tag: remove ? null : newTag.trim() || null,
-        remove,
-      } });
+      const result = await api('/media/labels', {
+        body: {
+          media_ids: ids,
+          tag_ids: picked.map((tag) => tag.id),
+          new_tag: remove ? null : newTag.trim() || null,
+          remove
+        }
+      });
       onapplied(result.changed);
       dialog?.close();
     } catch (cause) {
       error = cause.message;
-    } finally { busy = false; }
+    } finally {
+      busy = false;
+    }
   }
 </script>
 
-<dialog class="bulk-tag-dialog" bind:this={dialog} onclose={onclose}
-  oncancel={event => { if (busy) event.preventDefault(); }} aria-labelledby="bulk-tag-title">
+<dialog
+  class="bulk-tag-dialog"
+  bind:this={dialog}
+  {onclose}
+  oncancel={(event) => {
+    if (busy) event.preventDefault();
+  }}
+  aria-labelledby="bulk-tag-title"
+>
   <div class="bulk-tag-panel">
     <div class="dialog-heading">
       <h2 id="bulk-tag-title">{text.tagSelection}</h2>
-      <button class="icon-button" disabled={busy} aria-label={text.close} onclick={() => dialog.close()}><X size={20} /></button>
+      <button class="icon-button" disabled={busy} aria-label={text.close} onclick={() => dialog.close()}>
+        <X size={20} />
+      </button>
     </div>
     <p>{count}</p>
-    <form class="bulk-tag-form" onsubmit={event => { event.preventDefault(); apply(false); }}>
+    <form
+      class="bulk-tag-form"
+      onsubmit={(event) => {
+        event.preventDefault();
+        apply(false);
+      }}
+    >
       <label class="search">
         <Search size={18} />
-        <input type="search" aria-label={text.findBulkTags} placeholder={text.findBulkTags} bind:value={search} disabled={busy} />
+        <input
+          type="search"
+          aria-label={text.findBulkTags}
+          placeholder={text.findBulkTags}
+          bind:value={search}
+          disabled={busy}
+        />
       </label>
       {#if picked.length}
         <div class="chips">
           {#each picked as tag (tag.id)}
-            <button type="button" class="chip chosen" data-tag-tone={tagTone(tag.namespace)} onclick={() => toggle(tag)} disabled={busy}><TagLabel tag={tag} /><X size={14} /></button>
+            <button
+              type="button"
+              class="chip chosen"
+              data-tag-tone={tagTone(tag.namespace)}
+              onclick={() => toggle(tag)}
+              disabled={busy}
+            >
+              <TagLabel {tag} /><X size={14} />
+            </button>
           {/each}
         </div>
       {/if}
       <div class="bulk-tag-options" role="group" aria-label={text.chooseExistingTag}>
         {#each candidates as tag (tag.id)}
           <label>
-            <input type="checkbox" checked={picked.some(entry => entry.id === tag.id)} onchange={() => toggle(tag)} disabled={busy} />
-            <span><TagLabel tag={tag} />{#if tag.source_path}<small>{tag.source_path}</small>{/if}</span>
+            <input
+              type="checkbox"
+              checked={picked.some((entry) => entry.id === tag.id)}
+              onchange={() => toggle(tag)}
+              disabled={busy}
+            />
+            <span>
+              <TagLabel {tag} />{#if tag.source_path}<small>{tag.source_path}</small>{/if}
+            </span>
           </label>
         {:else}
           <p class="muted">{text.noTags}</p>
@@ -95,8 +140,17 @@
       </label>
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="cover-actions">
-        <button type="button" class="secondary" onclick={() => apply(true)} disabled={busy || !picked.length || !!newTag.trim()}>{text.removeBulkTags}</button>
-        <button class="primary" disabled={busy || (!picked.length && !newTag.trim())}>{busy ? text.applyingTags : text.addBulkTags}</button>
+        <button
+          type="button"
+          class="secondary"
+          onclick={() => apply(true)}
+          disabled={busy || !picked.length || !!newTag.trim()}
+        >
+          {text.removeBulkTags}
+        </button>
+        <button class="primary" disabled={busy || (!picked.length && !newTag.trim())}>
+          {busy ? text.applyingTags : text.addBulkTags}
+        </button>
       </div>
     </form>
   </div>

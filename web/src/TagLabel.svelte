@@ -7,4 +7,10 @@
   const Icon = $derived(style?.icon ?? fallbackIcon);
 </script>
 
-<span class="tag-label" data-tag-tone={style?.tone}>{#if Icon}<Icon class="tag-label-icon" size={iconSize} strokeWidth={1.8} aria-hidden="true" />{/if}{#if style}<span class="sr-only">{tagNamespaceLabel(tag.namespace, text)} </span>{:else if tag.namespace && showNamespace}{tag.namespace}::{/if}{tag.name}</span>
+<span class="tag-label" data-tag-tone={style?.tone}>
+  {#if Icon}<Icon class="tag-label-icon" size={iconSize} strokeWidth={1.8} aria-hidden="true" />{/if}{#if style}<span
+      class="sr-only"
+    >
+      {tagNamespaceLabel(tag.namespace, text)}
+    </span>{:else if tag.namespace && showNamespace}{tag.namespace}::{/if}{tag.name}
+</span>

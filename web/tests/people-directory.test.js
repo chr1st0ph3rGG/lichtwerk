@@ -21,24 +21,34 @@ afterEach(() => {
 
 function mockDirectory() {
   const requests = [];
-  vi.stubGlobal('fetch', vi.fn(async path => {
-    const { pathname, searchParams } = new URL(path, 'http://localhost');
-    requests.push({ pathname, searchParams });
-    switch (pathname) {
-      case '/api/session': return Response.json({ authenticated: true, auth_required: true });
-      case '/api/options': return Response.json({ people: [guest, person], tags: [], albums: [] });
-      case '/api/status': return Response.json({ state: 'done', setup_complete: true, source_online: true });
-      case '/api/tags': {
-        const initial = searchParams.get('initial');
-        const items = initial === 'P' ? [person] : initial === 'G' ? [guest] : [person, guest];
-        return Response.json({ items, next: null });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (path) => {
+      const { pathname, searchParams } = new URL(path, 'http://localhost');
+      requests.push({ pathname, searchParams });
+      switch (pathname) {
+        case '/api/session':
+          return Response.json({ authenticated: true, auth_required: true });
+        case '/api/options':
+          return Response.json({ people: [guest, person], tags: [], albums: [] });
+        case '/api/status':
+          return Response.json({ state: 'done', setup_complete: true, source_online: true });
+        case '/api/tags': {
+          const initial = searchParams.get('initial');
+          const items = initial === 'P' ? [person] : initial === 'G' ? [guest] : [person, guest];
+          return Response.json({ items, next: null });
+        }
+        case '/api/tags/11':
+          return Response.json({ ...person, manual_order: false });
+        case '/api/albums':
+          return Response.json({ items: [], next: null });
+        case '/api/media':
+          return Response.json({ items: [], next: null });
+        default:
+          throw Error(`Unexpected request ${path}`);
       }
-      case '/api/tags/11': return Response.json({ ...person, manual_order: false });
-      case '/api/albums': return Response.json({ items: [], next: null });
-      case '/api/media': return Response.json({ items: [], next: null });
-      default: throw Error(`Unexpected request ${path}`);
-    }
-  }));
+    })
+  );
   return requests;
 }
 

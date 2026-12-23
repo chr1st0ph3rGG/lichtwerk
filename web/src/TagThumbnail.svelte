@@ -7,7 +7,7 @@
 
   $effect(() => {
     if (!element) return;
-    const observer = new IntersectionObserver(([entry]) => active = entry.isIntersecting, { rootMargin: '250px' });
+    const observer = new IntersectionObserver(([entry]) => (active = entry.isIntersecting), { rootMargin: '250px' });
     observer.observe(element);
     return () => observer.disconnect();
   });

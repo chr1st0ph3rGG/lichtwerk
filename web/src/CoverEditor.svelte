@@ -30,16 +30,21 @@
     context.fillRect(0, 0, 480, 480);
     if (!crop) {
       const scale = 480 / Math.max(image.width, image.height);
-      const width = image.width * scale, height = image.height * scale;
+      const width = image.width * scale,
+        height = image.height * scale;
       context.drawImage(image, (480 - width) / 2, (480 - height) / 2, width, height);
       return null;
     }
     const size = Math.min(image.width, image.height) / zoom;
-    const left = (image.width - size) * x / 100;
-    const top = (image.height - size) * y / 100;
+    const left = ((image.width - size) * x) / 100;
+    const top = ((image.height - size) * y) / 100;
     context.drawImage(image, left, top, size, size, 0, 0, 480, 480);
-    return [Math.floor(left / image.width * 1000), Math.floor(top / image.height * 1000),
-      Math.max(1, Math.floor(size / image.width * 1000)), Math.max(1, Math.floor(size / image.height * 1000))];
+    return [
+      Math.floor((left / image.width) * 1000),
+      Math.floor((top / image.height) * 1000),
+      Math.max(1, Math.floor((size / image.width) * 1000)),
+      Math.max(1, Math.floor((size / image.height) * 1000))
+    ];
   }
 
   async function choose(file, source) {
@@ -54,14 +59,20 @@
         const url = '/api/preview/' + source.id + '/' + source.version + '/large';
         for (let attempt = 0; attempt < 30 && !request.signal.aborted; attempt++) {
           const response = await fetch(url, { signal: request.signal });
-          if (response.status === 200) { file = await response.blob(); break; }
+          if (response.status === 200) {
+            file = await response.blob();
+            break;
+          }
           if (response.status !== 202) break;
-          await new Promise(resolve => setTimeout(resolve, 1400));
+          await new Promise((resolve) => setTimeout(resolve, 1400));
         }
       }
       if (!file) throw Error(text.coverUnavailable);
       const bitmap = await createImageBitmap(file);
-      if (request.signal.aborted) { bitmap.close(); return; }
+      if (request.signal.aborted) {
+        bitmap.close();
+        return;
+      }
       image?.close();
       image = bitmap;
       zoom = 1;
@@ -69,7 +80,9 @@
       y = 50;
     } catch (cause) {
       if (!request.signal.aborted) error = cause.message;
-    } finally { if (!request.signal.aborted) busy = false; }
+    } finally {
+      if (!request.signal.aborted) busy = false;
+    }
   }
 
   async function saveImage() {
@@ -81,15 +94,20 @@
       const params = new URLSearchParams();
       if (asset) params.set('media_id', asset.id);
       if (cropBounds) params.set('crop', JSON.stringify(cropBounds));
-      const body = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+      const body = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
       if (!body) throw Error(text.coverUnavailable);
       const response = await fetch('/api/tags/' + tagId + '/cover?' + params, {
-        method: 'POST', headers: { 'Content-Type': 'image/jpeg', 'X-Gallery-Request': '1' }, body,
+        method: 'POST',
+        headers: { 'Content-Type': 'image/jpeg', 'X-Gallery-Request': '1' },
+        body
       });
       if (!response.ok) throw Error((await response.json().catch(() => null))?.error ?? text.requestFailed);
       await onsaved(tagId);
-    } catch (cause) { error = cause.message; }
-    finally { busy = false; }
+    } catch (cause) {
+      error = cause.message;
+    } finally {
+      busy = false;
+    }
   }
 
   async function reset() {
@@ -99,17 +117,26 @@
       await onreset();
       image?.close();
       image = null;
-    } catch (cause) { error = cause.message; }
-    finally { busy = false; }
+    } catch (cause) {
+      error = cause.message;
+    } finally {
+      busy = false;
+    }
   }
 </script>
 
 {#if !asset}
-  <label class="cover-upload">{text.uploadCover}
-    <input type="file" accept="image/*" disabled={busy} onchange={event => {
-      choose(event.currentTarget.files?.[0]);
-      event.currentTarget.value = '';
-    }} />
+  <label class="cover-upload">
+    {text.uploadCover}
+    <input
+      type="file"
+      accept="image/*"
+      disabled={busy}
+      onchange={(event) => {
+        choose(event.currentTarget.files?.[0]);
+        event.currentTarget.value = '';
+      }}
+    />
   </label>
 {/if}
 {#if image}

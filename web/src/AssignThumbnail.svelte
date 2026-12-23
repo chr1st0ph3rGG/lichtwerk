@@ -18,9 +18,11 @@
     api('/asset/' + asset.id + '/label', { signal: request.signal })
       .then(({ inferred_person, people, tags: assigned }) => {
         const labels = [inferred_person, ...people, ...assigned].filter(Boolean);
-        tags = [...new Map(labels.map(tag => [tag.id, tag])).values()];
+        tags = [...new Map(labels.map((tag) => [tag.id, tag])).values()];
       })
-      .catch(cause => { if (!request.signal.aborted) error = cause.message; });
+      .catch((cause) => {
+        if (!request.signal.aborted) error = cause.message;
+      });
     return () => request.abort();
   });
 
@@ -44,7 +46,8 @@
       <p>{text.noAssignedTags}</p>
     {:else}
       <section class="tag-cover-editor">
-        <label class="cover-upload">{text.assignedTag}
+        <label class="cover-upload">
+          {text.assignedTag}
           <select bind:value={tagId}>
             <option value={null}>{text.chooseAssignedTag}</option>
             <TagOptionList {tags} />

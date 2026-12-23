@@ -10,10 +10,13 @@ const options = { people: [], albums: [], tags: [tag] };
 // record what it passes to fetch instead of injecting a request helper.
 function setup(respond = () => Response.json({ changed: 2 })) {
   const requests = [];
-  vi.stubGlobal('fetch', vi.fn((path, init) => {
-    requests.push({ path, init });
-    return respond(path, requests.length);
-  }));
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((path, init) => {
+      requests.push({ path, init });
+      return respond(path, requests.length);
+    })
+  );
   const onapplied = vi.fn();
   const onclose = vi.fn();
   const view = render(BulkTagEditor, { ids: [7, 8], options, onapplied, onclose });
@@ -22,7 +25,7 @@ function setup(respond = () => Response.json({ changed: 2 })) {
 
 afterEach(() => vi.unstubAllGlobals());
 
-const button = name => screen.getByRole('button', { name, exact: true });
+const button = (name) => screen.getByRole('button', { name, exact: true });
 
 test('adds an existing tag and a trimmed new tag in one request', async () => {
   const { user, requests, onapplied, onclose } = setup();
@@ -36,16 +39,19 @@ test('adds an existing tag and a trimmed new tag in one request', async () => {
   expect(requests[0].init.method).toBe('POST');
   expect(requests[0].init.headers['X-Gallery-Request']).toBe('1');
   expect(JSON.parse(requests[0].init.body)).toEqual({
-    media_ids: [7, 8], tag_ids: [4], new_tag: 'theme::Sea', remove: false,
+    media_ids: [7, 8],
+    tag_ids: [4],
+    new_tag: 'theme::Sea',
+    remove: false
   });
   expect(onapplied).toHaveBeenCalledWith(2);
   expect(onclose).toHaveBeenCalledOnce();
 });
 
 test('keeps selection on failure and lets the user retry removal', async () => {
-  const { user, requests, onapplied, onclose } = setup((path, count) => count === 1
-    ? Response.json({ error: 'Database unavailable' }, { status: 500 })
-    : Response.json({ changed: 1 }));
+  const { user, requests, onapplied, onclose } = setup((path, count) =>
+    count === 1 ? Response.json({ error: 'Database unavailable' }, { status: 500 }) : Response.json({ changed: 1 })
+  );
   const choice = screen.getByRole('checkbox', { name: 'color::Blue' });
   await user.click(choice);
   await user.click(button('Remove tags'));
@@ -53,9 +59,14 @@ test('keeps selection on failure and lets the user retry removal', async () => {
   expect(choice.checked).toBe(true);
   expect(onclose).not.toHaveBeenCalled();
   await user.click(button('Remove tags'));
-  expect(requests[1].init.body).toBe(JSON.stringify({
-    media_ids: [7, 8], tag_ids: [4], new_tag: null, remove: true,
-  }));
+  expect(requests[1].init.body).toBe(
+    JSON.stringify({
+      media_ids: [7, 8],
+      tag_ids: [4],
+      new_tag: null,
+      remove: true
+    })
+  );
   expect(onapplied).toHaveBeenCalledWith(1);
 });
 
@@ -74,7 +85,12 @@ test('search preserves picked tags and aborts the request when the editor closes
 
 test('prevents a second submit or dismiss while saving', async () => {
   let complete;
-  const { user, requests, onapplied } = setup(() => new Promise(resolve => { complete = resolve; }));
+  const { user, requests, onapplied } = setup(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      })
+  );
   await user.click(screen.getByRole('checkbox', { name: 'color::Blue' }));
   await user.click(button('Add tags'));
   expect(button('Applying…').disabled).toBe(true);

@@ -8,7 +8,16 @@
   import VideoPreview from './VideoPreview.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
 
-  let { items, albumMode, open, revision = 0, select = null, selectedIds = null, move = null, moving = false } = $props();
+  let {
+    items,
+    albumMode,
+    open,
+    revision = 0,
+    select = null,
+    selectedIds = null,
+    move = null,
+    moving = false
+  } = $props();
   const durations = new SvelteMap();
 
   function cardLabel(item) {
@@ -59,18 +68,27 @@
   });
 </script>
 
-<div class="gallery-grid" bind:this={grid}
-  style:--columns={columns} style:--row-height={rowHeight + 'px'}
-  style:padding-top={start * rowHeight + 'px'} style:padding-bottom={(totalRows - end) * rowHeight + 'px'}>
+<div
+  class="gallery-grid"
+  bind:this={grid}
+  style:--columns={columns}
+  style:--row-height={rowHeight + 'px'}
+  style:padding-top={start * rowHeight + 'px'}
+  style:padding-bottom={(totalRows - end) * rowHeight + 'px'}
+>
   {#each visible as item (key(item))}
     {@const title = !albumMode || item.video ? mediaTitle(item.name) : item.name}
     {@const video = item.video ?? (item.kind === 'video' ? item : null)}
     {@const videoKey = video ? video.id + '-' + video.version : null}
     {@const duration = videoKey ? durations.get(videoKey) : undefined}
     <div class="media-tile">
-      <button class="media-card" class:media-selected={select && selectedIds?.has(item.id)}
-        onclick={event => select ? select(item, event.shiftKey) : open(item)}
-        aria-label={cardLabel(item)} aria-pressed={select ? selectedIds?.has(item.id) : undefined}>
+      <button
+        class="media-card"
+        class:media-selected={select && selectedIds?.has(item.id)}
+        onclick={(event) => (select ? select(item, event.shiftKey) : open(item))}
+        aria-label={cardLabel(item)}
+        aria-pressed={select ? selectedIds?.has(item.id) : undefined}
+      >
         <div class="card-image">
           {#if select}
             <span class="media-selection-mark" aria-hidden="true">
@@ -79,8 +97,11 @@
           {/if}
           {#if video}
             {#key videoKey}
-              <VideoPreview id={video.id} version={video.version}
-                onduration={item.video ? seconds => durations.set(videoKey, seconds) : undefined} />
+              <VideoPreview
+                id={video.id}
+                version={video.version}
+                onduration={item.video ? (seconds) => durations.set(videoKey, seconds) : undefined}
+              />
             {/key}
             <span class="image-icon"><Video size={15} /></span>
           {:else if albumMode}
@@ -111,8 +132,22 @@
       </button>
       {#if move}
         <div class="card-order">
-          <button class="icon-button" disabled={moving} aria-label={format(text.earlier, { name: item.name })} onclick={() => move(item,-1)}><ArrowUp size={15} /></button>
-          <button class="icon-button" disabled={moving} aria-label={format(text.later, { name: item.name })} onclick={() => move(item,1)}><ArrowDown size={15} /></button>
+          <button
+            class="icon-button"
+            disabled={moving}
+            aria-label={format(text.earlier, { name: item.name })}
+            onclick={() => move(item, -1)}
+          >
+            <ArrowUp size={15} />
+          </button>
+          <button
+            class="icon-button"
+            disabled={moving}
+            aria-label={format(text.later, { name: item.name })}
+            onclick={() => move(item, 1)}
+          >
+            <ArrowDown size={15} />
+          </button>
         </div>
       {/if}
     </div>

@@ -6,7 +6,7 @@ export const profileView = $state({
   path: '',
   items: [],
   next: null,
-  scroll: null,
+  scroll: null
 });
 
 export function resetProfileView() {
@@ -16,6 +16,6 @@ export function resetProfileView() {
     path: '',
     items: [],
     next: null,
-    scroll: null,
+    scroll: null
   });
 }

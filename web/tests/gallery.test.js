@@ -12,7 +12,7 @@ const trip = { id: 3, name: 'Trip', namespace: 'album', media_count: 2 };
 const options = {
   people: [{ id: 11, namespace: 'person', name: 'Ada' }],
   tags: [{ id: 12, namespace: 'theme', name: 'Travel' }],
-  albums: [],
+  albums: []
 };
 
 // The session and the route are module state, so every test starts signed out
@@ -24,8 +24,14 @@ beforeEach(() => {
 
 afterEach(() => vi.useRealTimers());
 
-function mockGallery({ signedIn = true, setupComplete = true, sourceOnline = true, authRequired = true,
-  albums = [], responses = {} } = {}) {
+function mockGallery({
+  signedIn = true,
+  setupComplete = true,
+  sourceOnline = true,
+  authRequired = true,
+  albums = [],
+  responses = {}
+} = {}) {
   const requests = [];
   const fetch = vi.fn(async (path, init) => {
     const { pathname, searchParams } = new URL(path, 'http://localhost');
@@ -34,7 +40,9 @@ function mockGallery({ signedIn = true, setupComplete = true, sourceOnline = tru
     if (responses[pathname]) return responses[pathname];
     switch (pathname) {
       case '/api/session':
-        return signedIn ? Response.json({ authenticated: true, auth_required: authRequired }) : Response.json({ code: 'sign_in_required' }, { status: 401 });
+        return signedIn
+          ? Response.json({ authenticated: true, auth_required: authRequired })
+          : Response.json({ code: 'sign_in_required' }, { status: 401 });
       case '/api/login':
         return JSON.parse(init.body).password === 'valid-password'
           ? Response.json({ authenticated: true })
@@ -65,18 +73,20 @@ function mockGallery({ signedIn = true, setupComplete = true, sourceOnline = tru
   return requests;
 }
 
-const button = name => screen.getByRole('button', { name, exact: true });
+const button = (name) => screen.getByRole('button', { name, exact: true });
 
 test('requires a separate confirmation step and the exact word before rebuilding', async () => {
-  const requests = mockGallery({ responses: {
-    '/api/failures': () => Response.json([]),
-    '/api/scan/rebuild': () => Response.json({ id: 2 }),
-  } });
+  const requests = mockGallery({
+    responses: {
+      '/api/failures': () => Response.json([]),
+      '/api/scan/rebuild': () => Response.json({ id: 2 })
+    }
+  });
   navigate('/import', { replace: true });
   const user = userEvent.setup();
   render(App);
   const rebuild = await screen.findByRole('button', { name: 'Rebuild catalog' });
-  const submissions = () => requests.filter(entry => entry.pathname === '/api/scan/rebuild');
+  const submissions = () => requests.filter((entry) => entry.pathname === '/api/scan/rebuild');
 
   await user.click(rebuild);
   let dialog = screen.getByRole('dialog', { name: 'Rebuild catalog' });
@@ -114,9 +124,12 @@ test('extends selection across pages and submits the selected IDs to bulk taggin
   await user.click(button('Add tags'));
 
   await waitFor(() => {
-    const request = requests.find(entry => entry.pathname === '/api/media/labels');
+    const request = requests.find((entry) => entry.pathname === '/api/media/labels');
     expect(JSON.parse(request.init.body)).toEqual({
-      media_ids: [8, 7, 6], tag_ids: [12], new_tag: null, remove: false,
+      media_ids: [8, 7, 6],
+      tag_ids: [12],
+      new_tag: null,
+      remove: false
     });
     expect(request.init.headers['X-Gallery-Request']).toBe('1');
   });
@@ -138,13 +151,19 @@ test('combines filters and clears the previous selection when results change', a
   await user.type(screen.getByRole('searchbox', { name: 'Search media' }), 'last & clip');
 
   await waitFor(() => {
-    const request = requests.filter(entry => entry.pathname === '/api/media').at(-1);
+    const request = requests.filter((entry) => entry.pathname === '/api/media').at(-1);
     expect(Object.fromEntries(request.searchParams)).toEqual({
-      person: '11', tags: '12', kind: 'video', q: 'last & clip',
+      person: '11',
+      tags: '12',
+      kind: 'video',
+      q: 'last & clip'
     });
   });
   expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
-    person: '11', tags: '12', kind: 'video', q: 'last & clip',
+    person: '11',
+    tags: '12',
+    kind: 'video',
+    q: 'last & clip'
   });
   const result = await screen.findByRole('button', { name: 'Select last.mp4' });
   expect(result.getAttribute('aria-pressed')).toBe('false');
@@ -188,13 +207,13 @@ test('waits for confirmation before starting the first scan', async () => {
   render(App);
 
   await screen.findByRole('heading', { name: 'Initial setup' });
-  expect(requests.some(entry => ['/api/setup', '/api/scan', '/api/media'].includes(entry.pathname))).toBe(false);
+  expect(requests.some((entry) => ['/api/setup', '/api/scan', '/api/media'].includes(entry.pathname))).toBe(false);
   await user.click(await screen.findByRole('button', { name: 'Start first scan' }));
   await screen.findByRole('heading', { name: 'All media' });
-  const starts = requests.filter(entry => entry.pathname === '/api/setup');
+  const starts = requests.filter((entry) => entry.pathname === '/api/setup');
   expect(starts).toHaveLength(1);
   expect(starts[0].init.method).toBe('POST');
-  expect(requests.some(entry => entry.pathname === '/api/scan')).toBe(false);
+  expect(requests.some((entry) => entry.pathname === '/api/scan')).toBe(false);
 });
 
 test('disables confirmation when the media source is unavailable', async () => {
@@ -205,7 +224,7 @@ test('disables confirmation when the media source is unavailable', async () => {
   const start = await screen.findByRole('button', { name: 'Start first scan' });
   expect(start.disabled).toBe(true);
   await user.click(start);
-  expect(requests.some(entry => entry.pathname === '/api/setup')).toBe(false);
+  expect(requests.some((entry) => entry.pathname === '/api/setup')).toBe(false);
 });
 
 test('opens the library directly when password protection is off', async () => {
@@ -215,7 +234,7 @@ test('opens the library directly when password protection is off', async () => {
   await screen.findByRole('heading', { name: 'All media' });
   expect(screen.queryByLabelText('Password')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull();
-  expect(requests.some(entry => entry.pathname === '/api/login')).toBe(false);
+  expect(requests.some((entry) => entry.pathname === '/api/login')).toBe(false);
 });
 
 test('opens the settings dialog from the header on any page', async () => {
@@ -257,28 +276,36 @@ test('restores gallery filters from the URL', async () => {
   render(App);
 
   await screen.findByRole('button', { name: 'Open last.mp4' });
-  const request = requests.find(entry => entry.pathname === '/api/media');
+  const request = requests.find((entry) => entry.pathname === '/api/media');
   expect(Object.fromEntries(request.searchParams)).toEqual({ kind: 'video', q: 'last' });
   expect(screen.getByRole('searchbox', { name: 'Search media' }).value).toBe('last');
 });
 
 test('opens an album from a shared link after resolving it', async () => {
-  const requests = mockGallery({ responses: {
-    '/api/tags/3': Response.json({ id: 3, name: 'Trip', namespace: 'album', description: 'Notes', manual_order: false }),
-  } });
+  const requests = mockGallery({
+    responses: {
+      '/api/tags/3': Response.json({
+        id: 3,
+        name: 'Trip',
+        namespace: 'album',
+        description: 'Notes',
+        manual_order: false
+      })
+    }
+  });
   navigate('/albums/3', { replace: true });
   render(App);
 
   expect(await screen.findByRole('heading', { name: 'Trip' })).toBeTruthy();
   expect(screen.getByText('Notes')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'All albums' })).toBeTruthy();
-  expect(requests.filter(entry => entry.pathname === '/api/tags/3')).toHaveLength(1);
+  expect(requests.filter((entry) => entry.pathname === '/api/tags/3')).toHaveLength(1);
   await waitFor(() => {
-    const media = requests.filter(entry => entry.pathname === '/api/media');
+    const media = requests.filter((entry) => entry.pathname === '/api/media');
     expect(media).toHaveLength(1);
     expect(Object.fromEntries(media[0].searchParams)).toEqual({ gallery: '3' });
   });
-  expect(requests.some(entry => entry.pathname === '/api/albums')).toBe(false);
+  expect(requests.some((entry) => entry.pathname === '/api/albums')).toBe(false);
 });
 
 test('records views in the history so the back button returns to the previous view', async () => {
@@ -300,16 +327,25 @@ test('records views in the history so the back button returns to the previous vi
 });
 
 test('shows grouped album tags below the photo count and opens a tag page', async () => {
-  const travel = { id: 12, name: 'Travel', namespace: 'theme', description: null, source_path: null, manual_order: false };
+  const travel = {
+    id: 12,
+    name: 'Travel',
+    namespace: 'theme',
+    description: null,
+    source_path: null,
+    manual_order: false
+  };
   const ada = { id: 11, name: 'Ada', namespace: 'person', description: null, source_path: null, manual_order: false };
-  const requests = mockGallery({ responses: {
-    '/api/tags/3': Response.json({ id: 3, name: 'Trip', namespace: 'album', media_count: 2, manual_order: false }),
-    '/api/tags/12': Response.json(travel),
-    '/api/albums/3/tags': Response.json([
-      { namespace: 'person', tags: [ada] },
-      { namespace: 'theme', tags: [travel] },
-    ]),
-  } });
+  const requests = mockGallery({
+    responses: {
+      '/api/tags/3': Response.json({ id: 3, name: 'Trip', namespace: 'album', media_count: 2, manual_order: false }),
+      '/api/tags/12': Response.json(travel),
+      '/api/albums/3/tags': Response.json([
+        { namespace: 'person', tags: [ada] },
+        { namespace: 'theme', tags: [travel] }
+      ])
+    }
+  });
   const user = userEvent.setup();
   navigate('/albums/3', { replace: true });
   render(App);
@@ -322,7 +358,7 @@ test('shows grouped album tags below the photo count and opens a tag page', asyn
     return summary;
   });
   expect(count.compareDocumentPosition(tags) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(requests.some(entry => entry.pathname === '/api/albums/3/tags')).toBe(true);
+  expect(requests.some((entry) => entry.pathname === '/api/albums/3/tags')).toBe(true);
   expect(within(tags).queryByText('People')).toBeNull();
   expect(within(tags).getByText('theme')).toBeTruthy();
   expect(within(tags).getByRole('button', { name: 'Person Ada' })).toBeTruthy();
@@ -334,15 +370,24 @@ test('shows grouped album tags below the photo count and opens a tag page', asyn
 });
 
 test('links tags in the single media view to their tag page', async () => {
-  const travel = { id: 12, name: 'Travel', namespace: 'theme', description: null, source_path: null, manual_order: false };
-  mockGallery({ responses: {
-    '/api/asset/8/label': Response.json({
-      inferred_person: null,
-      people: [],
-      tags: [{ id: 12, name: 'Travel', namespace: 'theme', imported: false }],
-    }),
-    '/api/tags/12': Response.json(travel),
-  } });
+  const travel = {
+    id: 12,
+    name: 'Travel',
+    namespace: 'theme',
+    description: null,
+    source_path: null,
+    manual_order: false
+  };
+  mockGallery({
+    responses: {
+      '/api/asset/8/label': Response.json({
+        inferred_person: null,
+        people: [],
+        tags: [{ id: 12, name: 'Travel', namespace: 'theme', imported: false }]
+      }),
+      '/api/tags/12': Response.json(travel)
+    }
+  });
   const user = userEvent.setup();
   render(App);
 
@@ -358,15 +403,17 @@ test('links tags in the single media view to their tag page', async () => {
 });
 
 test('reports a shared link to a missing entry without loading the library', async () => {
-  const requests = mockGallery({ responses: {
-    '/api/tags/99': Response.json({ code: 'not_found' }, { status: 404 }),
-  } });
+  const requests = mockGallery({
+    responses: {
+      '/api/tags/99': Response.json({ code: 'not_found' }, { status: 404 })
+    }
+  });
   const user = userEvent.setup();
   navigate('/tags/99', { replace: true });
   render(App);
 
   const heading = await screen.findByRole('heading', { name: 'Entry not found' });
-  expect(requests.some(entry => entry.pathname === '/api/media')).toBe(false);
+  expect(requests.some((entry) => entry.pathname === '/api/media')).toBe(false);
   await user.click(within(heading.closest('section')).getByRole('button', { name: 'Tags' }));
   await screen.findByRole('heading', { name: 'Tags' });
   expect(screen.queryByRole('heading', { name: 'Entry not found' })).toBeNull();
@@ -375,7 +422,7 @@ test('reports a shared link to a missing entry without loading the library', asy
 test('backs off idle status polling up to 30 seconds and stops on unmount', async () => {
   vi.useFakeTimers();
   const requests = mockGallery();
-  const count = () => requests.filter(entry => entry.pathname === '/api/status').length;
+  const count = () => requests.filter((entry) => entry.pathname === '/api/status').length;
   const app = render(App);
   await vi.advanceTimersByTimeAsync(0);
   expect(count()).toBe(1);
@@ -397,12 +444,14 @@ test('backs off idle status polling up to 30 seconds and stops on unmount', asyn
 test('waits for a slow status request and aborts it on unmount', async () => {
   vi.useFakeTimers();
   let respond;
-  const requests = mockGallery({ responses: {
-    '/api/status': () => new Promise(resolve => respond = resolve),
-  } });
+  const requests = mockGallery({
+    responses: {
+      '/api/status': () => new Promise((resolve) => (respond = resolve))
+    }
+  });
   const app = render(App);
   await vi.advanceTimersByTimeAsync(30000);
-  const status = requests.filter(entry => entry.pathname === '/api/status');
+  const status = requests.filter((entry) => entry.pathname === '/api/status');
   expect(status).toHaveLength(1);
   expect(status[0].init.signal.aborted).toBe(false);
 
@@ -410,21 +459,23 @@ test('waits for a slow status request and aborts it on unmount', async () => {
   expect(status[0].init.signal.aborted).toBe(true);
   respond(Response.json({ state: 'done', setup_complete: true }));
   await vi.advanceTimersByTimeAsync(30000);
-  expect(requests.filter(entry => entry.pathname === '/api/status')).toHaveLength(1);
+  expect(requests.filter((entry) => entry.pathname === '/api/status')).toHaveLength(1);
 });
 
 test('refreshes immediately on import and scan start, then checks active scans every 3.5 seconds', async () => {
   vi.useFakeTimers();
   let state = 'done';
-  const requests = mockGallery({ responses: {
-    '/api/status': () => Response.json({ id: 2, state, setup_complete: true, source_online: true }),
-    '/api/failures': () => Response.json([]),
-    '/api/scan': () => {
-      state = 'queued';
-      return Response.json({ id: 2 });
-    },
-  } });
-  const count = path => requests.filter(entry => entry.pathname === '/api/' + path).length;
+  const requests = mockGallery({
+    responses: {
+      '/api/status': () => Response.json({ id: 2, state, setup_complete: true, source_online: true }),
+      '/api/failures': () => Response.json([]),
+      '/api/scan': () => {
+        state = 'queued';
+        return Response.json({ id: 2 });
+      }
+    }
+  });
+  const count = (path) => requests.filter((entry) => entry.pathname === '/api/' + path).length;
   render(App);
   await vi.advanceTimersByTimeAsync(24500);
   expect(count('status')).toBe(4);
@@ -451,13 +502,34 @@ test('refreshes immediately on import and scan start, then checks active scans e
   expect(start.disabled).toBe(false);
 });
 
+test('renders preview failures that share a filename and variant', async () => {
+  mockGallery({
+    responses: {
+      '/api/failures': () =>
+        Response.json([
+          ['same.jpg', 'grid', 'First failure'],
+          ['same.jpg', 'grid', 'Second failure']
+        ])
+    }
+  });
+  navigate('/import', { replace: true });
+  render(App);
+
+  await screen.findByRole('heading', { name: 'Preview failures' });
+  expect(await screen.findAllByText('same.jpg')).toHaveLength(2);
+  expect(screen.getByText('First failure')).toBeTruthy();
+  expect(screen.getByText('Second failure')).toBeTruthy();
+});
+
 test('reloads the gallery when a scan starts and finishes between status checks', async () => {
   vi.useFakeTimers();
   let id = 1;
-  const requests = mockGallery({ responses: {
-    '/api/status': () => Response.json({ id, state: 'done', setup_complete: true, source_online: true }),
-  } });
-  const count = path => requests.filter(entry => entry.pathname === '/api/' + path).length;
+  const requests = mockGallery({
+    responses: {
+      '/api/status': () => Response.json({ id, state: 'done', setup_complete: true, source_online: true })
+    }
+  });
+  const count = (path) => requests.filter((entry) => entry.pathname === '/api/' + path).length;
   render(App);
   await vi.advanceTimersByTimeAsync(100);
   expect(count('media')).toBe(1);
