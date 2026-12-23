@@ -47,12 +47,8 @@ pub async fn album_detail(state: &State, id: i64) -> sqlx::Result<AlbumDetail> {
                   FROM tag_links l JOIN tags s ON s.id=l.tag_id AND s.namespace='site'
                   WHERE l.owner_tag_id=a.id
                   UNION
-                  SELECT sr.tag_id
-                  FROM media_tags ar
-                  JOIN media m ON m.id=ar.media_id AND m.available AND m.kind='image'
-                  JOIN media_tags sr ON sr.media_id=m.id
-                  JOIN tags s ON s.id=sr.tag_id AND s.namespace='site'
-                  WHERE ar.tag_id=a.id
+                  SELECT c.site_id FROM site_album_counts c
+                  WHERE c.album_id=a.id AND c.media_count>0
                 ) sites), '[]'::jsonb) AS site_ids
          FROM tags a WHERE a.id=$1 AND a.namespace='album'",
     )

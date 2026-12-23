@@ -1503,3 +1503,112 @@ async fn site_directory_and_albums_resolve_derived_and_explicit_memberships(
     assert_eq!(missing_cover.status(), 404);
     Ok(())
 }
+
+async fn site_album_count(g: &Gallery, id: i64) -> Result<i64> {
+    Ok(g.get(&format!("/api/sites/{id}")).await?["album_count"]
+        .as_i64()
+        .expect("album count"))
+}
+
+#[sqlx::test]
+async fn site_album_counts_follow_membership_and_availability_changes(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let ada_album = g.album().await?;
+    let two = g.id("2.jpg").await?;
+    let ten = g.id("10.jpg").await?;
+    let clip = g.id("clip.mp4").await?;
+    let site = catalog::create_tag(&g.state, "site", "Updates").await?.id;
+    let extra = catalog::create_tag(&g.state, "album", "Extra").await?.id;
+    let empty_album = catalog::create_tag(&g.state, "album", "Empty album")
+        .await?
+        .id;
+    let video_site = catalog::create_tag(&g.state, "site", "Video only")
+        .await?
+        .id;
+
+    assert_eq!(site_album_count(&g, site).await?, 0);
+    catalog::bulk_label(&g.state, &[two], vec![site], None, false).await?;
+    assert_eq!(site_album_count(&g, site).await?, 1);
+    let albums = g.get(&format!("/api/sites/{site}/albums")).await?;
+    assert_eq!(albums["items"][0]["id"], ada_album);
+
+    // A second photo of the same album keeps one distinct album.
+    catalog::bulk_label(&g.state, &[ten], vec![site], None, false).await?;
+    assert_eq!(site_album_count(&g, site).await?, 1);
+    catalog::bulk_label(&g.state, &[two], vec![site], None, true).await?;
+    assert_eq!(site_album_count(&g, site).await?, 1);
+    catalog::bulk_label(&g.state, &[ten], vec![site], None, true).await?;
+    assert_eq!(site_album_count(&g, site).await?, 0);
+
+    // Adding and removing an album tag on a site-tagged photo updates the
+    // derived membership as well.
+    catalog::bulk_label(&g.state, &[two], vec![site], None, false).await?;
+    catalog::bulk_label(&g.state, &[two], vec![extra], None, false).await?;
+    assert_eq!(site_album_count(&g, site).await?, 2);
+    catalog::bulk_label(&g.state, &[two], vec![extra], None, true).await?;
+    assert_eq!(site_album_count(&g, site).await?, 1);
+
+    // Videos do not create album membership even when both tags are added in
+    // the same assignment statement.
+    catalog::bulk_label(&g.state, &[clip], vec![extra, video_site], None, false).await?;
+    assert_eq!(site_album_count(&g, video_site).await?, 0);
+
+    // Availability changes adjust the cached counts and return on recovery.
+    sqlx::query("UPDATE media SET available=false WHERE id=$1")
+        .bind(two)
+        .execute(&g.state.db)
+        .await?;
+    assert_eq!(site_album_count(&g, site).await?, 0);
+    sqlx::query("UPDATE media SET available=true WHERE id=$1")
+        .bind(two)
+        .execute(&g.state.db)
+        .await?;
+    assert_eq!(site_album_count(&g, site).await?, 1);
+
+    // A file that disappears and returns at the same path regains its cached
+    // membership through the next scan.
+    let path: String = sqlx::query_scalar("SELECT path FROM media WHERE id=$1")
+        .bind(two)
+        .fetch_one(&g.state.db)
+        .await?;
+    let file = g.state.settings.source.join(&path);
+    fs::remove_file(&file)?;
+    g.rescan().await?;
+    assert_eq!(site_album_count(&g, site).await?, 0);
+    fs::write(&file, b"0123456789")?;
+    g.rescan().await?;
+    assert_eq!(site_album_count(&g, site).await?, 1);
+
+    // Explicit album assignments are validated against available photos.
+    catalog::bulk_label(&g.state, &[two], vec![site], None, true).await?;
+    assert_eq!(site_album_count(&g, site).await?, 0);
+    for (album, expected) in [(ada_album, 1), (empty_album, 0)] {
+        catalog::label(
+            &g.state,
+            catalog::Target::Album,
+            album,
+            catalog::Label {
+                person_id: None,
+                tag: None,
+                tag_id: Some(site),
+                remove: false,
+            },
+        )
+        .await?;
+        assert_eq!(site_album_count(&g, site).await?, expected);
+        catalog::label(
+            &g.state,
+            catalog::Target::Album,
+            album,
+            catalog::Label {
+                person_id: None,
+                tag: None,
+                tag_id: Some(site),
+                remove: true,
+            },
+        )
+        .await?;
+        assert_eq!(site_album_count(&g, site).await?, 0);
+    }
+    Ok(())
+}
