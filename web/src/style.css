@@ -756,10 +756,12 @@ button.chip:hover,
 .card-copy > .site-name {
   gap: 3px;
   min-width: 0;
+  background: transparent;
 }
 .card-copy > .site-name > span {
   overflow: hidden;
   text-overflow: ellipsis;
+  background: transparent;
 }
 .card-copy > .site-name svg {
   flex: none;
