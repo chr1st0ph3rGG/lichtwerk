@@ -1,37 +1,15 @@
 <script>
   import { text, countLabel } from './i18n.js';
   import { tick, untrack } from 'svelte';
-  import {
-    Album,
-    ArrowDown,
-    ArrowLeft,
-    ChevronRight,
-    CircleAlert,
-    Database,
-    FolderOpen,
-    Grid2X2,
-    Images,
-    LogOut,
-    Menu,
-    RefreshCw,
-    Search,
-    Settings,
-    Settings2,
-    Tag,
-    Users,
-    X
-  } from 'lucide-svelte';
+  import { CircleAlert, Database, Images, RefreshCw, Settings2, Tag, X } from 'lucide-svelte';
   import { api, session } from './api.svelte.js';
-  import { resetProfileView } from './profileView.svelte.js';
   import { createGallery } from './gallery.svelte.js';
   import { createSelection } from './selection.svelte.js';
-  import { route, patch, goToParent, openPage, openAlbum, openTags, openDirectoryTag } from './router.svelte.js';
+  import { route, patch, goToParent, openPage, openDirectoryTag } from './router.svelte.js';
   import { tagStore, refreshOptions, remember, bumpCover } from './tagStore.svelte.js';
-  import GalleryGrid from './GalleryGrid.svelte';
+  import LibraryShell from './LibraryShell.svelte';
+  import GalleryView from './GalleryView.svelte';
   import AlbumTags from './AlbumTags.svelte';
-  import TagLabel from './TagLabel.svelte';
-  import { tagTone } from './tagAppearance.js';
-  import SortSelect from './SortSelect.svelte';
   import IconCount from './IconCount.svelte';
   import BulkTagEditor from './BulkTagEditor.svelte';
   import LabelEditor from './LabelEditor.svelte';
@@ -42,17 +20,8 @@
   import TagThumbnail from './TagThumbnail.svelte';
   import TagEditor from './TagEditor.svelte';
   import ImportPage from './ImportPage.svelte';
-  import BrandMark from './BrandMark.svelte';
 
   let { monitor, scanRevision, rebuildRevision, error, setError, onlogout } = $props();
-  const navigation = [
-    { id: 'media', label: text.media, icon: Grid2X2 },
-    { id: 'albums', label: text.albums, icon: Album },
-    { id: 'people', label: text.people, icon: Users },
-    { id: 'tags', label: text.tags, icon: Tag },
-    { id: 'import', label: text.import, icon: Database }
-  ];
-  const states = text.scanState;
   const authRequired = $derived(session.required);
   const page = $derived(route.page);
   const scan = $derived(monitor.status);
@@ -66,24 +35,15 @@
   const album = $derived(route.album === null ? null : (known[route.album] ?? null));
   const profile = $derived(route.person === null ? null : (known[route.person] ?? null));
   const openedTag = $derived(route.tag === null ? null : (known[route.tag] ?? null));
-  const filterTags = $derived(route.tags.map((id) => known[id]).filter(Boolean));
-  const personFilter = $derived(route.personFilter === null ? null : (known[route.personFilter] ?? null));
   const namedIds = () =>
     [route.album, route.person, route.tag, route.personFilter, ...route.tags].filter((id) => id !== null);
   const pending = $derived(namedIds().some((id) => known[id] === undefined));
   const missing = $derived([route.album, route.person, route.tag].some((id) => id !== null && known[id] === null));
   const resolving = new Set();
-  let reordering = $state(false);
-  let moving = $state(false);
   let bulkMessage = $state('');
-  let filters = $state(false);
-  let filterSearch = $state('');
-  let filterOptions = $state(null);
   let overlay = $state(null);
-  let mobileMenu = $state(false);
   const selection = createSelection();
   const selecting = $derived(selection.active);
-  const selectedIds = $derived(selection.ids);
   const activeTag = $derived(album ?? openedTag ?? profile);
   const gallery = createGallery({
     enabled: () => session.status === 'active' && !pending && !missing,
@@ -97,7 +57,6 @@
   const items = $derived(gallery.items);
   const next = $derived(gallery.next);
   const loading = $derived(gallery.loading);
-  const albumMode = $derived(gallery.albumMode);
   const isGallery = $derived(gallery.visible);
   const viewerItems = $derived(gallery.viewerItems);
   const mediaIndex = $derived(
@@ -112,23 +71,10 @@
           ? text.tags
           : text.allPeople
   );
-  const currentSort = $derived(route.sort);
-  const canReorder = $derived(
-    activeTag &&
-      !album &&
-      !albumMode &&
-      !currentSort &&
-      !selecting &&
-      !route.query &&
-      !route.kind &&
-      !route.tags.length &&
-      route.personFilter === null
-  );
   const title = $derived(
     activeTag?.name ??
       { media: text.allMedia, albums: text.albums, people: text.people, tags: text.tags, import: text.import }[page]
   );
-  const displayedOptions = $derived(filterOptions ?? options);
   let seenScan = untrack(() => scanRevision);
   let seenRebuild = untrack(() => rebuildRevision);
 
@@ -138,10 +84,7 @@
     void [route.page, route.album, route.person, route.tag, route.view];
     selection.stop();
     bulkMessage = '';
-    reordering = false;
-    filterSearch = '';
     overlay = null;
-    mobileMenu = false;
     setError('');
   });
 
@@ -164,26 +107,6 @@
   });
 
   $effect(() => {
-    const text = filterSearch.trim();
-    if (!text || session.status !== 'active') {
-      filterOptions = null;
-      return;
-    }
-    const current = new AbortController();
-    const timer = setTimeout(() => {
-      api('/options?q=' + encodeURIComponent(text), { signal: current.signal })
-        .then((result) => (filterOptions = result))
-        .catch((cause) => {
-          if (!current.signal.aborted) setError(cause.message);
-        });
-    }, 220);
-    return () => {
-      clearTimeout(timer);
-      current.abort();
-    };
-  });
-
-  $effect(() => {
     const revision = scanRevision;
     if (revision === seenScan) return;
     seenScan = revision;
@@ -194,24 +117,6 @@
     }
     if (isGallery && !selecting && !pending && !missing) gallery.load(false);
   });
-
-  function resetFilters() {
-    patch({ kind: null, q: null, tags: null, person: null });
-  }
-
-  function switchProfileView(view) {
-    resetProfileView();
-    patch({ view: view === 'media' ? 'media' : null, kind: null, q: null, tags: null, person: null });
-  }
-
-  function toggleSelectionMode() {
-    if (selecting) selection.stop();
-    else {
-      reordering = false;
-      bulkMessage = '';
-      selection.start();
-    }
-  }
 
   function selectionKeys(event) {
     if (!overlay && !loading) selection.handleKey(event, items);
@@ -224,11 +129,6 @@
     bumpCover();
     await gallery.load(false);
     refreshOptions().catch((cause) => setError(cause.message));
-  }
-
-  function open(item) {
-    if (albumMode && !item.video) openAlbum(item, gallery.rememberProfile);
-    else showAsset(item.video ?? item);
   }
 
   function showAsset(item) {
@@ -258,37 +158,6 @@
     refreshOptions().catch((cause) => setError(cause.message));
   }
 
-  async function moveItem(item, direction) {
-    if (moving) return;
-    moving = true;
-    try {
-      remember(await api(`/tags/${activeTag.id}/order`, { body: { media_id: item.id, direction } }));
-      await gallery.load(false);
-    } catch (cause) {
-      setError(cause.message);
-    } finally {
-      moving = false;
-    }
-  }
-
-  async function resetOrder() {
-    try {
-      remember(await api(`/tags/${activeTag.id}/order`, { body: {} }));
-      reordering = false;
-      await gallery.load(false);
-    } catch (cause) {
-      setError(cause.message);
-    }
-  }
-
-  function toggleTag(tag) {
-    if (route.tags.includes(tag.id)) patch({ tags: route.tags.filter((id) => id !== tag.id) });
-    else if (route.tags.length < 12) {
-      remember(tag);
-      patch({ tags: [...route.tags, tag.id] });
-    }
-  }
-
   function navigatePage(destination) {
     if (destination === 'import' && page === 'import') monitor.refresh();
     openPage(destination);
@@ -301,69 +170,16 @@
 
 <svelte:window onkeydown={selectionKeys} />
 
-<header class="topbar">
-  <button
-    class="icon-button mobile-toggle"
-    aria-label={text.openMenu}
-    aria-expanded={mobileMenu}
-    onclick={() => (mobileMenu = !mobileMenu)}
-  >
-    <Menu size={21} />
-  </button>
-  <button class="brand" onclick={() => navigatePage('media')}><BrandMark size={36} />Lichtwerk</button>
-  {#if activeTag}
-    <button class="back" onclick={goToParent}>
-      <ArrowLeft size={17} /><span class="back-label">{parentLabel}</span>
-    </button>
-  {/if}
-  <div class="topbar-actions">
-    <button
-      class="icon-button"
-      title={text.settings}
-      aria-label={text.openSettings}
-      aria-haspopup="dialog"
-      onclick={() => (overlay = { type: 'settings' })}
-    >
-      <Settings size={18} />
-    </button>
-    {#if authRequired}<button
-        class="icon-button logout"
-        title={text.signOut}
-        aria-label={text.signOut}
-        onclick={onlogout}
-      >
-        <LogOut size={18} />
-      </button>{/if}
-  </div>
-</header>
-
-<aside class="sidebar" class:mobile-open={mobileMenu}>
-  <nav aria-label={text.library}>
-    <p class="nav-title">{text.library}</p>
-    {#each navigation as item (item.id)}
-      <button
-        class:current={page === item.id}
-        aria-current={page === item.id ? 'page' : undefined}
-        onclick={() => navigatePage(item.id)}
-      >
-        <item.icon size={18} strokeWidth={1.75} />{item.label}
-        {#if page === item.id}<ChevronRight class="nav-arrow" size={15} />{/if}
-      </button>
-    {/each}
-  </nav>
-  {#if options.tags.length}
-    <nav class="tag-nav" aria-label={text.tags}>
-      <p class="nav-title">{text.tags}</p>
-      {#each options.tags.slice(0, 8) as tag (tag.id)}
-        <button onclick={() => openTags(tag)}><TagLabel {tag} icon={Tag} iconSize={15} /></button>
-      {/each}
-    </nav>
-  {/if}
-  <button class="sidebar-source" onclick={() => navigatePage('import')}>
-    <FolderOpen size={19} />
-    <span><strong>{text.mediaSource}</strong><small>{scan ? states[scan.state] : text.checkStatus}</small></span>
-  </button>
-</aside>
+<LibraryShell
+  {activeTag}
+  {parentLabel}
+  {authRequired}
+  {options}
+  {scan}
+  {onlogout}
+  onopensettings={() => (overlay = { type: 'settings' })}
+  onnavigate={navigatePage}
+/>
 
 <main class="content">
   <div class="heading-row">
@@ -427,178 +243,18 @@
         <button class="secondary" onclick={goToParent}>{parentLabel}</button>
       </section>
     {:else}
-      {#if route.person !== null && route.album === null}
-        <div class="tabs profile-tabs" aria-label={text.personView}>
-          <button class:active={route.view === 'albums'} onclick={() => switchProfileView('albums')}>
-            {text.albums}
-          </button>
-          <button class:active={route.view === 'media'} onclick={() => switchProfileView('media')}>
-            {text.media}
-          </button>
-        </div>
-      {/if}
-      <div class="toolbar">
-        {#if !albumMode && route.album === null}
-          <div class="tabs" aria-label={text.mediaType}>
-            <button class:active={route.kind === ''} onclick={() => patch({ kind: null })}>{text.all}</button>
-            <button class:active={route.kind === 'image'} onclick={() => patch({ kind: 'image' })}>
-              {text.photos}
-            </button>
-            <button class:active={route.kind === 'video'} onclick={() => patch({ kind: 'video' })}>
-              {text.videos}
-            </button>
-          </div>
-        {/if}
-        <label class="search">
-          <Search size={18} /><input
-            type="search"
-            placeholder={albumMode ? text.searchAlbums : text.searchMedia}
-            aria-label={albumMode ? text.searchAlbums : text.searchMedia}
-            value={route.query}
-            oninput={(event) => patch({ q: event.currentTarget.value })}
-          />
-        </label>
-        <SortSelect
-          value={currentSort}
-          onchange={(value) => {
-            patch({ sort: value || null });
-            reordering = false;
-          }}
-        />
-        {#if !albumMode && (items.length || selecting)}
-          <button class="secondary" aria-pressed={selecting} onclick={toggleSelectionMode}>
-            {selecting ? text.doneSelecting : text.selectMedia}
-          </button>
-        {/if}
-        <button
-          class="secondary filters-toggle"
-          class:pressed={filters}
-          aria-expanded={filters}
-          onclick={() => (filters = !filters)}
-        >
-          <Settings2 size={17} />
-          {text.filters}{route.tags.length + Number(route.personFilter !== null)
-            ? ' (' + (route.tags.length + Number(route.personFilter !== null)) + ')'
-            : ''}
-        </button>
-      </div>
-      {#if filters}
-        <div class="filter-panel">
-          <label class="search">
-            <Search size={17} /><input
-              type="search"
-              placeholder={text.searchTagsPeople}
-              aria-label={text.searchTagsPeople}
-              bind:value={filterSearch}
-            />
-          </label>
-          {#if route.person === null}
-            <label class="person-filter">
-              {text.person}
-              <select
-                value={personFilter?.id ?? ''}
-                onchange={(event) => patch({ person: Number(event.currentTarget.value) || null })}
-              >
-                <option value="">{text.allPeople}</option>
-                {#if personFilter && !displayedOptions.people.some((person) => person.id === personFilter.id)}
-                  <option value={personFilter.id}>{personFilter.name}</option>
-                {/if}
-                {#each displayedOptions.people as person (person.id)}<option value={person.id}>
-                    {person.name}
-                  </option>{/each}
-              </select>
-            </label>
-          {/if}
-          <div class="chips">
-            {#each displayedOptions.tags as tag (tag.id)}
-              <button
-                class="chip"
-                class:chosen={route.tags.includes(tag.id)}
-                data-tag-tone={tagTone(tag.namespace)}
-                aria-pressed={route.tags.includes(tag.id)}
-                onclick={() => toggleTag(tag)}
-              >
-                <TagLabel {tag} showNamespace={false} />
-              </button>
-            {:else}<span class="muted">{text.noTags}</span>{/each}
-          </div>
-        </div>
-      {/if}
-      {#if route.tags.length || route.personFilter !== null}
-        <div class="chips selected-filters">
-          {#if personFilter}<button class="chip chosen" onclick={() => patch({ person: null })}>
-              {personFilter.name}<X size={14} />
-            </button>{/if}
-          {#each filterTags as tag (tag.id)}<button
-              class="chip chosen"
-              data-tag-tone={tagTone(tag.namespace)}
-              onclick={() => toggleTag(tag)}
-            >
-              <TagLabel {tag} showNamespace={false} /><X size={14} />
-            </button>{/each}
-        </div>
-      {/if}
-      {#if bulkMessage}<p class="bulk-tag-status" role="status">{bulkMessage}</p>{/if}
-      {#if selecting && !albumMode && items.length}
-        <div class="bulk-selection-bar">
-          <strong aria-live="polite">{countLabel(text.selectionCount, selectedIds.size)}</strong>
-          <button class="secondary" onclick={() => selection.selectLoaded(items)} disabled={loading}>
-            {text.selectLoaded}
-          </button>
-          <button class="secondary" onclick={selection.clear} disabled={!selectedIds.size}>
-            {text.clearSelection}
-          </button>
-          <button
-            class="primary"
-            onclick={() => (overlay = { type: 'bulk', ids: [...selectedIds] })}
-            disabled={!selectedIds.size || loading}
-          >
-            {text.tagSelection}
-          </button>
-        </div>
-      {/if}
-      {#if items.length}
-        {#if canReorder}
-          <div class="ordering-actions">
-            <button class="secondary" onclick={() => (reordering = !reordering)}>
-              {reordering ? text.doneReordering : text.reorder}
-            </button>
-            {#if reordering && activeTag.manual_order}<button class="secondary" onclick={resetOrder}>
-                {text.resetOrder}
-              </button>{/if}
-          </div>
-        {/if}
-        <GalleryGrid
-          {items}
-          {albumMode}
-          {open}
-          revision={coverRevision}
-          select={selecting && !albumMode ? (item, extend) => selection.select(items, item, extend) : null}
-          {selectedIds}
-          move={canReorder && reordering ? moveItem : null}
-          {moving}
-        />
-        {#if next}
-          <div class="load-more">
-            <button class="secondary" disabled={loading} onclick={() => gallery.load(true)}>
-              <ArrowDown size={16} />
-              {loading ? text.loading : text.loadMore}
-            </button>
-          </div>
-        {/if}
-      {:else if loading || pending}
-        <p class="empty" aria-live="polite">{text.loadingGallery}</p>
-      {:else if !error}
-        <section class="empty">
-          {#if albumMode}<Album size={32} strokeWidth={1.3} />{:else}<Images size={32} strokeWidth={1.3} />{/if}
-          <h2>{albumMode ? text.noAlbums : text.noMedia}</h2>
-          {#if route.query || route.tags.length || route.personFilter !== null || route.kind}
-            <button class="secondary" onclick={resetFilters}>{text.resetFilters}</button>
-          {:else if route.person === null && route.album === null}
-            <button class="secondary" onclick={() => navigatePage('import')}>{text.goToImport}</button>
-          {/if}
-        </section>
-      {/if}
+      <GalleryView
+        {gallery}
+        {selection}
+        {activeTag}
+        {bulkMessage}
+        {pending}
+        {error}
+        {setError}
+        onclearstatus={() => (bulkMessage = '')}
+        onshowasset={showAsset}
+        onopenbulk={(ids) => (overlay = { type: 'bulk', ids })}
+      />
     {/if}
   {:else if page === 'people' || page === 'tags'}
     {#key page}
