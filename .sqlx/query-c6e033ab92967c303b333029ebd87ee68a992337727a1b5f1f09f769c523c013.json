@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT p.revision,p.format AS \"format: Format\",COALESCE(c.file_suffix,'') AS \"file_suffix!\"\n         FROM preview_profiles p LEFT JOIN cached_previews c\n           ON c.media_id=$1 AND c.version=$2 AND c.variant=$3\n         WHERE p.name=$4",
+  "query": "SELECT p.revision,p.format AS \"format: Format\",c.file_suffix AS \"file_suffix?\"\n         FROM preview_profiles p LEFT JOIN cached_previews c\n           ON c.media_id=$1 AND c.version=$2 AND c.variant=$3\n         WHERE p.name=$4",
   "describe": {
     "columns": [
       {
@@ -15,7 +15,7 @@
       },
       {
         "ordinal": 2,
-        "name": "file_suffix!",
+        "name": "file_suffix?",
         "type_info": "Text"
       }
     ],
@@ -30,8 +30,8 @@
     "nullable": [
       false,
       false,
-      null
+      false
     ]
   },
-  "hash": "314ea2b3ba76952f942e8b9a9bf3f9b0162baac10e1e2c2b21ce648c647a6cb9"
+  "hash": "c6e033ab92967c303b333029ebd87ee68a992337727a1b5f1f09f769c523c013"
 }

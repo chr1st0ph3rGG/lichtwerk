@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n           COALESCE(sum(bytes) FILTER (WHERE variant IN ('grid','video-start')),0)::bigint AS \"persistent_bytes!\",\n           COALESCE(sum(bytes) FILTER (WHERE variant='large'),0)::bigint AS \"large_bytes!\"\n         FROM cached_previews WHERE variant IN ('grid','video-start','large')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "persistent_bytes!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "large_bytes!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "f6082d8d6e3e8a8af3afa2e35983a87543f5e2aec043b0ae2dba0e3d488935ea"
+}

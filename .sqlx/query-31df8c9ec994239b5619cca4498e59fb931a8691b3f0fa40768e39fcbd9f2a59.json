@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH cleared AS (\n           DELETE FROM cached_previews WHERE variant=ANY($1)\n           RETURNING media_id,version,variant,file_suffix\n         )\n         INSERT INTO retired_previews(media_id,version,variant,file_suffix)\n         SELECT media_id,version,variant,file_suffix FROM cleared ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "31df8c9ec994239b5619cca4498e59fb931a8691b3f0fa40768e39fcbd9f2a59"
+}

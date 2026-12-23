@@ -8,6 +8,7 @@ const previews = {
   grid: { format: 'webp', quality: 80 },
   large: { format: 'webp', quality: 88 },
   persistent_bytes: 42000,
+  large_bytes: 1800000,
 };
 
 beforeEach(() => {
@@ -79,7 +80,8 @@ test('saves independent formats and qualities for the two preview sizes', async 
   render(SettingsModal, { onclose: () => {} });
   const grid = within(await screen.findByRole('group', { name: 'Grid thumbnails' }));
   const large = within(screen.getByRole('group', { name: 'Large photo previews' }));
-  expect(grid.getByText('Stored permanently · 42 kB used')).toBeTruthy();
+  expect(grid.getByText('42 kB used')).toBeTruthy();
+  expect(large.getByText('1.8 MB used')).toBeTruthy();
   expect(large.queryByRole('option', { name: 'JPEG' })).toBeNull();
   await user.selectOptions(grid.getByLabelText('Format'), 'jpeg');
   await user.selectOptions(large.getByLabelText('Format'), 'avif');
@@ -94,4 +96,38 @@ test('saves independent formats and qualities for the two preview sizes', async 
     }),
   }));
   expect(await screen.findByText('Preview settings saved')).toBeTruthy();
+});
+
+test('confirms and clears each cache independently without resetting unsaved settings', async () => {
+  const user = userEvent.setup();
+  fetch.mockImplementation(async (path, options) => {
+    if (path === '/api/preview-settings/clear-cache') {
+      return Response.json(JSON.parse(options.body) === 'large'
+        ? { persistent_bytes: 42000, large_bytes: 0 }
+        : { persistent_bytes: 0, large_bytes: 0 });
+    }
+    return Response.json(previews);
+  });
+  render(SettingsModal, { onclose: () => {} });
+  const grid = within(await screen.findByRole('group', { name: 'Grid thumbnails' }));
+  const large = within(screen.getByRole('group', { name: 'Large photo previews' }));
+  await user.selectOptions(grid.getByLabelText('Format'), 'avif');
+  await user.click(large.getByRole('button', { name: 'Clear previews' }));
+  await user.click(large.getByRole('button', { name: 'Cancel' }));
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await user.click(large.getByRole('button', { name: 'Clear previews' }));
+  await user.click(large.getByRole('button', { name: 'Clear cache' }));
+  expect(fetch).toHaveBeenLastCalledWith('/api/preview-settings/clear-cache',
+    expect.objectContaining({ method: 'POST', body: '"large"' }));
+  expect(await screen.findByText('Large preview removal queued')).toBeTruthy();
+  expect(grid.getByText('42 kB used')).toBeTruthy();
+  expect(large.getByText('0 B used')).toBeTruthy();
+  expect(grid.getByLabelText('Format').value).toBe('avif');
+
+  await user.click(grid.getByRole('button', { name: 'Clear thumbnails' }));
+  await user.click(grid.getByRole('button', { name: 'Clear cache' }));
+  expect(fetch).toHaveBeenLastCalledWith('/api/preview-settings/clear-cache',
+    expect.objectContaining({ method: 'POST', body: '"grid"' }));
+  expect(await screen.findByText('Thumbnail removal queued')).toBeTruthy();
+  expect(grid.getByText('0 B used')).toBeTruthy();
 });

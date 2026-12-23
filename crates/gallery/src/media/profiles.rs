@@ -1,3 +1,4 @@
+use super::Variant;
 use crate::State;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool};
@@ -89,13 +90,70 @@ pub async fn settings(state: &State) -> sqlx::Result<Settings> {
     })
 }
 
-pub async fn persistent_bytes(state: &State) -> sqlx::Result<i64> {
-    sqlx::query_scalar!(
-        "SELECT COALESCE(sum(bytes),0)::bigint AS \"bytes!\" FROM cached_previews
-         WHERE variant IN ('grid', 'video-start')"
+#[derive(Serialize)]
+pub struct CacheUsage {
+    pub persistent_bytes: i64,
+    pub large_bytes: i64,
+}
+
+pub async fn cache_usage(state: &State) -> sqlx::Result<CacheUsage> {
+    sqlx::query_as!(
+        CacheUsage,
+        "SELECT
+           COALESCE(sum(bytes) FILTER (WHERE variant IN ('grid','video-start')),0)::bigint AS \"persistent_bytes!\",
+           COALESCE(sum(bytes) FILTER (WHERE variant='large'),0)::bigint AS \"large_bytes!\"
+         FROM cached_previews WHERE variant IN ('grid','video-start','large')"
     )
     .fetch_one(&state.db)
     .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CacheGroup {
+    Grid,
+    Large,
+}
+
+pub async fn clear_cache(state: &State, group: CacheGroup) -> sqlx::Result<()> {
+    let (profile_variant, variants): (Variant, &[Variant]) = match group {
+        CacheGroup::Grid => (
+            Variant::Grid,
+            &[
+                Variant::Grid,
+                Variant::VideoStart,
+                Variant::VideoMiddle,
+                Variant::VideoEnd,
+                Variant::Animated,
+            ],
+        ),
+        CacheGroup::Large => (Variant::Large, &[Variant::Large]),
+    };
+    let variants: Vec<_> = variants.iter().map(|variant| variant.as_str()).collect();
+    let mut tx = state.db.begin().await?;
+    // Take the same profile lock as the publisher and reserve new file names
+    // before allowing another worker to publish this group.
+    sqlx::query!(
+        "UPDATE preview_profiles SET revision=revision+1 WHERE name=$1",
+        profile_variant.profile()
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!("DELETE FROM previews WHERE variant=ANY($1)", &variants as _)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query!(
+        "WITH cleared AS (
+           DELETE FROM cached_previews WHERE variant=ANY($1)
+           RETURNING media_id,version,variant,file_suffix
+         )
+         INSERT INTO retired_previews(media_id,version,variant,file_suffix)
+         SELECT media_id,version,variant,file_suffix FROM cleared ON CONFLICT DO NOTHING",
+        &variants as _
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
 }
 
 pub async fn save(state: &State, settings: &Settings) -> sqlx::Result<()> {
