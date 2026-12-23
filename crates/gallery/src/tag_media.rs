@@ -167,7 +167,7 @@ pub async fn move_item(state: &State, tag: i64, id: i64, direction: i8) -> sqlx:
          ranks AS (
            SELECT r.media_id, o.last+row_number() OVER (ORDER BY
                  CASE WHEN $2 THEN m.filename_order END,
-                 CASE WHEN $2 THEN m.path END COLLATE "C",
+                 CASE WHEN $2 THEN m.path END COLLATE \"C\",
                  CASE WHEN NOT $2 THEN m.id END DESC, m.id) AS position
            FROM media_tag_assignments r JOIN media m ON m.id=r.media_id CROSS JOIN offset_rank o
            WHERE r.tag_id=$1 AND r.position IS NULL
