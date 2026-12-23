@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "DELETE FROM tags",
+  "query": "SET LOCAL search_path = ''",
   "describe": {
     "columns": [],
     "parameters": {
@@ -8,5 +8,5 @@
     },
     "nullable": []
   },
-  "hash": "da1939a1f11e6099f6262cd654f663cba3857c9cd41f46ecd48108dcb5ff2fb8"
+  "hash": "48480f189ab97d840f6b5e75f2227cb355bff1b1d3e95be35ed11f7ce225b012"
 }

@@ -10,8 +10,8 @@ use sqlx::{Postgres, QueryBuilder};
 
 pub use albums::{Album, AlbumTagGroup, album_tags, albums};
 pub use directory::{
-    DirectoryEntry, Options, Term, create_person, create_tag, delete_tag, describe, directory,
-    get_tag, normalize_description, options, rename_tag, tag_parts,
+    DirectoryEntry, Options, Term, create_person, create_tag, delete_tag, directory, get_tag,
+    normalize_description, options, tag_parts, update_tag,
 };
 pub use labels::{Label, Labels, Target, bulk_label, label, labels};
 pub use media::{Asset, media};

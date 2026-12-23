@@ -588,6 +588,36 @@ async fn descriptions_are_trimmed_and_clearable(db: PgPool) -> Result<()> {
 }
 
 #[sqlx::test]
+async fn tag_rename_and_description_update_atomically(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let tag = catalog::create_tag(&g.state, "theme", "Sunset").await?.id;
+    let response = g
+        .post(
+            &format!("/api/tags/{tag}"),
+            json!({"name":"Dusk","description":"Evening"}),
+        )
+        .await?;
+    assert_eq!(response.status(), 200);
+    let updated = decode(response).await?;
+    assert_eq!(updated["name"], "Dusk");
+    assert_eq!(updated["description"], "Evening");
+
+    let other = catalog::create_tag(&g.state, "theme", "Dawn").await?.id;
+    let response = g
+        .post(
+            &format!("/api/tags/{other}"),
+            json!({"name":"Dusk","description":"Must not stick"}),
+        )
+        .await?;
+    assert_eq!(response.status(), 409);
+    assert_eq!(decode(response).await?["code"], "duplicate_tag");
+    let unchanged = g.get(&format!("/api/tags/{other}")).await?;
+    assert_eq!(unchanged["name"], "Dawn");
+    assert!(unchanged["description"].is_null());
+    Ok(())
+}
+
+#[sqlx::test]
 async fn preview_requests_reuse_jobs_and_cached_bytes(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     let id = g.id("2.jpg").await?;

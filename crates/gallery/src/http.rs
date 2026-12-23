@@ -377,19 +377,18 @@ async fn describe_tag(
         }
         None => None,
     };
-    let mut tag = catalog::get_tag(&state, id).await?;
-    if let Some(name) = name {
-        tag = catalog::rename_tag(&state, id, &name)
-            .await
-            .map_err(|error| match &error {
-                sqlx::Error::Database(cause) if cause.is_unique_violation() => duplicate_tag(),
-                _ => error.into(),
-            })?;
-    }
-    if let Some(description) = description {
-        tag = catalog::describe(&state, id, description.as_deref()).await?;
-    }
-    Ok(Json(tag))
+    catalog::update_tag(
+        &state,
+        id,
+        name.as_deref(),
+        description.as_ref().map(|value| value.as_deref()),
+    )
+    .await
+    .map(Json)
+    .map_err(|error| match &error {
+        sqlx::Error::Database(cause) if cause.is_unique_violation() => duplicate_tag(),
+        _ => error.into(),
+    })
 }
 
 async fn delete_tag(AppState(state): AppState<State>, Path(id): Path<i64>) -> Api<Json<Value>> {
