@@ -39,7 +39,7 @@ Lichtwerk is a self-hosted media gallery. Rust owns the API, scanner, and previe
 
 Before marking an issue done or requesting final review, compare the final diff with the issue's acceptance criteria and check both documentation and the development harness.
 
-- Update the relevant README or guides when behavior, configuration, or operating instructions change. Update this file when repository conventions or code ownership change.
+- Update the relevant README or guides when behavior, configuration, or operating instructions change. Keep the protected `AGENTS.md` unchanged during routine issue completion.
 - Update the automated checks, fixtures, or CI steps that cover the changed behavior. Add regression coverage when existing checks would miss a recurrence. Update [the development harness guide](docs/development-harness.md) when commands, prerequisites, coverage, or expected results change.
 - Include these updates in the same pull request as the implementation. Record what changed for documentation and for the harness in the [pull request template](.github/pull_request_template.md). For either area that needs no update, explain why the existing guidance or checks still apply.
 - Run the applicable checks and record their results in the pull request. Use the issue-closing keyword for a completed issue so GitHub closes it when the pull request merges into the default branch. Keep notes about checks that could not run locally out of the pull request description; report local environment limitations to the operator separately.
