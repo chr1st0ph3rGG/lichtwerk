@@ -184,6 +184,8 @@ test('global album overview keeps same-id site albums separate and opens each si
   expect(cardB).toBeTruthy();
   expect(within(cardA).getByRole('img', { name: '150 photos', exact: true })).toBeTruthy();
   expect(within(cardB).getByRole('img', { name: '75 photos', exact: true })).toBeTruthy();
+  expect(cardA.querySelector('.site-name svg.lucide-globe')).toBeTruthy();
+  expect(cardA.querySelector('.card-image .image-icon .icon-count')).toBeTruthy();
   expect(requests.some((entry) => entry.pathname === '/api/media')).toBe(false);
 
   await user.click(cardB);

@@ -2,7 +2,7 @@
   import { text, format, mediaTitle, formatDuration } from './i18n.js';
   import { tick } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
-  import { ArrowDown, ArrowUp, Check, CirclePlay, Image, Images, Video } from 'lucide-svelte';
+  import { ArrowDown, ArrowUp, Check, CirclePlay, Globe, Images, Video } from 'lucide-svelte';
   import IconCount from './IconCount.svelte';
   import Preview from './Preview.svelte';
   import VideoPreview from './VideoPreview.svelte';
@@ -110,10 +110,20 @@
                 onduration={item.video ? (seconds) => durations.set(videoKey, seconds) : undefined}
               />
             {/key}
-            <span class="image-icon"><Video size={15} /></span>
+            {#if albumMode && duration !== undefined}
+              {@const time = formatDuration(duration)}
+              <span class="image-icon" role="img" aria-label={format(text.videoDuration, { time })}>
+                <CirclePlay size={14} aria-hidden="true" />
+                <span aria-hidden="true">{time}</span>
+              </span>
+            {:else}
+              <span class="image-icon"><Video size={15} /></span>
+            {/if}
           {:else if albumMode}
             <TagThumbnail id={item.id} {revision} site={item.site_id ?? null} />
-            <span class="image-icon"><Image size={15} /></span>
+            <span class="image-icon">
+              <IconCount icon={Images} labels={text.photoTotal} count={item.media_count} />
+            </span>
           {:else}
             {#key item.id + '-' + item.version}
               <Preview id={item.id} version={item.version} kind={item.kind} />
@@ -122,19 +132,8 @@
         </div>
         <div class="card-copy">
           <strong title={item.source_path ?? title}>{title}</strong>
-          {#if albumMode}
-            {#if item.site_name}<span class="site-name">{item.site_name}</span>{/if}
-            {#if item.video}
-              {#if duration !== undefined}
-                {@const time = formatDuration(duration)}
-                <span class="icon-count" role="img" aria-label={format(text.videoDuration, { time })}>
-                  <CirclePlay size={14} aria-hidden="true" />
-                  <span aria-hidden="true">{time}</span>
-                </span>
-              {/if}
-            {:else}
-              <IconCount icon={Images} labels={text.photoTotal} count={item.media_count} />
-            {/if}
+          {#if albumMode && item.site_name}
+            <span class="site-name"><Globe size={13} aria-hidden="true" />{item.site_name}</span>
           {/if}
         </div>
       </button>

@@ -717,13 +717,19 @@ button.chip:hover,
   position: absolute;
   right: 9px;
   bottom: 9px;
-  display: grid;
-  place-items: center;
-  width: 27px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 27px;
   height: 27px;
+  padding: 0 6px;
   border-radius: 6px;
   color: white;
   background: #181818b8;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .card-copy {
   display: grid;
@@ -747,7 +753,14 @@ button.chip:hover,
   overflow: hidden;
   white-space: nowrap;
 }
-.card-copy > .site-name,
+.card-copy > .site-name {
+  justify-self: end;
+  gap: 3px;
+  max-width: 100%;
+}
+.card-copy > .site-name svg {
+  flex: none;
+}
 .directory-card-copy > .site-name {
   color: var(--muted);
 }
