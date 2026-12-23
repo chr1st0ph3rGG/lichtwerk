@@ -256,8 +256,11 @@ test('site-scoped album links validate membership, keep every album photo, and s
   expect(requests.some((entry) => entry.pathname === '/api/sites/5/albums/3')).toBe(true);
   const mediaRequests = requests.filter((entry) => entry.pathname === '/api/media');
   expect(mediaRequests).toHaveLength(1);
-  expect(Object.fromEntries(mediaRequests[0].searchParams)).toEqual({ gallery: '3' });
-  await waitFor(() => expect(requests.some((entry) => entry.pathname === '/api/albums/3/previews')).toBe(true));
+  expect(Object.fromEntries(mediaRequests[0].searchParams)).toEqual({
+    gallery: '3',
+    site: '5'
+  });
+  await waitFor(() => expect(requests.some((entry) => entry.pathname === '/api/sites/5/albums/3/previews')).toBe(true));
 
   view.unmount();
   render(App);

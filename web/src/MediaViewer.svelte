@@ -8,7 +8,7 @@
   import PhotoActions from './PhotoActions.svelte';
   import Preview from './Preview.svelte';
 
-  let { item, onclose, onstep, previous, next } = $props();
+  let { item, onclose, onstep, previous, next, site = null } = $props();
   let dialog;
   let closeButton;
   let failedVideo = $state(null);
@@ -125,5 +125,5 @@
 </dialog>
 
 {#if thumbnailAsset}
-  <AssignThumbnail asset={thumbnailAsset} onclose={() => (thumbnailAsset = null)} onsaved={bumpCover} />
+  <AssignThumbnail asset={thumbnailAsset} {site} onclose={() => (thumbnailAsset = null)} onsaved={bumpCover} />
 {/if}

@@ -39,6 +39,7 @@
   let request;
   const searchLabel = $derived(peopleOnly ? text.searchPeople : sitesOnly ? text.searchSites : text.searchDirectory);
   const pendingScroll = $derived(historyNavigation.entry === route.entry ? historyNavigation.pendingScroll : null);
+  const entryKey = (entry) => `${entry.id}:${entry.site_id ?? ''}`;
 
   async function load(search, namespace, letter, order, cursor, signal) {
     loading = true;
@@ -220,7 +221,7 @@
   </div>
 {:else}
   <ul class="directory-grid">
-    {#each entries as entry (entry.id)}
+    {#each entries as entry (entryKey(entry))}
       <li>
         <button class="directory-card" onclick={() => openDirectoryTag(entry)}>
           <span class="directory-thumbnail">
@@ -228,6 +229,7 @@
               id={entry.id}
               {revision}
               initials={entry.namespace === 'person' ? entry.name.slice(0, 2).toUpperCase() : undefined}
+              site={entry.namespace === 'album' ? (entry.site_id ?? null) : null}
             />
           </span>
           <span class="directory-card-copy">
@@ -235,6 +237,7 @@
             {#if entry.namespace === 'person'}
               {@render personCounts(entry)}
             {:else if entry.namespace === 'album'}
+              {#if entry.site_name}<small class="site-name">{entry.site_name}</small>{/if}
               <small><IconCount icon={Images} labels={text.photoTotal} count={entry.media_count} /></small>
             {:else if entry.namespace}
               <small>{entry.namespace}</small>

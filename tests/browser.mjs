@@ -130,7 +130,7 @@ try {
     return route.continue({ url: url.href });
   }, { times: 1 });
   const albumPreviews = page.waitForResponse(response => response.request().method() === 'POST'
-    && /^\/api\/albums\/\d+\/previews$/.test(new URL(response.url()).pathname));
+    && /^\/api\/(?:sites\/\d+\/)?albums\/\d+\/previews$/.test(new URL(response.url()).pathname));
   await directoryAlbum.click();
   await page.getByRole('heading', { name: 'Studio', exact: true }).waitFor();
   assert.equal((await albumPreviews).status(), 200);
@@ -189,7 +189,7 @@ try {
   await page.waitForFunction(() => window.scrollY === 400);
   await peopleScroll.evaluate(style => style.remove());
   await personCard.click();
-  const albumCard = page.getByRole('button', { name: 'Open Studio · Person A/Studio', exact: true });
+  const albumCard = page.getByRole('button', { name: /^Open Studio\b.*Person A\/Studio/ });
   await albumCard.getByRole('img', { name: '4 photos', exact: true }).waitFor();
   assert.equal(await page.getByText(/\d+ albums? shown/).count(), 0);
   assert.equal((await albumCard.getByRole('img', { name: '4 photos', exact: true }).innerText()).trim(), '4');

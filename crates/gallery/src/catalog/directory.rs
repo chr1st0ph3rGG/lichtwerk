@@ -1,4 +1,7 @@
-use super::{Cursor, Filter, Page, PageError, Sort, albums::ALBUM_PHOTOS, pattern};
+use super::{
+    ALBUM_CARD_COUNT, Cursor, Filter, Page, PageError, Sort, pattern, push_album_cards,
+    push_logical_albums,
+};
 use crate::State;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, QueryBuilder};
@@ -18,6 +21,8 @@ pub struct DirectoryEntry {
     #[serde(flatten)]
     #[sqlx(flatten)]
     tag: Term,
+    site_id: Option<i64>,
+    site_name: Option<String>,
     media_count: Option<i64>,
     album_count: Option<i64>,
     video_count: Option<i64>,
@@ -31,19 +36,241 @@ pub struct Options {
     tags: Vec<Term>,
 }
 
+/// Correlated count of the logical album cards a person has: distinct
+/// `(site_id, album_id)` combinations resolved from the person's own media
+/// and applicable explicit relationships, plus standalone site-less albums.
+const PERSON_ALBUM_COUNT: &str = "(
+  SELECT count(*) FROM (
+    SELECT s.id AS site_id, a.id AS album_id
+    FROM media m
+    JOIN media_tags pt ON pt.media_id=m.id AND pt.tag_id=c.id
+    JOIN media_tags at ON at.media_id=m.id
+    JOIN tags a ON a.id=at.tag_id AND a.namespace='album'
+    JOIN media_tags st ON st.media_id=m.id
+    JOIN tags s ON s.id=st.tag_id AND s.namespace='site'
+    WHERE m.available AND m.kind='image'
+    UNION
+    SELECT l.tag_id AS site_id, a.id AS album_id
+    FROM tag_links l
+    JOIN tags s ON s.id=l.tag_id AND s.namespace='site'
+    JOIN tags a ON a.id=l.owner_tag_id AND a.namespace='album'
+    WHERE EXISTS (
+      SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
+      WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'
+    ) AND (
+      EXISTS (SELECT 1 FROM tag_links pl WHERE pl.owner_tag_id=a.id AND pl.tag_id=c.id)
+      OR EXISTS (
+        SELECT 1 FROM media_tags pt
+        JOIN media pm2 ON pm2.id=pt.media_id AND pm2.available AND pm2.kind='image'
+        JOIN media_tags at ON at.media_id=pm2.id AND at.tag_id=a.id
+        WHERE pt.tag_id=c.id
+      )
+    )
+    UNION
+    SELECT sc.site_id, sc.album_id
+    FROM tag_links ml
+    JOIN tags a ON a.id=ml.owner_tag_id AND a.namespace='album'
+    JOIN site_album_counts sc ON sc.album_id=a.id
+    WHERE ml.tag_id=c.id AND NOT ml.imported AND sc.media_count>0
+    UNION
+    SELECT l2.tag_id AS site_id, ml.owner_tag_id AS album_id
+    FROM tag_links ml
+    JOIN tags a ON a.id=ml.owner_tag_id AND a.namespace='album'
+    JOIN tag_links l2 ON l2.owner_tag_id=a.id
+    JOIN tags s ON s.id=l2.tag_id AND s.namespace='site'
+    WHERE ml.tag_id=c.id AND NOT ml.imported
+      AND EXISTS (
+        SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
+        WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'
+      )
+    UNION
+    SELECT NULL::bigint AS site_id, a.id AS album_id
+    FROM tags a
+    WHERE a.namespace='album'
+      AND EXISTS (
+        SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
+        WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'
+      )
+      AND NOT EXISTS (SELECT 1 FROM logical_albums la WHERE la.album_id=a.id)
+      AND (
+        EXISTS (SELECT 1 FROM tag_links pl WHERE pl.owner_tag_id=a.id AND pl.tag_id=c.id)
+        OR EXISTS (
+          SELECT 1 FROM media_tags pt
+          JOIN media pm2 ON pm2.id=pt.media_id AND pm2.available AND pm2.kind='image'
+          JOIN media_tags at ON at.media_id=pm2.id AND at.tag_id=a.id
+          WHERE pt.tag_id=c.id
+        )
+      )
+  ) cards
+)";
+
 pub async fn directory(
     state: &State,
     filter: Filter,
-    cursor: Option<i64>,
+    cursor: Option<Cursor>,
 ) -> Result<Page<DirectoryEntry>, PageError> {
     let limit = filter.limit.unwrap_or(72).clamp(1, 100);
-    let mut builder = QueryBuilder::new(
-        "WITH page AS (
+    let sort = filter.sort.unwrap_or(Sort::NameAsc);
+    let album_scope = matches!(filter.scope.as_deref(), None | Some("") | Some("album"))
+        && matches!(filter.namespace.as_deref(), None | Some("album"));
+    if !album_scope {
+        return directory_tags(state, filter, cursor, limit, sort).await;
+    }
+    let sort_expr = match filter.sort {
+        None => "e.name",
+        Some(_) => "lower(e.name)",
+    };
+    let lookup_expr = match filter.sort {
+        None => "name",
+        Some(_) => "lower(name)",
+    };
+    let mut builder = QueryBuilder::new("WITH ");
+    push_album_cards(&mut builder, None, None, true);
+    let include_tags =
+        filter.scope.as_deref() != Some("album") && filter.namespace.as_deref() != Some("album");
+    builder.push(", entries AS (");
+    if include_tags {
+        builder.push(
+            "SELECT t.id,NULL::bigint AS site_id,NULL::text AS site_name,t.name,t.namespace,
+                    COALESCE(t.description,t.lua_description) AS description,t.source_path,
+                    t.manual_order,false AS is_album
+             FROM tags t WHERE t.namespace<>'album'
+             UNION ALL ",
+        );
+    }
+    builder.push(
+        "SELECT c.album_id AS id,c.site_id,s.name AS site_name,a.name,'album'::text AS namespace,
+                COALESCE(a.description,a.lua_description) AS description,a.source_path,
+                a.manual_order,true AS is_album
+         FROM cards c
+         JOIN tags a ON a.id=c.album_id AND a.namespace='album'
+         LEFT JOIN tags s ON s.id=c.site_id
+       ), page AS (
+         SELECT e.id,e.site_id,e.site_name,e.name,e.namespace,e.description,e.source_path,
+                e.manual_order,e.is_album
+         FROM entries e WHERE true",
+    );
+    if let Some(query) = filter.q.as_deref().filter(|query| !query.trim().is_empty()) {
+        let needle = pattern(query);
+        builder
+            .push(" AND (e.name ILIKE ")
+            .push_bind(needle.clone())
+            .push(" OR e.namespace||'::'||e.name ILIKE ")
+            .push_bind(needle)
+            .push(")");
+    }
+    let cursor_id = cursor.and_then(Cursor::directory_tag_id);
+    let cursor_site = match cursor {
+        Some(Cursor::SiteAlbum(site, _)) => site,
+        _ => 0,
+    };
+    if let Some(id) = cursor_id {
+        if sort.by_name() {
+            let key: Option<String> =
+                sqlx::query_scalar(&format!("SELECT {lookup_expr} FROM tags WHERE id=$1"))
+                    .bind(id)
+                    .fetch_optional(&state.db)
+                    .await?;
+            let key = key.ok_or(PageError::StaleCursor)?;
+            builder
+                .push(" AND (")
+                .push(sort_expr)
+                .push(",e.id,COALESCE(e.site_id,0)::bigint) ")
+                .push(sort.after())
+                .push(" (")
+                .push_bind(key)
+                .push(",")
+                .push_bind(id)
+                .push(",")
+                .push_bind(cursor_site)
+                .push(")");
+        } else {
+            builder
+                .push(" AND (e.id,COALESCE(e.site_id,0)::bigint) ")
+                .push(sort.after())
+                .push(" (")
+                .push_bind(id)
+                .push(",")
+                .push_bind(cursor_site)
+                .push(")");
+        }
+    }
+    sort.order(
+        &mut builder,
+        &[sort_expr, "e.id", "COALESCE(e.site_id,0)::bigint"],
+    );
+    builder
+        .push(" LIMIT ")
+        .push_bind(i64::from(limit + 1))
+        .push(
+            "), person_media_counts AS (
+           SELECT r.tag_id,
+                  count(*) FILTER (WHERE m.kind='video') AS videos,
+                  count(*) FILTER (WHERE m.kind='image') AS images
+           FROM page p JOIN media_tags r ON r.tag_id=p.id
+           JOIN media m ON m.id=r.media_id
+           WHERE p.namespace='person' AND m.available
+           GROUP BY r.tag_id
+         ) SELECT c.id,c.site_id,c.site_name,c.name,c.namespace,c.description,c.source_path,
+                  c.manual_order,
+                  CASE WHEN c.is_album THEN ",
+        )
+        .push(ALBUM_CARD_COUNT)
+        .push(
+            " END AS media_count,
+                  CASE WHEN c.namespace='person' THEN ",
+        )
+        .push(PERSON_ALBUM_COUNT)
+        .push(
+            " END AS album_count,
+                  CASE WHEN c.namespace='person' THEN COALESCE(pmc.videos,0) END AS video_count,
+                  CASE WHEN c.namespace='person' THEN COALESCE(pmc.images,0) END AS image_count
+           FROM page c LEFT JOIN person_media_counts pmc ON pmc.tag_id=c.id",
+        );
+    let outer_sort = match filter.sort {
+        None => "c.name",
+        Some(_) => "lower(c.name)",
+    };
+    sort.order(
+        &mut builder,
+        &[outer_sort, "c.id", "COALESCE(c.site_id,0)::bigint"],
+    );
+    let mut items: Vec<DirectoryEntry> = builder.build_query_as().fetch_all(&state.db).await?;
+    let next = if items.len() > limit as usize {
+        items.pop();
+        items.last().map(|item| {
+            if item.tag.namespace == "album" {
+                if let Some(site) = item.site_id {
+                    Cursor::SiteAlbum(site, item.tag.id)
+                } else {
+                    Cursor::Album(item.tag.id)
+                }
+            } else {
+                Cursor::Tag(item.tag.id)
+            }
+        })
+    } else {
+        None
+    };
+    Ok(Page { items, next })
+}
+
+async fn directory_tags(
+    state: &State,
+    filter: Filter,
+    cursor: Option<Cursor>,
+    limit: u32,
+    sort: Sort,
+) -> Result<Page<DirectoryEntry>, PageError> {
+    let mut builder = QueryBuilder::new("WITH ");
+    push_logical_albums(&mut builder);
+    builder.push(
+        ", page AS (
            SELECT id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order FROM tags WHERE true",
     );
     match filter.scope.as_deref() {
         Some("person") => builder.push(" AND namespace='person'"),
-        Some("album") => builder.push(" AND namespace='album'"),
+        Some("album") => builder.push(" AND false"),
         Some("general") => builder.push(" AND namespace NOT IN ('person','album')"),
         _ => &mut builder,
     };
@@ -74,12 +301,12 @@ pub async fn directory(
             .push_bind(needle)
             .push(")");
     }
-    let sort = filter.sort.unwrap_or(Sort::NameAsc);
     let name_order = match filter.sort {
         None => "name",
         Some(_) => "lower(name)",
     };
-    if let Some(id) = cursor {
+    let cursor_id = cursor.and_then(Cursor::directory_tag_id);
+    if let Some(id) = cursor_id {
         if sort.by_name() {
             let mut lookup = QueryBuilder::new("SELECT ");
             lookup.push(name_order).push(" FROM tags WHERE id=");
@@ -123,33 +350,26 @@ pub async fn directory(
                JOIN media m ON m.id=r.media_id
                WHERE p.namespace='person' AND m.available
                GROUP BY r.tag_id
-             ) SELECT a.*, CASE WHEN a.namespace='album' THEN (",
+             ) SELECT c.id,NULL::bigint AS site_id,NULL::text AS site_name,c.name,c.namespace,
+                      c.description,c.source_path,c.manual_order,NULL::bigint AS media_count,
+                      CASE WHEN c.namespace='person' THEN ",
         )
-        .push("SELECT count(*) ")
-        .push(ALBUM_PHOTOS)
-        .push("a.id")
+        .push(PERSON_ALBUM_COUNT)
         .push(
-            ") END AS media_count,
-             CASE WHEN a.namespace='person' THEN (
-               SELECT count(*) FROM tag_links r JOIN tags t ON t.id=r.owner_tag_id
-               WHERE r.tag_id=a.id AND t.namespace='album' AND EXISTS (SELECT 1 ",
-        )
-        .push(ALBUM_PHOTOS)
-        .push(
-            "t.id)) END AS album_count,
-             CASE WHEN a.namespace='person' THEN COALESCE(c.videos,0) END AS video_count,
-             CASE WHEN a.namespace='person' THEN COALESCE(c.images,0) END AS image_count
-             FROM page a LEFT JOIN person_media_counts c ON c.tag_id=a.id",
+            " END AS album_count,
+                      CASE WHEN c.namespace='person' THEN COALESCE(pmc.videos,0) END AS video_count,
+                      CASE WHEN c.namespace='person' THEN COALESCE(pmc.images,0) END AS image_count
+               FROM page c LEFT JOIN person_media_counts pmc ON pmc.tag_id=c.id",
         );
     if sort.by_name() {
         let name_order = if filter.sort.is_none() {
-            "a.name"
+            "c.name"
         } else {
-            "lower(a.name)"
+            "lower(c.name)"
         };
-        sort.order(&mut builder, &[name_order, "a.id"]);
+        sort.order(&mut builder, &[name_order, "c.id"]);
     } else {
-        sort.order(&mut builder, &["a.id"]);
+        sort.order(&mut builder, &["c.id"]);
     }
     let mut items: Vec<DirectoryEntry> = builder.build_query_as().fetch_all(&state.db).await?;
     let next = if items.len() > limit as usize {

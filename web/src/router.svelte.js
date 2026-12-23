@@ -140,6 +140,9 @@ export function albumPath(album, contextSite = null) {
   if (contextSite !== null && (siteIds === null || siteIds.includes(contextSite))) {
     return pagePath({ page: 'sites', id: contextSite, album: album.id });
   }
+  if (Number.isInteger(album.site_id)) {
+    return pagePath({ page: 'sites', id: album.site_id, album: album.id });
+  }
   if (siteIds?.length === 1) return pagePath({ page: 'sites', id: siteIds[0], album: album.id });
   return pagePath({ page: 'albums', id: album.id });
 }
@@ -247,7 +250,7 @@ export async function openAlbum(item, contextSite = null) {
   captureDirectoryScroll();
   remember(item);
   let path;
-  if (contextSite !== null || Array.isArray(item.site_ids)) {
+  if (contextSite !== null || Number.isInteger(item.site_id) || Array.isArray(item.site_ids)) {
     path = albumPath(item, contextSite);
   } else {
     let album = item;
@@ -277,6 +280,6 @@ export function openTags(tag) {
 export async function openDirectoryTag(tag) {
   if (tag.namespace === 'site') openSite(tag);
   else if (tag.namespace === 'person') openProfile(tag);
-  else if (tag.namespace === 'album') await openAlbum(tag);
+  else if (tag.namespace === 'album') await openAlbum(tag, Number.isInteger(tag.site_id) ? tag.site_id : null);
   else openTags(tag);
 }

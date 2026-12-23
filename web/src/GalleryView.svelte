@@ -56,8 +56,10 @@
     void coverRevision;
     const album = route.album;
     if (album === null || pending || route.legacy) return;
+    const site = route.page === 'sites' && route.site !== null ? route.site : null;
+    const path = site === null ? `/albums/${album}/previews` : `/sites/${site}/albums/${album}/previews`;
     const controller = new AbortController();
-    api(`/albums/${album}/previews`, { body: {}, signal: controller.signal }).catch(() => {});
+    api(path, { body: {}, signal: controller.signal }).catch(() => {});
     return () => controller.abort();
   });
 
@@ -85,11 +87,16 @@
     } else onshowasset(item.video ?? item);
   }
 
+  function orderPath() {
+    const site = route.page === 'sites' && route.site !== null && route.album !== null ? route.site : null;
+    return site === null ? `/tags/${activeTag.id}/order` : `/sites/${site}/albums/${activeTag.id}/order`;
+  }
+
   async function moveItem(item, direction) {
     if (moving) return;
     moving = true;
     try {
-      remember(await api(`/tags/${activeTag.id}/order`, { body: { media_id: item.id, direction } }));
+      remember(await api(orderPath(), { body: { media_id: item.id, direction } }));
       await gallery.load(false);
     } catch (cause) {
       setError(cause.message);
@@ -100,7 +107,7 @@
 
   async function resetOrder() {
     try {
-      remember(await api(`/tags/${activeTag.id}/order`, { body: {} }));
+      remember(await api(orderPath(), { body: {} }));
       reordering = false;
       await gallery.load(false);
     } catch (cause) {

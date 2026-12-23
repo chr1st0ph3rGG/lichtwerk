@@ -85,7 +85,7 @@ assert all(tag["id"] != album["id"] for tag in call(album_asset)["tags"])
 call(album_asset, {"tag_id": album["id"]})
 site = call("/api/tags", {"name": "site::Studio site"})
 assert site["namespace"] == "site"
-call(f"/api/asset/{ids['album.jpg']}/label", {"tag_id": site["id"]})
+call(f"/api/album/{album['id']}/label", {"tag_id": site["id"]})
 empty_site = call("/api/tags", {"name": "site::Empty site"})
 assert empty_site["namespace"] == "site"
 sites = {entry["name"]: entry for entry in call("/api/sites")["items"]}
@@ -172,8 +172,9 @@ if fixture := os.environ.get("TEST_FIXTURE"):
     studio_albums = [entry for entry in call("/api/albums")["items"] if entry["name"] == "Studio"]
     assert {entry["source_path"] for entry in studio_albums} == {"Person A/Studio", "Person B/Studio"}
     assert len({entry["id"] for entry in studio_albums}) == 2
-    first = call(f"/api/media?gallery={album['id']}&limit=2")
-    second = call(f"/api/media?gallery={album['id']}&limit=2&cursor={first['next']}")
+    site_album = f"gallery={album['id']}&site={site['id']}"
+    first = call(f"/api/media?{site_album}&limit=2")
+    second = call(f"/api/media?{site_album}&limit=2&cursor={first['next']}")
     assert [item["name"] for item in first["items"] + second["items"]] == [
         "001.jpg", "2.jpg", "10.jpg", "album.jpg"
     ]
@@ -198,7 +199,7 @@ if fixture := os.environ.get("TEST_FIXTURE"):
         assert error.code == 404
     for name in ("10.jpg", "2.jpg"):
         call(f"/api/asset/{numbered[name]}/label", {"tag_id": theme["id"]})
-    filtered = call(f"/api/media?gallery={album['id']}&tags={theme['id']}")
+    filtered = call(f"/api/media?{site_album}&tags={theme['id']}")
     assert [item["name"] for item in filtered["items"]] == ["2.jpg", "10.jpg"]
     for _ in range(120):
         status, automatic_cover = call(cover_path, raw=True)
@@ -208,20 +209,20 @@ if fixture := os.environ.get("TEST_FIXTURE"):
     else:
         raise AssertionError("Automatic tag cover was not generated")
     assert call(cover_path, raw=True) == (200, automatic_cover)
-    call(f"/api/tags/{album['id']}/order", {"media_id": numbered["10.jpg"], "direction": -1})
-    ordered = call(f"/api/media?gallery={album['id']}&limit=2")
+    call(f"/api/sites/{site['id']}/albums/{album['id']}/order", {"media_id": numbered["10.jpg"], "direction": -1})
+    ordered = call(f"/api/media?{site_album}&limit=2")
     assert [item["name"] for item in ordered["items"]] == ["001.jpg", "10.jpg"]
-    next_ordered = call(f"/api/media?gallery={album['id']}&limit=2&cursor={ordered['next']}")
+    next_ordered = call(f"/api/media?{site_album}&limit=2&cursor={ordered['next']}")
     assert [item["name"] for item in next_ordered["items"]] == ["2.jpg", "album.jpg"]
-    call(f"/api/tags/{album['id']}/order", {})
-    assert [item["name"] for item in call(f"/api/media?gallery={album['id']}")["items"]] == [
+    call(f"/api/sites/{site['id']}/albums/{album['id']}/order", {})
+    assert [item["name"] for item in call(f"/api/media?{site_album}")["items"]] == [
         "001.jpg", "2.jpg", "10.jpg", "album.jpg"
     ]
     assert call(tag_path, {"description": ""})["description"] is None
     call(tag_path, {"description": "Notes for this collection"})
     print("Verified tag descriptions, uploaded and automatic thumbnails, and filename and manual order")
-    warm_item = next(item for item in call(f"/api/media?gallery={album['id']}")["items"] if item["name"] == "2.jpg")
-    call(f"/api/albums/{album['id']}/previews", {})
+    warm_item = next(item for item in call(f"/api/media?{site_album}")["items"] if item["name"] == "2.jpg")
+    call(f"/api/sites/{site['id']}/albums/{album['id']}/previews", {})
     for _ in range(120):
         status, _ = call(f"/api/preview/{warm_item['id']}/{warm_item['version']}/large", raw=True)
         if status == 200:

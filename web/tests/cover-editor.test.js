@@ -58,6 +58,19 @@ test('uploads an image and saves it as the tag cover', async () => {
   );
 });
 
+test('saves an upload with the site context for a site album cover', async () => {
+  const fetch = vi.fn(async () => Response.json({}));
+  vi.stubGlobal('fetch', fetch);
+  const onsaved = vi.fn();
+  render(CoverEditor, { props: { tagId: 5, site: 9, onsaved } });
+
+  await upload();
+  await screen.findByLabelText('Thumbnail preview');
+  await fireEvent.click(screen.getByRole('button', { name: 'Save thumbnail' }));
+  await waitFor(() => expect(onsaved).toHaveBeenCalledWith(5));
+  expect(fetch.mock.calls[0][0]).toBe('/api/tags/5/cover?site=9');
+});
+
 test('saves cropped bounds, zoom, and position', async () => {
   const fetch = vi.fn(async () => Response.json({}));
   vi.stubGlobal('fetch', fetch);

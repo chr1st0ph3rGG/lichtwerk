@@ -11,6 +11,7 @@ export function createGallery({ enabled, activeTag, onReload, setError }) {
   let active = null;
 
   const siteAlbums = $derived(route.page === 'sites' && route.site !== null && route.album === null);
+  const siteAlbum = $derived(route.page === 'sites' && route.site !== null && route.album !== null);
   const albumMode = $derived(
     (route.page === 'albums' && route.album === null) ||
       (route.page === 'people' && route.person !== null && route.album === null && route.view === 'albums') ||
@@ -27,6 +28,17 @@ export function createGallery({ enabled, activeTag, onReload, setError }) {
 
   function pathFor(append) {
     const params = new URLSearchParams();
+    if (siteAlbum) {
+      params.set('gallery', route.album);
+      params.set('site', route.site);
+      if (route.personFilter !== null) params.set('person', route.personFilter);
+      if (route.kind) params.set('kind', route.kind);
+      if (route.query.trim()) params.set('q', route.query.trim());
+      if (route.tags.length) params.set('tags', route.tags.join(','));
+      if (route.sort) params.set('sort', route.sort);
+      if (append && next) params.set('cursor', next);
+      return '/media?' + params;
+    }
     if (siteAlbums) {
       if (route.personFilter !== null) params.set('person', route.personFilter);
       if (route.query.trim()) params.set('q', route.query.trim());
