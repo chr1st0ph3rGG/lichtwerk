@@ -92,6 +92,21 @@ test('shows the API error and keeps the editor usable', async () => {
   expect(screen.getByRole('button', { name: 'Save thumbnail' }).disabled).toBe(false);
 });
 
+test('falls back to the request failed message when the error body is not JSON', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response('<html>Bad gateway</html>', { status: 502 }))
+  );
+  render(CoverEditor, { props: { tagId: 5, onsaved: vi.fn() } });
+
+  await upload();
+  await screen.findByLabelText('Thumbnail preview');
+  await fireEvent.click(screen.getByRole('button', { name: 'Save thumbnail' }));
+
+  expect((await screen.findByRole('alert')).textContent).toBe('Request failed');
+  expect(screen.getByRole('button', { name: 'Save thumbnail' }).disabled).toBe(false);
+});
+
 test('polls a queued asset preview and saves it with the media id', async () => {
   vi.useFakeTimers();
   let previewCalls = 0;
@@ -124,6 +139,37 @@ test('polls a queued asset preview and saves it with the media id', async () => 
   expect(onsaved).toHaveBeenCalledWith(5);
 });
 
+test('stops polling after thirty queued preview responses and reports the photo unavailable', async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn(async () => new Response(null, { status: 202 }));
+  vi.stubGlobal('fetch', fetch);
+  render(CoverEditor, { props: { asset: { id: 8, version: 2 }, tagId: 5, onsaved: vi.fn() } });
+
+  await vi.advanceTimersByTimeAsync(45000);
+  expect(fetch).toHaveBeenCalledTimes(30);
+  expect(screen.getByRole('alert').textContent).toBe('The photo is currently unavailable.');
+  expect(screen.queryByRole('status')).toBeNull();
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(fetch).toHaveBeenCalledTimes(30);
+});
+
+test('stops polling when unmounted during the queued preview backoff', async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn(async () => new Response(null, { status: 202 }));
+  vi.stubGlobal('fetch', fetch);
+  const view = render(CoverEditor, {
+    props: { asset: { id: 8, version: 2 }, tagId: 5, onsaved: vi.fn() }
+  });
+
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const signal = fetch.mock.calls[0][1].signal;
+  view.unmount();
+  expect(signal.aborted).toBe(true);
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
 test('reports an unavailable asset preview', async () => {
   vi.stubGlobal(
     'fetch',
@@ -144,6 +190,7 @@ test('reports a failure when the canvas cannot produce a blob', async () => {
   await fireEvent.click(screen.getByRole('button', { name: 'Save thumbnail' }));
 
   expect((await screen.findByRole('alert')).textContent).toBe('The photo is currently unavailable.');
+  expect(screen.getByRole('button', { name: 'Save thumbnail' }).disabled).toBe(false);
 });
 
 test('runs the reset callback and clears the preview', async () => {

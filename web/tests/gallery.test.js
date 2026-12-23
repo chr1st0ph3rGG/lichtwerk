@@ -502,6 +502,25 @@ test('refreshes immediately on import and scan start, then checks active scans e
   expect(start.disabled).toBe(false);
 });
 
+test('renders preview failures that share a filename and variant', async () => {
+  mockGallery({
+    responses: {
+      '/api/failures': () =>
+        Response.json([
+          ['same.jpg', 'grid', 'First failure'],
+          ['same.jpg', 'grid', 'Second failure']
+        ])
+    }
+  });
+  navigate('/import', { replace: true });
+  render(App);
+
+  await screen.findByRole('heading', { name: 'Preview failures' });
+  expect(await screen.findAllByText('same.jpg')).toHaveLength(2);
+  expect(screen.getByText('First failure')).toBeTruthy();
+  expect(screen.getByText('Second failure')).toBeTruthy();
+});
+
 test('reloads the gallery when a scan starts and finishes between status checks', async () => {
   vi.useFakeTimers();
   let id = 1;

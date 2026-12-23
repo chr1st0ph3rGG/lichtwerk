@@ -90,3 +90,37 @@ test('keeps placeholders for non-image responses, failures, and missing ids', as
   expect(fetch).not.toHaveBeenCalled();
   expect(missing.container.querySelector('svg')).toBeTruthy();
 });
+
+test('clears the retry timer on unmount while polling', async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn(async () => new Response(null, { status: 202 }));
+  vi.stubGlobal('fetch', fetch);
+  const view = render(TagThumbnail, { props: { id: 5 } });
+  intersect([{ isIntersecting: true }]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const signal = fetch.mock.calls[0][1].signal;
+
+  view.unmount();
+  expect(signal.aborted).toBe(true);
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(createObjectURL).not.toHaveBeenCalled();
+});
+
+test('does not create an object URL when the response arrives after unmount', async () => {
+  vi.useFakeTimers();
+  let resolveFetch;
+  const fetch = vi.fn(() => new Promise((resolve) => (resolveFetch = resolve)));
+  vi.stubGlobal('fetch', fetch);
+  const view = render(TagThumbnail, { props: { id: 5 } });
+  intersect([{ isIntersecting: true }]);
+  await vi.advanceTimersByTimeAsync(0);
+  const signal = fetch.mock.calls[0][1].signal;
+
+  view.unmount();
+  expect(signal.aborted).toBe(true);
+  resolveFetch(new Response('image', { status: 200, headers: { 'Content-Type': 'image/jpeg' } }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(createObjectURL).not.toHaveBeenCalled();
+});

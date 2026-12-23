@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import TagDirectory from '../src/TagDirectory.svelte';
 import { resetPeopleDirectory } from '../src/peopleDirectory.svelte.js';
 
@@ -13,6 +13,10 @@ const outdoor = { id: 14, name: 'Outdoor', namespace: '' };
 
 beforeEach(() => {
   resetPeopleDirectory();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 function directoryProps(overrides = {}) {
@@ -200,4 +204,46 @@ test('shows the people empty states for all letters and filtered letters', async
   expect(await screen.findByText('No people found.')).toBeTruthy();
   await fireEvent.click(screen.getByRole('button', { name: 'A', exact: true }));
   expect(await screen.findByText('No matching entries.')).toBeTruthy();
+});
+
+test('aborts superseded requests and ignores their stale responses', async () => {
+  vi.useFakeTimers();
+  const pending = [];
+  const fetch = vi.fn(
+    (path, init) =>
+      new Promise((resolve) => {
+        pending.push({
+          signal: init.signal,
+          params: Object.fromEntries(new URL(path, 'http://localhost').searchParams),
+          resolve
+        });
+      })
+  );
+  vi.stubGlobal('fetch', fetch);
+  const view = render(TagDirectory, { props: directoryProps() });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const first = pending[0];
+  expect(first.signal.aborted).toBe(false);
+
+  await fireEvent.input(screen.getByRole('searchbox', { name: 'Search tags, people, and albums' }), {
+    target: { value: 'Ada' }
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(first.signal.aborted).toBe(true);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(220);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  const second = pending[1];
+  expect(second.params.q).toBe('Ada');
+
+  first.resolve(Response.json({ items: [trip], next: null }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(screen.queryByText('Trip')).toBeNull();
+  second.resolve(Response.json({ items: [person], next: null }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(screen.getByText('Ada')).toBeTruthy();
+
+  view.unmount();
+  expect(second.signal.aborted).toBe(true);
 });

@@ -812,7 +812,7 @@
         {#if monitor.failures.length}
           <button class="secondary" onclick={monitor.retry}><RefreshCw size={16} /> {text.retry}</button>
           <ul>
-            {#each monitor.failures as entry (entry[0] + ':' + entry[1])}<li>
+            {#each monitor.failures as entry, index (index + ':' + entry[0] + ':' + entry[1])}<li>
                 <strong>{entry[0]}</strong><span>{entry[2]}</span>
               </li>{/each}
           </ul>
