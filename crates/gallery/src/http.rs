@@ -40,6 +40,23 @@ impl From<sqlx::Error> for Error {
     fn from(error: sqlx::Error) -> Self {
         match error {
             sqlx::Error::RowNotFound => missing(),
+            sqlx::Error::Protocol(ref message) if message == "catalog_scope_conflict" => Self(
+                StatusCode::BAD_REQUEST,
+                "invalid_assignment",
+                "Media and albums must have the same optional Site; remove incompatible assignments first",
+            ),
+            sqlx::Error::Database(ref cause)
+                if matches!(
+                    cause.constraint(),
+                    Some("media_tags_album_scope" | "media_tags_media_scope")
+                ) =>
+            {
+                Self(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_assignment",
+                    "Media and albums must have the same optional Site; remove incompatible assignments first",
+                )
+            }
             sqlx::Error::Database(ref cause) if cause.is_foreign_key_violation() => Self(
                 StatusCode::BAD_REQUEST,
                 "invalid_assignment",

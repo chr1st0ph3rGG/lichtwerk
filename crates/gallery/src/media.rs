@@ -174,10 +174,12 @@ pub(crate) async fn reconcile_scan_batch(
     scan: i64,
     persons: &[i64],
     albums: &[i64],
+    sites: &[i64],
     files: &[scan::FileEntry],
 ) -> sqlx::Result<()> {
     debug_assert_eq!(persons.len(), files.len());
     debug_assert_eq!(albums.len(), files.len());
+    debug_assert_eq!(sites.len(), files.len());
     let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
     let names: Vec<String> = files.iter().map(|file| file.name.clone()).collect();
     let kinds: Vec<String> = files
@@ -193,20 +195,21 @@ pub(crate) async fn reconcile_scan_batch(
     // Tag IDs start at 1; 0 encodes no built-in fallback assignment.
     sqlx::query(
         "WITH imported AS (
-           INSERT INTO media(path,name,kind,size,modified_ns,filename_order,person_id,album_id,last_scan)
-           SELECT path,name,kind,size,mtime,filename_order,NULLIF(person,0),NULLIF(album,0),$9
-           FROM unnest($1::text[],$2::text[],$3::text[],$4::bigint[],$5::bigint[],$6::bytea[],$7::bigint[],$8::bigint[])
-             AS source(path,name,kind,size,mtime,filename_order,person,album)
+           INSERT INTO media(path,name,kind,size,modified_ns,filename_order,person_id,album_id,site_id,site_imported,site_lua_managed,last_scan)
+           SELECT path,name,kind,size,mtime,filename_order,NULLIF(person,0),NULLIF(album,0),NULLIF(site,0),site<>0,site<>0,$10
+           FROM unnest($1::text[],$2::text[],$3::text[],$4::bigint[],$5::bigint[],$6::bytea[],$7::bigint[],$8::bigint[],$9::bigint[])
+             AS source(path,name,kind,size,mtime,filename_order,person,album,site)
            ON CONFLICT(path) DO UPDATE SET
              version=media.version+CASE WHEN (media.size,media.modified_ns)<>(excluded.size,excluded.modified_ns) THEN 1 ELSE 0 END,
              video_metadata=CASE WHEN (media.size,media.modified_ns)<>(excluded.size,excluded.modified_ns)
                                  THEN NULL ELSE media.video_metadata END,
              size=excluded.size, modified_ns=excluded.modified_ns, last_scan=excluded.last_scan
-           RETURNING id,version,kind,person_id,album_id
+           RETURNING id,version,kind,person_id,album_id,site_key
          ), memberships AS (
-           INSERT INTO media_tags(media_id,tag_id,imported)
-           SELECT i.id,t.tag,true FROM imported i
-           CROSS JOIN LATERAL (VALUES (i.person_id),(i.album_id)) t(tag)
+           INSERT INTO media_tags(media_id,tag_id,tag_namespace,album_site_key,imported)
+           SELECT i.id,t.tag,t.namespace,t.site_key,true FROM imported i
+           CROSS JOIN LATERAL (VALUES (i.person_id,'person',NULL::bigint),
+                                     (i.album_id,'album',i.site_key)) t(tag,namespace,site_key)
            WHERE t.tag IS NOT NULL AND NOT EXISTS (SELECT 1 FROM media m WHERE m.id=i.id)
            ON CONFLICT DO NOTHING
          ), obsolete AS (
@@ -225,12 +228,13 @@ pub(crate) async fn reconcile_scan_batch(
     .bind(&keys)
     .bind(persons)
     .bind(albums)
+    .bind(sites)
     .bind(scan)
     .execute(&mut *connection)
     .await?;
     // Restoring files that were marked missing only updates those rows, so a
     // routine rescan of available media does not rewrite the availability
-    // column or fire the site membership availability trigger on every file.
+    // column on every file.
     sqlx::query("UPDATE media SET available=true WHERE path=ANY($1) AND NOT available")
         .bind(&paths)
         .execute(&mut *connection)
@@ -346,9 +350,6 @@ pub async fn warm_album(state: &State, album: i64, site: Option<i64>) -> sqlx::R
                FROM media_tags r
                JOIN media m ON m.id=r.media_id AND m.available AND m.kind='image'
                WHERE r.tag_id=$1 AND m.id>$2
-                 AND ($6::bigint IS NULL
-                      OR EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=$1 AND l.tag_id=$6)
-                      OR EXISTS (SELECT 1 FROM media_tags st WHERE st.media_id=m.id AND st.tag_id=$6))
                ORDER BY m.id
                LIMIT $3
              ), queued AS (
@@ -373,7 +374,6 @@ pub async fn warm_album(state: &State, album: i64, site: Option<i64>) -> sqlx::R
         .bind(LARGE_WARM_BATCH)
         .bind(WARM_PRIORITY)
         .bind(&suffix)
-        .bind(site)
         .fetch_one(&state.db)
         .await?;
         queued += added;

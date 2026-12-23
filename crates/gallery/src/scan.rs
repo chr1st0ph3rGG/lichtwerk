@@ -20,7 +20,7 @@ use source::{
 };
 use sqlx::{Connection, PgConnection, types::Json};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::Path,
     time::{Duration, UNIX_EPOCH},
 };
@@ -38,10 +38,6 @@ const CATALOG_TABLES: &[&str] = &[
     "tags",
     "media_tags",
     "tag_links",
-    "site_album_counts",
-    "site_album_covers",
-    "site_album_orders",
-    "site_album_positions",
     "tag_covers",
     "previews",
     "cached_previews",
@@ -359,31 +355,6 @@ async fn prepare_rebuild(connection: &mut PgConnection, scan: i64) -> sqlx::Resu
             .fetch_one(&mut *transaction)
             .await?;
         }
-        // LIKE INCLUDING ALL copies indexes and constraints but not triggers,
-        // so recreate the site membership cache triggers on the staging tables.
-        let staging_media_tags = catalog_table(&schema, "media_tags");
-        let staging_media = catalog_table(&schema, "media");
-        for statement in [
-            format!(
-                "CREATE TRIGGER site_album_counts_insert AFTER INSERT ON {staging_media_tags}
-                 REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT
-                 EXECUTE FUNCTION public.site_album_counts_insert()"
-            ),
-            format!(
-                "CREATE TRIGGER site_album_counts_delete AFTER DELETE ON {staging_media_tags}
-                 REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT
-                 EXECUTE FUNCTION public.site_album_counts_delete()"
-            ),
-            format!(
-                "CREATE TRIGGER site_album_counts_media_update
-                 AFTER UPDATE OF available, kind ON {staging_media}
-                 FOR EACH ROW WHEN (OLD.available IS DISTINCT FROM NEW.available
-                   OR OLD.kind IS DISTINCT FROM NEW.kind)
-                 EXECUTE FUNCTION public.site_album_counts_media_update()"
-            ),
-        ] {
-            sqlx::query(&statement).execute(&mut *transaction).await?;
-        }
         transaction.commit().await?;
     }
     sqlx::query(&format!(
@@ -425,6 +396,9 @@ async fn publish_rebuild_catalog(
     )
     .execute(&mut *connection)
     .await?;
+    sqlx::query("DROP VIEW public.media_tag_assignments,public.tag_assignments")
+        .execute(&mut *connection)
+        .await?;
     for table in CATALOG_TABLES {
         sqlx::query(&format!(
             "ALTER TABLE {} SET SCHEMA {}",
@@ -442,6 +416,22 @@ async fn publish_rebuild_catalog(
         .execute(&mut *connection)
         .await?;
     }
+    sqlx::query(
+        "CREATE VIEW public.media_tag_assignments AS
+        SELECT media_id,tag_id,tag_namespace,imported,lua_managed,position FROM public.media_tags
+        UNION ALL SELECT id,site_id,'site'::text,site_imported,site_lua_managed,site_position
+        FROM public.media WHERE site_id IS NOT NULL",
+    )
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query(
+        "CREATE VIEW public.tag_assignments AS
+        SELECT owner_tag_id,tag_id,imported FROM public.tag_links
+        UNION ALL SELECT id,site_id,false FROM public.tags
+        WHERE namespace='album' AND site_id IS NOT NULL",
+    )
+    .execute(&mut *connection)
+    .await?;
     Ok(())
 }
 
@@ -709,8 +699,6 @@ async fn flush_batch(
     let folder = directory.folder.clone();
     let mut new_paths = Vec::new();
     let mut need_person = false;
-    let mut need_album = false;
-    let mut needs_links = false;
     for file in &mut batch.files {
         // A catalog entry at this path, even if unavailable, already owns
         // its assignments. Only a new path is eligible for Lua import.
@@ -731,8 +719,6 @@ async fn flush_batch(
             file.lua_tags = Some(tags);
         }
         need_person |= !file.has_plugin_person && folder.person.is_some();
-        need_album |= !file.has_plugin_album && folder.album.is_some();
-        needs_links |= file.has_plugin_person || file.has_plugin_album;
         new_paths.push(file.path.clone());
     }
 
@@ -746,11 +732,6 @@ async fn flush_batch(
         directory.ensure_person(&mut tx).await?
     } else {
         directory.person_cached()
-    };
-    let resolved_album = if need_album {
-        directory.ensure_album(&mut tx, resolved_person).await?
-    } else {
-        directory.album_cached()
     };
     if !batch.directories.is_empty() {
         sqlx::query!(
@@ -776,27 +757,43 @@ async fn flush_batch(
                 }
             })
             .collect();
-        let albums: Vec<i64> = batch
-            .files
-            .iter()
-            .map(|file| {
-                if !existing.contains(&file.path)
-                    && folder.album.is_some()
-                    && !file.has_plugin_album
-                {
-                    resolved_album.unwrap_or(0)
-                } else {
-                    0
-                }
-            })
-            .collect();
-        media::reconcile_scan_batch(&mut tx, scan, &persons, &albums, &batch.files).await?;
+        let mut albums = Vec::with_capacity(batch.files.len());
+        let mut sites = Vec::with_capacity(batch.files.len());
+        for file in &batch.files {
+            if existing.contains(&file.path) {
+                sites.push(0);
+                albums.push(0);
+                continue;
+            }
+            let mut site_tags = file
+                .lua_tags
+                .iter()
+                .flatten()
+                .filter(|tag| tag.namespace == "site");
+            let site = if let Some(tag) = site_tags.next() {
+                ensure!(
+                    site_tags.all(|other| other.key == tag.key),
+                    "Media {} has more than one Site",
+                    file.path
+                );
+                Some(directory.ensure_site(&mut tx, tag).await?)
+            } else {
+                None
+            };
+            sites.push(site.unwrap_or(0));
+            let album = if !file.has_plugin_album && folder.album.is_some() {
+                directory
+                    .ensure_album(&mut tx, resolved_person, site)
+                    .await?
+            } else {
+                None
+            };
+            albums.push(album.unwrap_or(0));
+        }
+        media::reconcile_scan_batch(&mut tx, scan, &persons, &albums, &sites, &batch.files).await?;
         let has_new_files = !new_paths.is_empty();
         if has_new_files && script.is_some() {
             apply_lua_tags(&mut tx, scan, &batch.files).await?;
-        }
-        if needs_links {
-            link_scan_assignments(&mut tx, &new_paths).await?;
         }
     }
     tx.commit().await?;
@@ -991,8 +988,8 @@ impl Folder {
 struct DirectoryClassification {
     folder: Folder,
     person: Option<Option<i64>>,
-    album: Option<Option<i64>>,
-    album_linked: Option<i64>,
+    albums: HashMap<Option<i64>, Option<i64>>,
+    sites: HashMap<String, i64>,
 }
 
 impl DirectoryClassification {
@@ -1000,18 +997,14 @@ impl DirectoryClassification {
         let folder = Folder::from_path(path, mounted_roots);
         Self {
             person: folder.person.is_none().then_some(None),
-            album: folder.album.is_none().then_some(None),
-            album_linked: None,
+            albums: HashMap::new(),
+            sites: HashMap::new(),
             folder,
         }
     }
 
     fn person_cached(&self) -> Option<i64> {
         self.person.flatten()
-    }
-
-    fn album_cached(&self) -> Option<i64> {
-        self.album.flatten()
     }
 
     async fn ensure_person(&mut self, connection: &mut PgConnection) -> sqlx::Result<Option<i64>> {
@@ -1027,29 +1020,38 @@ impl DirectoryClassification {
         Ok(Some(id))
     }
 
+    async fn ensure_site(&mut self, connection: &mut PgConnection, tag: &Tag) -> sqlx::Result<i64> {
+        if let Some(id) = self.sites.get(&tag.key) {
+            return Ok(*id);
+        }
+        let id = sqlx::query_scalar(
+            "INSERT INTO tags(namespace,name,tag_key) VALUES('site',$1,$2)
+             ON CONFLICT(namespace,site_id,tag_key) DO UPDATE SET tag_key=excluded.tag_key
+             RETURNING id",
+        )
+        .bind(&tag.name)
+        .bind(&tag.key)
+        .fetch_one(connection)
+        .await?;
+        self.sites.insert(tag.key.clone(), id);
+        Ok(id)
+    }
+
     async fn ensure_album(
         &mut self,
         connection: &mut PgConnection,
         person: Option<i64>,
+        site: Option<i64>,
     ) -> sqlx::Result<Option<i64>> {
-        let id = match self.album {
-            Some(id) => id,
-            None => {
-                let Some(folder) = self.folder.album.clone() else {
-                    self.album = Some(None);
-                    return Ok(None);
-                };
-                let id = resolve_album(connection, &folder, person).await?;
-                self.album = Some(Some(id));
-                Some(id)
-            }
-        };
-        if let (Some(album), Some(person)) = (id, person)
-            && self.album_linked != Some(person)
-        {
-            link_album_person(connection, album, person).await?;
-            self.album_linked = Some(person);
+        if let Some(id) = self.albums.get(&site) {
+            return Ok(*id);
         }
+        let id = if let Some(folder) = self.folder.album.as_ref() {
+            Some(resolve_album(connection, folder, person, site).await?)
+        } else {
+            None
+        };
+        self.albums.insert(site, id);
         Ok(id)
     }
 }
@@ -1077,7 +1079,7 @@ async fn resolve_person(connection: &mut PgConnection, person: &FolderPerson) ->
     } else {
         sqlx::query_scalar(
             "INSERT INTO tags(namespace,name,tag_key,source_key) VALUES('person',$1,$2,$2)
-             ON CONFLICT(namespace,tag_key) DO UPDATE
+             ON CONFLICT(namespace,site_id,tag_key) DO UPDATE
                SET source_key=COALESCE(tags.source_key,EXCLUDED.source_key)
              RETURNING id",
         )
@@ -1092,63 +1094,22 @@ async fn resolve_album(
     connection: &mut PgConnection,
     album: &FolderAlbum,
     person: Option<i64>,
+    site: Option<i64>,
 ) -> sqlx::Result<i64> {
     let key = format!("path:{}", album.path);
     sqlx::query_scalar(
-        "INSERT INTO tags(namespace,tag_key,source_path,name,source_person_id)
-         VALUES('album',$1,$2,$3,$4)
-         ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key
+        "INSERT INTO tags(namespace,tag_key,source_path,name,source_person_id,site_id)
+         VALUES('album',$1,$2,$3,$4,$5)
+         ON CONFLICT(namespace,site_id,tag_key) DO UPDATE SET tag_key=excluded.tag_key
          RETURNING id",
     )
     .bind(&key)
     .bind(&album.path)
     .bind(&album.name)
     .bind(person)
+    .bind(site)
     .fetch_one(&mut *connection)
     .await
-}
-
-async fn link_album_person(
-    connection: &mut PgConnection,
-    album: i64,
-    person: i64,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "INSERT INTO tag_links(owner_tag_id,tag_id,imported) VALUES($1,$2,true)
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(album)
-    .bind(person)
-    .execute(&mut *connection)
-    .await?;
-    Ok(())
-}
-
-// Link every resolved album to every resolved person for newly imported media,
-// including plugin and folder-derived combinations. Existing manual links keep
-// their imported flag.
-async fn link_scan_assignments(
-    connection: &mut PgConnection,
-    paths: &[String],
-) -> sqlx::Result<()> {
-    if paths.is_empty() {
-        return Ok(());
-    }
-    sqlx::query(
-        "INSERT INTO tag_links(owner_tag_id,tag_id,imported)
-         SELECT DISTINCT album.tag_id,person.tag_id,true
-         FROM media m
-         JOIN media_tags album ON album.media_id=m.id
-         JOIN tags a ON a.id=album.tag_id AND a.namespace='album'
-         JOIN media_tags person ON person.media_id=m.id
-         JOIN tags p ON p.id=person.tag_id AND p.namespace='person'
-         WHERE m.path=ANY($1)
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(paths)
-    .execute(&mut *connection)
-    .await?;
-    Ok(())
 }
 
 async fn apply_lua_tags(
@@ -1175,22 +1136,30 @@ async fn apply_lua_tags(
     if assignments.is_empty() {
         return Ok(());
     }
-    sqlx::query!(
-        "WITH input AS (
+    sqlx::query(
+        "WITH raw AS (
            SELECT * FROM jsonb_to_recordset($1::jsonb) AS a(path text,namespace text,name text,key text,image text,description text,plugin_priority integer)
+         ), input AS (
+           SELECT a.*,m.id AS media_id,m.site_key,
+                  CASE WHEN a.namespace='album' THEN m.site_id END AS site_id
+           FROM raw a JOIN media m ON m.path=a.path
          ), tags_written AS (
-           INSERT INTO tags(namespace,name,tag_key)
-           SELECT DISTINCT ON (namespace,key) namespace,name,key FROM input
-           ORDER BY namespace,key,name COLLATE \"C\"
-           ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key
-           RETURNING id,namespace,tag_key
+           INSERT INTO tags(namespace,name,tag_key,site_id)
+           SELECT DISTINCT ON (namespace,key,site_id) namespace,name,key,site_id FROM input
+           ORDER BY namespace,key,site_id,name COLLATE \"C\"
+           ON CONFLICT(namespace,site_id,tag_key) DO UPDATE SET tag_key=excluded.tag_key
+           RETURNING id,namespace,tag_key,site_id
          ), desired AS (
-           SELECT DISTINCT m.id AS media_id,t.id AS tag_id FROM input a
-           JOIN media m ON m.path=a.path JOIN tags_written t ON (t.namespace,t.tag_key)=(a.namespace,a.key)
+           SELECT DISTINCT a.media_id,t.id AS tag_id,t.namespace,
+             CASE WHEN t.namespace='album' THEN a.site_key END AS album_site_key
+           FROM input a JOIN tags_written t ON (t.namespace,t.tag_key)=(a.namespace,a.key)
+             AND t.site_id IS NOT DISTINCT FROM a.site_id
+           WHERE t.namespace<>'site' 
          ), covers AS (
            INSERT INTO scan_lua_covers(scan_id,tag_id,path,plugin_priority)
            SELECT DISTINCT ON (t.id) $2,t.id,a.image,a.plugin_priority FROM input a
            JOIN tags_written t ON (t.namespace,t.tag_key)=(a.namespace,a.key)
+             AND t.site_id IS NOT DISTINCT FROM a.site_id
            WHERE a.image IS NOT NULL ORDER BY t.id,a.plugin_priority DESC,a.image COLLATE \"C\"
            ON CONFLICT(scan_id,tag_id) DO UPDATE SET path=excluded.path, plugin_priority=excluded.plugin_priority
              WHERE excluded.plugin_priority>scan_lua_covers.plugin_priority OR
@@ -1200,6 +1169,7 @@ async fn apply_lua_tags(
            INSERT INTO scan_lua_descriptions(scan_id,tag_id,description,plugin_priority)
            SELECT DISTINCT ON (t.id) $2,t.id,a.description,a.plugin_priority FROM input a
            JOIN tags_written t ON (t.namespace,t.tag_key)=(a.namespace,a.key)
+             AND t.site_id IS NOT DISTINCT FROM a.site_id
            WHERE a.description IS NOT NULL
            ORDER BY t.id,a.plugin_priority DESC,a.description COLLATE \"C\"
            ON CONFLICT(scan_id,tag_id) DO UPDATE SET
@@ -1208,11 +1178,11 @@ async fn apply_lua_tags(
                (excluded.plugin_priority=scan_lua_descriptions.plugin_priority AND
                 excluded.description COLLATE \"C\"<scan_lua_descriptions.description COLLATE \"C\")
          )
-         INSERT INTO media_tags(media_id,tag_id,imported,lua_managed)
-         SELECT media_id,tag_id,true,true FROM desired ON CONFLICT DO NOTHING",
-        sqlx::types::Json(assignments) as _,
-        scan
+         INSERT INTO media_tags(media_id,tag_id,tag_namespace,album_site_key,imported,lua_managed)
+         SELECT media_id,tag_id,namespace,album_site_key,true,true FROM desired ON CONFLICT DO NOTHING",
     )
+    .bind(sqlx::types::Json(assignments))
+    .bind(scan)
     .execute(connection)
     .await?;
     Ok(())

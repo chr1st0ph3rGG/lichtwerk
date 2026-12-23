@@ -50,54 +50,26 @@ impl AlbumDetail {
 }
 
 pub async fn album_detail(state: &State, id: i64) -> sqlx::Result<AlbumDetail> {
-    sqlx::query_as::<_, AlbumDetail>(
-        "WITH album AS (
-           SELECT id,name,namespace,COALESCE(description,lua_description) AS description,
-                  source_path,manual_order
-           FROM tags WHERE id=$1 AND namespace='album'
-         ), album_sites AS (
-           SELECT l.tag_id AS site_id
-           FROM tag_links l JOIN tags s ON s.id=l.tag_id AND s.namespace='site'
-           WHERE l.owner_tag_id=$1
-             AND EXISTS (
-               SELECT 1 FROM media_tags r JOIN media m ON m.id=r.media_id
-               WHERE r.tag_id=$1 AND m.available AND m.kind='image'
-             )
-           UNION
-           SELECT c.site_id FROM site_album_counts c
-           WHERE c.album_id=$1 AND c.media_count>0
-         )
-         SELECT a.id,a.name,a.namespace,a.description,a.source_path,a.manual_order,
+    sqlx::query_as(
+        "SELECT a.id,a.name,a.namespace,COALESCE(a.description,a.lua_description) AS description,
+                a.source_path,a.manual_order,
                 (SELECT count(*) FROM media_tags r JOIN media m ON m.id=r.media_id
                  WHERE r.tag_id=a.id AND m.available AND m.kind='image') AS media_count,
-                COALESCE((SELECT jsonb_agg(site_id ORDER BY site_id) FROM album_sites),'[]'::jsonb) AS site_ids,
-                COALESCE((SELECT jsonb_agg(jsonb_build_object('id',s.id,'name',s.name) ORDER BY s.id)
-                          FROM album_sites ls JOIN tags s ON s.id=ls.site_id),'[]'::jsonb) AS sites
-         FROM album a",
+                CASE WHEN a.site_id IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(a.site_id) END AS site_ids,
+                CASE WHEN s.id IS NULL THEN '[]'::jsonb ELSE
+                    jsonb_build_array(jsonb_build_object('id',s.id,'name',s.name)) END AS sites
+         FROM tags a LEFT JOIN tags s ON s.id=a.site_id
+         WHERE a.id=$1 AND a.namespace='album'",
     )
     .bind(id)
     .fetch_one(&state.db)
     .await
 }
 
-/// Returns whether `(site, album)` is a valid logical album combination.
+/// Validate a site route without reconstructing the album from its media.
 pub async fn album_in_site(state: &State, site: i64, album: i64) -> sqlx::Result<bool> {
     sqlx::query_scalar(
-        "SELECT EXISTS (
-           SELECT 1 FROM tags a JOIN tags s ON s.id=$1 AND s.namespace='site'
-           WHERE a.id=$2 AND a.namespace='album'
-             AND (
-               COALESCE((SELECT c.media_count FROM site_album_counts c
-                         WHERE c.site_id=s.id AND c.album_id=a.id),0)>0
-               OR (
-                 EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=a.id AND l.tag_id=s.id)
-                 AND EXISTS (
-                   SELECT 1 FROM media_tags r JOIN media m ON m.id=r.media_id
-                   WHERE r.tag_id=a.id AND m.available AND m.kind='image'
-                 )
-               )
-             )
-         )",
+        "SELECT EXISTS (SELECT 1 FROM tags WHERE id=$2 AND namespace='album' AND site_id=$1)",
     )
     .bind(site)
     .bind(album)
@@ -105,75 +77,20 @@ pub async fn album_in_site(state: &State, site: i64, album: i64) -> sqlx::Result
     .await
 }
 
-/// Returns whether an album tag belongs to at least one logical site album.
-/// Standalone album endpoints reject such albums instead of combining sites.
 pub async fn album_has_sites(state: &State, album: i64) -> sqlx::Result<bool> {
     sqlx::query_scalar(
-        "SELECT EXISTS (
-           SELECT 1 FROM site_album_counts c
-           WHERE c.album_id=$1 AND c.media_count>0
-         ) OR EXISTS (
-           SELECT 1 FROM tag_links l JOIN tags s ON s.id=l.tag_id AND s.namespace='site'
-           JOIN tags a ON a.id=l.owner_tag_id AND a.namespace='album'
-           WHERE l.owner_tag_id=$1
-             AND EXISTS (
-               SELECT 1 FROM media_tags r JOIN media m ON m.id=r.media_id
-               WHERE r.tag_id=a.id AND m.available AND m.kind='image'
-             )
-         )",
+        "SELECT EXISTS (SELECT 1 FROM tags WHERE id=$1 AND namespace='album' AND site_id IS NOT NULL)",
     )
     .bind(album)
     .fetch_one(&state.db)
     .await
 }
 
-/// Site-scoped album detail. Its `media_count` covers only the requested
-/// logical album, while `site_ids`/`sites` keep the album's associated sites.
 pub async fn site_album_detail(state: &State, site: i64, album: i64) -> sqlx::Result<AlbumDetail> {
-    sqlx::query_as::<_, AlbumDetail>(
-        "WITH album AS (
-           SELECT id,name,namespace,COALESCE(description,lua_description) AS description,
-                  source_path,manual_order
-           FROM tags WHERE id=$2 AND namespace='album'
-         ), site_value AS (
-           SELECT id FROM tags WHERE id=$1 AND namespace='site'
-         ), membership AS (
-           SELECT
-             EXISTS (SELECT 1 FROM tag_links l JOIN site_value s ON s.id=l.tag_id
-                     WHERE l.owner_tag_id=$2) AS explicit,
-             EXISTS (SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
-                     WHERE ph.tag_id=$2 AND pm.available AND pm.kind='image') AS has_photo,
-             COALESCE((SELECT c.media_count FROM site_album_counts c
-                       JOIN site_value s ON s.id=c.site_id
-                       WHERE c.album_id=$2),0)::bigint AS derived_count
-         ), album_sites AS (
-           SELECT l.tag_id AS site_id
-           FROM tag_links l JOIN tags s ON s.id=l.tag_id AND s.namespace='site'
-           WHERE l.owner_tag_id=$2
-             AND EXISTS (
-               SELECT 1 FROM media_tags r JOIN media m ON m.id=r.media_id
-               WHERE r.tag_id=$2 AND m.available AND m.kind='image'
-             )
-           UNION
-           SELECT c.site_id FROM site_album_counts c
-           WHERE c.album_id=$2 AND c.media_count>0
-         )
-         SELECT a.id,a.name,a.namespace,a.description,a.source_path,a.manual_order,
-                CASE WHEN m.explicit THEN (
-                       SELECT count(*) FROM media_tags r JOIN media m ON m.id=r.media_id
-                       WHERE r.tag_id=a.id AND m.available AND m.kind='image'
-                     ) ELSE m.derived_count END AS media_count,
-                COALESCE((SELECT jsonb_agg(site_id ORDER BY site_id) FROM album_sites),'[]'::jsonb) AS site_ids,
-                COALESCE((SELECT jsonb_agg(jsonb_build_object('id',s.id,'name',s.name) ORDER BY s.id)
-                          FROM album_sites ls JOIN tags s ON s.id=ls.site_id),'[]'::jsonb) AS sites
-         FROM album a CROSS JOIN membership m
-         WHERE EXISTS (SELECT 1 FROM site_value)
-           AND m.has_photo AND (m.explicit OR m.derived_count>0)",
-    )
-    .bind(site)
-    .bind(album)
-    .fetch_one(&state.db)
-    .await
+    if !album_in_site(state, site, album).await? {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    album_detail(state, album).await
 }
 
 pub(super) enum AnchorKey {
@@ -212,8 +129,7 @@ async fn resolve_anchor(
         }
         (true, Cursor::SiteAlbum(site, id)) => {
             let key: Option<String> = sqlx::query_scalar(
-                "SELECT lower(a.name) FROM tags a JOIN tags s ON s.id=$2 AND s.namespace='site'
-                 WHERE a.id=$1 AND a.namespace='album'",
+                "SELECT lower(a.name) FROM tags a WHERE a.id=$1 AND a.namespace='album' AND a.site_id=$2",
             )
             .bind(id)
             .bind(site)
@@ -265,14 +181,9 @@ async fn resolve_anchor(
         (false, Cursor::SiteAlbum(site, id)) => {
             let key: Option<Option<i64>> = sqlx::query_scalar(
                 "SELECT max(m.modified_ns) FROM tags a
-                 JOIN tags s ON s.id=$2 AND s.namespace='site'
                  JOIN media_tags r ON r.tag_id=a.id
                  JOIN media m ON m.id=r.media_id AND m.available AND m.kind='image'
-                 WHERE a.id=$1 AND a.namespace='album'
-                   AND (
-                     EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=a.id AND l.tag_id=s.id)
-                     OR EXISTS (SELECT 1 FROM media_tags st WHERE st.media_id=m.id AND st.tag_id=s.id)
-                   )",
+                 WHERE a.id=$1 AND a.namespace='album' AND a.site_id=$2",
             )
             .bind(id)
             .bind(site)
@@ -361,14 +272,15 @@ pub async fn albums(
         )
     });
     let sort = filter.sort;
-    let by_date = sort.is_some_and(|sort| !sort.by_name());
     let anchor = match (sort, cursor) {
         (Some(sort), Some(cursor)) => Some(resolve_anchor(state, sort, cursor).await?),
         _ => None,
     };
     let sort_key_expr = match sort {
         Some(sort) if sort.by_name() => "lower(a.name)",
-        Some(_) => "CASE WHEN c.site_id IS NULL THEN ad.latest ELSE ld.latest END",
+        Some(_) => {
+            "(SELECT max(m.modified_ns) FROM media_tags r JOIN media m ON m.id=r.media_id WHERE r.tag_id=c.album_id AND m.available AND m.kind='image')"
+        }
         None => "NULL::bigint",
     };
     let video_key_expr = match sort {
@@ -378,29 +290,6 @@ pub async fn albums(
     };
     let mut builder = QueryBuilder::new("WITH ");
     push_album_cards(&mut builder, filter.person, None, true);
-    if by_date {
-        builder.push(
-            ", logical_dates AS MATERIALIZED (
-               SELECT la.site_id, la.album_id, max(m.modified_ns) AS latest
-               FROM logical_albums la
-               JOIN media_tags r ON r.tag_id=la.album_id
-               JOIN media m ON m.id=r.media_id AND m.available AND m.kind='image'
-               WHERE EXISTS (
-                 SELECT 1 FROM tag_links l
-                 WHERE l.owner_tag_id=la.album_id AND l.tag_id=la.site_id
-               ) OR EXISTS (
-                 SELECT 1 FROM media_tags st
-                 WHERE st.media_id=m.id AND st.tag_id=la.site_id
-               )
-               GROUP BY la.site_id, la.album_id
-             ), album_dates AS MATERIALIZED (
-               SELECT r.tag_id AS album_id, max(m.modified_ns) AS latest
-               FROM media_tags r JOIN media m ON m.id=r.media_id AND m.available AND m.kind='image'
-               JOIN tags a ON a.id=r.tag_id AND a.namespace='album'
-               GROUP BY r.tag_id
-             )",
-        );
-    }
     builder.push(
         ", page AS ((
            SELECT c.site_id,c.album_id AS id,false AS is_video,a.name,
@@ -415,12 +304,6 @@ pub async fn albums(
            LEFT JOIN tags p ON p.id=a.source_person_id
            LEFT JOIN tags s ON s.id=c.site_id",
     );
-    if by_date {
-        builder.push(
-            " LEFT JOIN logical_dates ld ON ld.site_id=c.site_id AND ld.album_id=c.album_id
-              LEFT JOIN album_dates ad ON ad.album_id=c.album_id",
-        );
-    }
     builder.push(" WHERE true");
     add_common_filters(&mut builder, &filter, Target::Album);
     match (sort, cursor, anchor.as_ref()) {
@@ -572,17 +455,13 @@ pub async fn album_tags(
                 t.source_path,t.manual_order
          FROM media_tags album
          JOIN media m ON m.id=album.media_id AND m.available AND m.kind='image'
-         JOIN media_tags r ON r.media_id=m.id
+         JOIN media_tag_assignments r ON r.media_id=m.id
          JOIN tags t ON t.id=r.tag_id
          WHERE album.tag_id=$1 AND t.namespace<>'album'
-           AND ($2::bigint IS NULL
-                OR EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=$1 AND l.tag_id=$2)
-                OR EXISTS (SELECT 1 FROM media_tags st WHERE st.media_id=m.id AND st.tag_id=$2))
          GROUP BY t.id
          ORDER BY t.namespace,t.name,t.id",
     )
     .bind(id)
-    .bind(site)
     .fetch_all(&state.db)
     .await?;
     let mut groups: Vec<AlbumTagGroup> = Vec::new();

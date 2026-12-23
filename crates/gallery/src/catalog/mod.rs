@@ -254,169 +254,44 @@ fn add_filters(builder: &mut QueryBuilder<'_, Postgres>, filter: &Filter, target
     }
 }
 
-/// Appends the shared CTEs that define the logical album cards selected for
-/// a listing: one row per `(site_id, album_id)` derived from media tags or
-/// explicit tag links, plus standalone site-less albums when requested.
-/// `site` narrows the cards to a single site; `person` resolves the actual
-/// site and album combinations associated with that person instead of using
-/// the album's global site list.
-pub(super) fn push_logical_albums(builder: &mut QueryBuilder<'_, Postgres>) {
-    builder.push(
-        "logical_albums AS (
-           SELECT c.album_id, c.site_id
-           FROM site_album_counts c
-           JOIN tags a ON a.id=c.album_id AND a.namespace='album'
-           WHERE c.media_count>0
-           UNION
-           SELECT l.owner_tag_id AS album_id, l.tag_id AS site_id
-           FROM tag_links l
-           JOIN tags a ON a.id=l.owner_tag_id AND a.namespace='album'
-           JOIN tags s ON s.id=l.tag_id AND s.namespace='site'
-           WHERE EXISTS (
-             SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
-             WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'
-           )
-         )",
-    );
-}
-
+/// The album tag is the card identity, including its optional Site.
 pub(super) fn push_album_cards<'a>(
     builder: &mut QueryBuilder<'a, Postgres>,
     person: Option<i64>,
     site: Option<i64>,
     include_standalone: bool,
 ) {
-    push_logical_albums(builder);
-    if let Some(person) = person {
-        builder.push(", manual_albums AS (SELECT DISTINCT l.owner_tag_id AS album_id FROM tag_links l JOIN tags a ON a.id=l.owner_tag_id AND a.namespace='album' WHERE l.tag_id=")
-            .push_bind(person)
-            .push(
-                " AND NOT l.imported), person_albums AS (
-                 SELECT l.owner_tag_id AS album_id
-                 FROM tag_links l JOIN tags a ON a.id=l.owner_tag_id AND a.namespace='album'
-                 WHERE l.tag_id=",
-            )
-            .push_bind(person)
-            .push(
-                "
-                 UNION
-                 SELECT a.id
-                 FROM media_tags pt
-                 JOIN media m ON m.id=pt.media_id AND m.available AND m.kind='image'
-                 JOIN media_tags at ON at.media_id=m.id
-                 JOIN tags a ON a.id=at.tag_id AND a.namespace='album'
-                 WHERE pt.tag_id=",
-            )
-            .push_bind(person)
-            .push(
-                "), person_sites AS (
-                 SELECT s.id AS site_id, a.id AS album_id
-                 FROM media_tags pt
-                 JOIN media m ON m.id=pt.media_id AND m.available AND m.kind='image'
-                 JOIN media_tags at ON at.media_id=m.id
-                 JOIN tags a ON a.id=at.tag_id AND a.namespace='album'
-                 JOIN media_tags st ON st.media_id=m.id
-                 JOIN tags s ON s.id=st.tag_id AND s.namespace='site'
-                 WHERE pt.tag_id=",
-            )
-            .push_bind(person)
-            .push(
-                "
-                 UNION
-                 SELECT l.tag_id AS site_id, a.id AS album_id
-                 FROM tag_links l
-                 JOIN tags s ON s.id=l.tag_id AND s.namespace='site'
-                 JOIN tags a ON a.id=l.owner_tag_id AND a.namespace='album'
-                 WHERE EXISTS (
-                   SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
-                   WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'
-                 )
-                 AND (
-                   EXISTS (SELECT 1 FROM tag_links pl WHERE pl.owner_tag_id=a.id AND pl.tag_id=",
-            )
-            .push_bind(person)
-            .push(
-                ")
-                   OR EXISTS (
-                     SELECT 1 FROM media_tags pt
-                     JOIN media pm2 ON pm2.id=pt.media_id AND pm2.available AND pm2.kind='image'
-                     JOIN media_tags at ON at.media_id=pm2.id AND at.tag_id=a.id
-                     WHERE pt.tag_id=",
-            )
-            .push_bind(person)
-            .push(
-                ")
-                 )
-                 UNION
-                 SELECT c.site_id, c.album_id
-                 FROM manual_albums ma
-                 JOIN site_album_counts c ON c.album_id=ma.album_id
-                 WHERE c.media_count>0
-                 UNION
-                 SELECT l2.tag_id AS site_id, ma.album_id
-                 FROM manual_albums ma
-                 JOIN tag_links l2 ON l2.owner_tag_id=ma.album_id
-                 JOIN tags s ON s.id=l2.tag_id AND s.namespace='site'
-                 WHERE EXISTS (
-                   SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
-                   WHERE ph.tag_id=ma.album_id AND pm.available AND pm.kind='image'
-                 )
-               )",
-            );
-        if let Some(site) = site {
-            builder
-                .push(", cards AS (SELECT ps.site_id, ps.album_id FROM person_sites ps WHERE ps.site_id=")
-                .push_bind(site)
-                .push(")");
-        } else {
-            builder
-                .push(
-                    ", person_standalone AS (
-                       SELECT pa.album_id
-                       FROM person_albums pa
-                       JOIN tags a ON a.id=pa.album_id AND a.namespace='album'
-                       WHERE EXISTS (
-                         SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
-                         WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'
-                       )
-                       AND NOT EXISTS (SELECT 1 FROM logical_albums la WHERE la.album_id=pa.album_id)
-                       AND NOT EXISTS (SELECT 1 FROM person_sites ps WHERE ps.album_id=pa.album_id)
-                     ), cards AS (
-                       SELECT ps.site_id, ps.album_id FROM person_sites ps
-                       UNION ALL
-                       SELECT NULL::bigint AS site_id, psa.album_id FROM person_standalone psa
-                     )",
-                );
-            let _ = include_standalone;
-        }
-    } else if let Some(site) = site {
-        builder
-            .push(", cards AS (SELECT la.site_id, la.album_id FROM logical_albums la WHERE la.site_id=")
-            .push_bind(site)
-            .push(")");
-    } else {
-        builder.push(", standalone_albums AS (SELECT a.id AS album_id FROM tags a WHERE a.namespace='album' AND EXISTS (SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image') AND NOT EXISTS (SELECT 1 FROM logical_albums la WHERE la.album_id=a.id)), cards AS (SELECT la.site_id, la.album_id FROM logical_albums la");
-        if include_standalone {
-            builder.push(
-                " UNION ALL SELECT NULL::bigint AS site_id, sa.album_id FROM standalone_albums sa",
-            );
-        }
-        builder.push(")");
+    builder.push(
+        "cards AS (
+           SELECT a.id AS album_id,a.site_id FROM tags a
+           WHERE a.namespace='album'",
+    );
+    if let Some(site) = site {
+        builder.push(" AND a.site_id=").push_bind(site);
+    } else if !include_standalone {
+        builder.push(" AND a.site_id IS NOT NULL");
     }
-    let _ = (person, site);
+    builder.push(
+        " AND EXISTS (
+           SELECT 1 FROM media_tags ar JOIN media m ON m.id=ar.media_id
+           WHERE ar.tag_id=a.id AND m.available AND m.kind='image'",
+    );
+    if let Some(person) = person {
+        builder
+            .push(" AND (EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=a.id AND l.tag_id=")
+            .push_bind(person)
+            .push(") OR EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=")
+            .push_bind(person)
+            .push(" AND l.tag_id=a.id) OR EXISTS (SELECT 1 FROM media_tags p WHERE p.media_id=m.id AND p.tag_id=")
+            .push_bind(person)
+            .push("))");
+    }
+    builder.push("))");
 }
 
-/// SQL expression for the media count of a logical album card aliased `c`
-/// with columns `site_id` and `album_id`. Expects `site_album_counts` and
-/// `tag_links` visible.
-pub(super) const ALBUM_CARD_COUNT: &str = "CASE WHEN c.site_id IS NULL \
-    THEN (SELECT count(*) FROM media_tags r JOIN media m ON m.id=r.media_id \
-          WHERE m.available AND m.kind='image' AND r.tag_id=c.id) \
-    WHEN EXISTS (SELECT 1 FROM tag_links el WHERE el.owner_tag_id=c.id AND el.tag_id=c.site_id) \
-    THEN (SELECT count(*) FROM media_tags r JOIN media m ON m.id=r.media_id \
-          WHERE m.available AND m.kind='image' AND r.tag_id=c.id) \
-    ELSE COALESCE((SELECT sc.media_count FROM site_album_counts sc \
-                   WHERE sc.site_id=c.site_id AND sc.album_id=c.id),0) END";
+/// Available photo memberships of a concrete album, aliased c.
+pub(super) const ALBUM_CARD_COUNT: &str = "(SELECT count(*) FROM media_tags r JOIN media m ON m.id=r.media_id \
+      WHERE m.available AND m.kind='image' AND r.tag_id=c.id)";
 
 fn pattern(text: &str) -> String {
     format!(

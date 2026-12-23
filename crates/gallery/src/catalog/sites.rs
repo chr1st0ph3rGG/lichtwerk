@@ -19,26 +19,14 @@ enum AnchorKey {
     Date(i64),
 }
 
-const SITE_COUNTS: &str = "), explicit AS (
-  SELECT p.id AS site_id, l.owner_tag_id AS album_id
-  FROM page p
-  JOIN tag_links l ON l.tag_id=p.id
-  JOIN tags a ON a.id=l.owner_tag_id AND a.namespace='album'
+const SITE_COUNTS: &str = "), counts AS (
+  SELECT a.site_id,count(*)::bigint AS album_count
+  FROM page p JOIN tags a ON a.site_id=p.id AND a.namespace='album'
   WHERE EXISTS (
-    SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
-    WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'
+    SELECT 1 FROM media_tags r JOIN media m ON m.id=r.media_id
+    WHERE r.tag_id=a.id AND m.available AND m.kind='image'
   )
-), counts AS (
-  SELECT site_id, count(*)::bigint AS album_count
-  FROM (
-    SELECT c.site_id, c.album_id
-    FROM site_album_counts c
-    JOIN page p ON p.id=c.site_id
-    WHERE c.media_count>0
-    UNION
-    SELECT site_id, album_id FROM explicit
-  ) memberships
-  GROUP BY site_id
+  GROUP BY a.site_id
 )";
 
 pub async fn sites(
@@ -172,13 +160,13 @@ pub async fn site_albums(
     }
     let limit = filter.limit.unwrap_or(72).clamp(1, 100);
     let sort = filter.sort;
-    let by_date = sort.is_some_and(|sort| !sort.by_name());
     let anchor = match (sort, cursor) {
         (Some(sort), Some(id)) if sort.by_name() => {
             let key: Option<String> = sqlx::query_scalar(
-                "SELECT lower(name) FROM tags WHERE id=$1 AND namespace='album'",
+                "SELECT lower(name) FROM tags WHERE id=$1 AND namespace='album' AND site_id=$2",
             )
             .bind(id)
+            .bind(site_id)
             .fetch_optional(&state.db)
             .await?;
             Some((AnchorKey::Name(key.ok_or(PageError::StaleCursor)?), id))
@@ -186,14 +174,9 @@ pub async fn site_albums(
         (Some(_), Some(id)) => {
             let key: Option<Option<i64>> = sqlx::query_scalar(
                 "SELECT max(m.modified_ns) FROM tags a
-                 JOIN tags s ON s.id=$2 AND s.namespace='site'
                  JOIN media_tags r ON r.tag_id=a.id
                  JOIN media m ON m.id=r.media_id AND m.available AND m.kind='image'
-                 WHERE a.id=$1 AND a.namespace='album'
-                   AND (
-                     EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=a.id AND l.tag_id=s.id)
-                     OR EXISTS (SELECT 1 FROM media_tags st WHERE st.media_id=m.id AND st.tag_id=s.id)
-                   )",
+                 WHERE a.id=$1 AND a.namespace='album' AND a.site_id=$2",
             )
             .bind(id)
             .bind(site_id)
@@ -208,33 +191,13 @@ pub async fn site_albums(
     };
     let key_expr = match sort {
         Some(sort) if sort.by_name() => "lower(a.name)",
-        Some(_) => "ld.latest",
+        Some(_) => {
+            "(SELECT max(m.modified_ns) FROM media_tags r JOIN media m ON m.id=r.media_id WHERE r.tag_id=a.id AND m.available AND m.kind='image')"
+        }
         None => "NULL::bigint",
     };
     let mut builder = QueryBuilder::new("WITH ");
     push_album_cards(&mut builder, filter.person, Some(site_id), false);
-    if by_date {
-        builder
-            .push(
-                ", logical_dates AS MATERIALIZED (
-                   SELECT la.site_id, la.album_id, max(m.modified_ns) AS latest
-                   FROM logical_albums la
-                   JOIN media_tags r ON r.tag_id=la.album_id
-                   JOIN media m ON m.id=r.media_id AND m.available AND m.kind='image'
-                   WHERE la.site_id=",
-            )
-            .push_bind(site_id)
-            .push(
-                " AND (
-                     EXISTS (SELECT 1 FROM tag_links l
-                             WHERE l.owner_tag_id=la.album_id AND l.tag_id=la.site_id)
-                     OR EXISTS (SELECT 1 FROM media_tags st
-                                WHERE st.media_id=m.id AND st.tag_id=la.site_id)
-                   )
-                   GROUP BY la.site_id, la.album_id
-                 )",
-            );
-    }
     builder.push(
         ", page AS (
            SELECT c.site_id,a.id,a.name,p.name AS person_name,a.source_path,
@@ -246,10 +209,6 @@ pub async fn site_albums(
            JOIN tags a ON a.id=c.album_id AND a.namespace='album'
            LEFT JOIN tags p ON p.id=a.source_person_id",
     );
-    if by_date {
-        builder
-            .push(" LEFT JOIN logical_dates ld ON ld.site_id=c.site_id AND ld.album_id=c.album_id");
-    }
     builder.push(" WHERE true");
     add_common_filters(&mut builder, &filter, Target::Album);
     match (sort, anchor) {

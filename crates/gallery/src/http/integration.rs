@@ -1297,354 +1297,6 @@ async fn responses_include_security_headers(db: PgPool) -> Result<()> {
     Ok(())
 }
 
-#[sqlx::test]
-async fn site_directory_and_albums_resolve_derived_and_explicit_memberships(
-    db: PgPool,
-) -> Result<()> {
-    let g = Gallery::new(db).await?;
-    let ada_album = g.album().await?;
-    let sam_album: i64 = sqlx::query_scalar(
-        "SELECT id FROM tags WHERE namespace='album' AND source_path='Sam/Trip'",
-    )
-    .fetch_one(&g.state.db)
-    .await?;
-    let sam_person: i64 =
-        sqlx::query_scalar("SELECT id FROM tags WHERE namespace='person' AND name='Sam'")
-            .fetch_one(&g.state.db)
-            .await?;
-    let alps = catalog::create_tag(&g.state, "site", "Alps").await?.id;
-    let coast = catalog::create_tag(&g.state, "site", "Coast").await?.id;
-    let explicit = catalog::create_tag(&g.state, "site", "Explicit").await?.id;
-    let empty = catalog::create_tag(&g.state, "site", "Empty").await?.id;
-    let solo = catalog::create_tag(&g.state, "album", "Solo").await?.id;
-
-    let two = g.id("2.jpg").await?;
-    let ten = g.id("10.jpg").await?;
-    let sam_photo = g.id("50%_off.jpg").await?;
-    catalog::bulk_label(&g.state, &[two], vec![solo], None, false).await?;
-    // Derived membership: Alps reaches Ada/Trip through two photos and Solo
-    // through one, plus Sam/Trip through its photo.
-    catalog::bulk_label(&g.state, &[two, ten, sam_photo], vec![alps], None, false).await?;
-    // Coast is both explicitly assigned to Ada/Trip and derived from its media.
-    catalog::bulk_label(&g.state, &[ten], vec![coast], None, false).await?;
-    catalog::label(
-        &g.state,
-        catalog::Target::Album,
-        ada_album,
-        catalog::Label {
-            person_id: None,
-            tag: None,
-            tag_id: Some(coast),
-            remove: false,
-        },
-    )
-    .await?;
-    // Explicit-only membership without any media-level site tag.
-    catalog::label(
-        &g.state,
-        catalog::Target::Album,
-        solo,
-        catalog::Label {
-            person_id: None,
-            tag: None,
-            tag_id: Some(explicit),
-            remove: false,
-        },
-    )
-    .await?;
-    // An album can belong to multiple persons.
-    catalog::label(
-        &g.state,
-        catalog::Target::Album,
-        ada_album,
-        catalog::Label {
-            person_id: Some(sam_person),
-            tag: None,
-            tag_id: None,
-            remove: false,
-        },
-    )
-    .await?;
-
-    let sites = g.get("/api/sites?limit=2").await?;
-    let first = sites["items"].as_array().expect("site page");
-    assert_eq!(first.len(), 2);
-    assert_eq!(first[0]["name"], "Alps");
-    assert_eq!(first[0]["album_count"], 3);
-    assert_eq!(first[0]["namespace"], "site");
-    assert_eq!(first[1]["name"], "Coast");
-    assert_eq!(first[1]["album_count"], 1);
-    let cursor = sites["next"].as_str().expect("site cursor");
-    let rest = g
-        .get(&format!("/api/sites?limit=2&cursor={cursor}"))
-        .await?;
-    let rest_items = rest["items"].as_array().expect("remaining sites");
-    assert_eq!(rest_items.len(), 2);
-    assert_eq!(rest_items[0]["name"], "Empty");
-    assert_eq!(rest_items[0]["album_count"], 0);
-    assert_eq!(rest_items[1]["name"], "Explicit");
-    assert_eq!(rest_items[1]["album_count"], 1);
-    assert!(rest["next"].is_null());
-
-    let search = g.get("/api/sites?q=coast").await?;
-    assert_eq!(search["items"].as_array().expect("search").len(), 1);
-    assert_eq!(search["items"][0]["id"], coast);
-    let sorted = g.get("/api/sites?sort=name_desc").await?;
-    let names: Vec<&str> = sorted["items"]
-        .as_array()
-        .expect("sorted sites")
-        .iter()
-        .map(|site| site["name"].as_str().expect("site name"))
-        .collect();
-    assert_eq!(names, ["Explicit", "Empty", "Coast", "Alps"]);
-
-    let detail = g.get(&format!("/api/sites/{alps}")).await?;
-    assert_eq!(detail["album_count"], 3);
-    let pages = g.get(&format!("/api/sites/{alps}/albums?limit=1")).await?;
-    assert_eq!(pages["items"].as_array().expect("albums").len(), 1);
-    let cursor = pages["next"].as_str().expect("album cursor");
-    let next = g
-        .get(&format!("/api/sites/{alps}/albums?limit=1&cursor={cursor}"))
-        .await?;
-    assert_eq!(next["items"].as_array().expect("albums").len(), 1);
-    let mut seen = vec![pages["items"][0]["id"].as_i64().expect("album id")];
-    seen.push(next["items"][0]["id"].as_i64().expect("album id"));
-    let cursor = next["next"].as_str().expect("second album cursor");
-    let last = g
-        .get(&format!("/api/sites/{alps}/albums?limit=1&cursor={cursor}"))
-        .await?;
-    seen.push(last["items"][0]["id"].as_i64().expect("album id"));
-    assert!(last["next"].is_null());
-    seen.sort_unstable();
-    seen.dedup();
-    assert_eq!(seen.len(), 3);
-    assert!(seen.contains(&ada_album) && seen.contains(&sam_album) && seen.contains(&solo));
-
-    let by_name = g
-        .get(&format!("/api/sites/{alps}/albums?sort=name_asc"))
-        .await?;
-    let album_names: Vec<&str> = by_name["items"]
-        .as_array()
-        .expect("sorted albums")
-        .iter()
-        .map(|album| album["name"].as_str().expect("album name"))
-        .collect();
-    assert_eq!(album_names, ["Solo", "Trip", "Trip"]);
-
-    let people_albums = g.get(&format!("/api/albums?person={sam_person}")).await?;
-    let album_ids: Vec<i64> = people_albums["items"]
-        .as_array()
-        .expect("person albums")
-        .iter()
-        .filter(|album| album["video"].is_null())
-        .map(|album| album["id"].as_i64().expect("album id"))
-        .collect();
-    assert!(album_ids.contains(&ada_album) && album_ids.contains(&sam_album));
-    assert!(!album_ids.contains(&solo));
-    assert_eq!(album_ids.iter().filter(|id| **id == ada_album).count(), 2);
-
-    let solo_detail = g.get(&format!("/api/albums/{solo}")).await?;
-    assert_eq!(solo_detail["media_count"], 1);
-    assert_eq!(solo_detail["site_ids"], json!([alps, explicit]));
-    assert!(
-        g.get(&format!("/api/albums?person={sam_person}")).await?["items"]
-            .as_array()
-            .expect("person albums")
-            .iter()
-            .all(|album| album["video"].is_null() && album["id"] != solo)
-    );
-
-    let ada_detail = g.get(&format!("/api/albums/{ada_album}")).await?;
-    let mut sites_seen: Vec<i64> = ada_detail["site_ids"]
-        .as_array()
-        .expect("site ids")
-        .iter()
-        .map(|id| id.as_i64().expect("site id"))
-        .collect();
-    sites_seen.sort_unstable();
-    assert_eq!(sites_seen, [alps, coast]);
-    assert_eq!(
-        g.get(&format!("/api/sites/{alps}/albums/{ada_album}"))
-            .await?["id"],
-        ada_album
-    );
-    for path in [
-        format!("/api/sites/{empty}/albums/{ada_album}"),
-        format!("/api/sites/{ada_album}/albums/{ada_album}"),
-    ] {
-        let response = g
-            .request(
-                Request::get(&path)
-                    .header("cookie", &g.cookie)
-                    .body(Body::empty())?,
-            )
-            .await?;
-        assert_eq!(response.status(), 404, "{path}");
-    }
-    for path in [
-        format!("/api/albums/{empty}"),
-        "/api/albums/999999".to_string(),
-        format!("/api/sites/{alps}/albums/999999"),
-        format!("/api/sites?cursor={}", catalog::Cursor::Tag(empty).encode()),
-    ] {
-        let response = g
-            .request(
-                Request::get(&path)
-                    .header("cookie", &g.cookie)
-                    .body(Body::empty())?,
-            )
-            .await?;
-        assert!(
-            response.status() == 404 || response.status() == 400,
-            "{path}: {}",
-            response.status()
-        );
-    }
-    let invalid_cursor = g
-        .request(
-            Request::get(format!(
-                "/api/sites/{alps}/albums?sort=name_asc&cursor={}",
-                catalog::Cursor::Album(999999).encode()
-            ))
-            .header("cookie", &g.cookie)
-            .body(Body::empty())?,
-        )
-        .await?;
-    assert_eq!(invalid_cursor.status(), 400);
-    assert_eq!(decode(invalid_cursor).await?["code"], "invalid_cursor");
-    assert_eq!(
-        g.get(&format!("/api/sites/{empty}")).await?["album_count"],
-        0
-    );
-
-    let alps_cover = g
-        .request(
-            Request::get(format!("/api/tags/{alps}/cover"))
-                .header("cookie", &g.cookie)
-                .body(Body::empty())?,
-        )
-        .await?;
-    assert!(matches!(alps_cover.status().as_u16(), 200 | 202));
-    let missing_cover = g
-        .request(
-            Request::get(format!("/api/tags/{empty}/cover"))
-                .header("cookie", &g.cookie)
-                .body(Body::empty())?,
-        )
-        .await?;
-    assert_eq!(missing_cover.status(), 404);
-    Ok(())
-}
-
-async fn site_album_count(g: &Gallery, id: i64) -> Result<i64> {
-    Ok(g.get(&format!("/api/sites/{id}")).await?["album_count"]
-        .as_i64()
-        .expect("album count"))
-}
-
-#[sqlx::test]
-async fn site_album_counts_follow_membership_and_availability_changes(db: PgPool) -> Result<()> {
-    let g = Gallery::new(db).await?;
-    let ada_album = g.album().await?;
-    let two = g.id("2.jpg").await?;
-    let ten = g.id("10.jpg").await?;
-    let clip = g.id("clip.mp4").await?;
-    let site = catalog::create_tag(&g.state, "site", "Updates").await?.id;
-    let extra = catalog::create_tag(&g.state, "album", "Extra").await?.id;
-    let empty_album = catalog::create_tag(&g.state, "album", "Empty album")
-        .await?
-        .id;
-    let video_site = catalog::create_tag(&g.state, "site", "Video only")
-        .await?
-        .id;
-
-    assert_eq!(site_album_count(&g, site).await?, 0);
-    catalog::bulk_label(&g.state, &[two], vec![site], None, false).await?;
-    assert_eq!(site_album_count(&g, site).await?, 1);
-    let albums = g.get(&format!("/api/sites/{site}/albums")).await?;
-    assert_eq!(albums["items"][0]["id"], ada_album);
-
-    // A second photo of the same album keeps one distinct album.
-    catalog::bulk_label(&g.state, &[ten], vec![site], None, false).await?;
-    assert_eq!(site_album_count(&g, site).await?, 1);
-    catalog::bulk_label(&g.state, &[two], vec![site], None, true).await?;
-    assert_eq!(site_album_count(&g, site).await?, 1);
-    catalog::bulk_label(&g.state, &[ten], vec![site], None, true).await?;
-    assert_eq!(site_album_count(&g, site).await?, 0);
-
-    // Adding and removing an album tag on a site-tagged photo updates the
-    // derived membership as well.
-    catalog::bulk_label(&g.state, &[two], vec![site], None, false).await?;
-    catalog::bulk_label(&g.state, &[two], vec![extra], None, false).await?;
-    assert_eq!(site_album_count(&g, site).await?, 2);
-    catalog::bulk_label(&g.state, &[two], vec![extra], None, true).await?;
-    assert_eq!(site_album_count(&g, site).await?, 1);
-
-    // Videos do not create album membership even when both tags are added in
-    // the same assignment statement.
-    catalog::bulk_label(&g.state, &[clip], vec![extra, video_site], None, false).await?;
-    assert_eq!(site_album_count(&g, video_site).await?, 0);
-
-    // Availability changes adjust the cached counts and return on recovery.
-    sqlx::query("UPDATE media SET available=false WHERE id=$1")
-        .bind(two)
-        .execute(&g.state.db)
-        .await?;
-    assert_eq!(site_album_count(&g, site).await?, 0);
-    sqlx::query("UPDATE media SET available=true WHERE id=$1")
-        .bind(two)
-        .execute(&g.state.db)
-        .await?;
-    assert_eq!(site_album_count(&g, site).await?, 1);
-
-    // A file that disappears and returns at the same path regains its cached
-    // membership through the next scan.
-    let path: String = sqlx::query_scalar("SELECT path FROM media WHERE id=$1")
-        .bind(two)
-        .fetch_one(&g.state.db)
-        .await?;
-    let file = g.state.settings.source.join(&path);
-    fs::remove_file(&file)?;
-    g.rescan().await?;
-    assert_eq!(site_album_count(&g, site).await?, 0);
-    fs::write(&file, b"0123456789")?;
-    g.rescan().await?;
-    assert_eq!(site_album_count(&g, site).await?, 1);
-
-    // Explicit album assignments are validated against available photos.
-    catalog::bulk_label(&g.state, &[two], vec![site], None, true).await?;
-    assert_eq!(site_album_count(&g, site).await?, 0);
-    for (album, expected) in [(ada_album, 1), (empty_album, 0)] {
-        catalog::label(
-            &g.state,
-            catalog::Target::Album,
-            album,
-            catalog::Label {
-                person_id: None,
-                tag: None,
-                tag_id: Some(site),
-                remove: false,
-            },
-        )
-        .await?;
-        assert_eq!(site_album_count(&g, site).await?, expected);
-        catalog::label(
-            &g.state,
-            catalog::Target::Album,
-            album,
-            catalog::Label {
-                person_id: None,
-                tag: None,
-                tag_id: Some(site),
-                remove: true,
-            },
-        )
-        .await?;
-        assert_eq!(site_album_count(&g, site).await?, 0);
-    }
-    Ok(())
-}
-
 async fn collect_media_ids(g: &Gallery, base: &str) -> Result<Vec<i64>> {
     let mut ids = Vec::new();
     let mut cursor: Option<String> = None;
@@ -1665,689 +1317,215 @@ async fn collect_media_ids(g: &Gallery, base: &str) -> Result<Vec<i64>> {
     Ok(ids)
 }
 
-#[sqlx::test]
-async fn site_albums_isolate_media_for_shared_album_tags(db: PgPool) -> Result<()> {
-    let g = Gallery::unconfigured(db).await?;
-    let source = &g.state.settings.source;
-    fs::remove_dir_all(source.join("Ada"))?;
-    fs::remove_dir_all(source.join("Sam"))?;
-    for (person, count, cover) in [
-        ("Person A", 100, Some("a-cover.jpg")),
-        ("Person B", 75, Some("b-cover.jpg")),
-        ("Person C", 50, None),
-    ] {
-        let folder = source.join(person);
-        fs::create_dir_all(&folder)?;
-        for index in 0..count {
-            let name = match (index, cover) {
-                (0, Some(cover)) => cover.to_owned(),
-                _ => format!("{:03}.jpg", index + 1),
-            };
-            fs::write(folder.join(name), b"jpg")?;
-        }
-    }
-    assert_eq!(g.post("/api/setup", json!({})).await?.status(), 200);
-    tick(&g.state).await?;
-
-    let person = |name: &str| {
-        let db = g.state.db.clone();
-        let name = name.to_owned();
-        async move {
-            sqlx::query_scalar::<_, i64>("SELECT id FROM tags WHERE namespace='person' AND name=$1")
-                .bind(name)
-                .fetch_one(&db)
-                .await
-        }
-    };
-    let media_for = |person: i64| {
-        let db = g.state.db.clone();
-        async move {
-            sqlx::query_scalar::<_, i64>(
-                "SELECT m.id FROM media m JOIN media_tags r ON r.media_id=m.id
-                 WHERE r.tag_id=$1 ORDER BY m.id",
-            )
-            .bind(person)
-            .fetch_all(&db)
-            .await
-        }
-    };
-    let person_a = person("Person A").await?;
-    let person_b = person("Person B").await?;
-    let person_c = person("Person C").await?;
-    let media_a = media_for(person_a).await?;
-    let media_b = media_for(person_b).await?;
-    let media_c = media_for(person_c).await?;
-    assert_eq!((media_a.len(), media_b.len(), media_c.len()), (100, 75, 50));
-
-    let summer = catalog::create_tag(&g.state, "album", "Summer").await?.id;
-    let site_a = catalog::create_tag(&g.state, "site", "Site A").await?.id;
-    let site_b = catalog::create_tag(&g.state, "site", "Site B").await?.id;
-    let site_empty = catalog::create_tag(&g.state, "site", "Empty Site")
-        .await?
-        .id;
-    catalog::bulk_label(&g.state, &media_a, vec![summer, site_a], None, false).await?;
-    catalog::bulk_label(&g.state, &media_b, vec![summer, site_b], None, false).await?;
-    catalog::bulk_label(&g.state, &media_c, vec![summer, site_a], None, false).await?;
-
-    let overview = g.get("/api/albums?limit=100").await?;
-    let cards: Vec<&Value> = overview["items"]
-        .as_array()
-        .expect("albums")
-        .iter()
-        .filter(|album| album["video"].is_null())
-        .collect();
-    assert_eq!(cards.len(), 2);
-    let card_a = cards
-        .iter()
-        .find(|album| album["site_id"] == json!(site_a))
-        .expect("Site A Summer card");
-    assert_eq!(card_a["id"], json!(summer));
-    assert_eq!(card_a["name"], "Summer");
-    assert_eq!(card_a["site_name"], "Site A");
-    assert_eq!(card_a["media_count"], 150);
-    let card_b = cards
-        .iter()
-        .find(|album| album["site_id"] == json!(site_b))
-        .expect("Site B Summer card");
-    assert_eq!(card_b["id"], json!(summer));
-    assert_eq!(card_b["name"], "Summer");
-    assert_eq!(card_b["site_name"], "Site B");
-    assert_eq!(card_b["media_count"], 75);
-
-    // Paginated overview keeps the two logical albums as distinct cards.
-    let mut paged_cards = Vec::new();
-    let mut next: Option<String> = None;
-    loop {
-        let url = match &next {
-            Some(cursor) => format!("/api/albums?limit=1&cursor={cursor}"),
-            None => "/api/albums?limit=1".into(),
-        };
-        let page = g.get(&url).await?;
-        for item in page["items"].as_array().expect("albums") {
-            if item["video"].is_null() {
-                paged_cards.push((
-                    item["id"].as_i64().expect("album id"),
-                    item["site_id"].as_i64().expect("album site"),
-                ));
-            }
-        }
-        next = page["next"].as_str().map(str::to_owned);
-        if next.is_none() {
-            break;
-        }
-    }
-    paged_cards.sort();
-    assert_eq!(paged_cards, vec![(summer, site_a), (summer, site_b)]);
-
-    // Logical album cards also paginate by date with a site-qualified cursor.
-    sqlx::query(
-        "UPDATE media SET modified_ns=CASE
-           WHEN id=ANY($1) THEN 300 WHEN id=ANY($2) THEN 200 ELSE 100 END",
-    )
-    .bind(&media_a)
-    .bind(&media_b)
-    .execute(&g.state.db)
-    .await?;
-    let mut date_cards = Vec::new();
-    let mut next: Option<String> = None;
-    loop {
-        let url = match &next {
-            Some(cursor) => format!("/api/albums?sort=date_desc&limit=1&cursor={cursor}"),
-            None => "/api/albums?sort=date_desc&limit=1".into(),
-        };
-        let page = g.get(&url).await?;
-        for item in page["items"].as_array().expect("albums") {
-            if item["video"].is_null() {
-                date_cards.push((
-                    item["id"].as_i64().expect("album id"),
-                    item["site_id"].as_i64().expect("album site"),
-                ));
-            }
-        }
-        next = page["next"].as_str().map(str::to_owned);
-        if next.is_none() {
-            break;
-        }
-    }
-    assert_eq!(date_cards, vec![(summer, site_a), (summer, site_b)]);
-
-    let directory_page = g.get("/api/tags?scope=album&q=Summer&limit=1").await?;
-    let first_dir = directory_page["items"].as_array().expect("album directory");
-    assert_eq!(first_dir.len(), 1);
-    assert_eq!(first_dir[0]["id"], json!(summer));
-    assert_eq!(first_dir[0]["site_id"], json!(site_a));
-    assert_eq!(first_dir[0]["site_name"], "Site A");
-    assert_eq!(first_dir[0]["media_count"], 150);
-    let next_directory_cursor = directory_page["next"].as_str().expect("directory cursor");
-    let directory_next = g
-        .get(&format!(
-            "/api/tags?scope=album&q=Summer&limit=1&cursor={next_directory_cursor}"
-        ))
+async fn scoped_album(g: &Gallery, name: &str, site: i64, photos: &[i64]) -> Result<i64> {
+    let album = catalog::create_tag(&g.state, "album", name).await?.id;
+    let response = g
+        .post(&format!("/api/album/{album}/label"), json!({"tag_id":site}))
         .await?;
-    let second_dir = directory_next["items"].as_array().expect("album directory");
-    assert_eq!(second_dir.len(), 1);
-    assert_eq!(second_dir[0]["id"], json!(summer));
-    assert_eq!(second_dir[0]["site_id"], json!(site_b));
-    assert_eq!(second_dir[0]["site_name"], "Site B");
-    assert_eq!(second_dir[0]["media_count"], 75);
-    assert!(directory_next["next"].is_null());
-
-    for (person, site, name, count) in [
-        (person_a, site_a, "Site A", 150),
-        (person_b, site_b, "Site B", 75),
-        (person_c, site_a, "Site A", 150),
-    ] {
-        let page = g
-            .get(&format!("/api/albums?person={person}&limit=50"))
+    assert_eq!(response.status(), 200);
+    for id in photos {
+        sqlx::query("DELETE FROM media_tags WHERE media_id=$1 AND tag_namespace='album'")
+            .bind(id)
+            .execute(&g.state.db)
             .await?;
-        let person_cards: Vec<&Value> = page["items"]
-            .as_array()
-            .expect("person albums")
-            .iter()
-            .filter(|album| album["video"].is_null())
-            .collect();
-        assert_eq!(person_cards.len(), 1);
-        assert_eq!(person_cards[0]["id"], json!(summer));
-        assert_eq!(person_cards[0]["site_id"], json!(site));
-        assert_eq!(person_cards[0]["site_name"], name);
-        assert_eq!(person_cards[0]["media_count"], count);
     }
+    catalog::bulk_label(&g.state, photos, vec![site, album], None, false).await?;
+    Ok(album)
+}
 
-    let directory = g.get("/api/tags?scope=person&limit=50").await?;
-    for (name, count) in [("Person A", 1), ("Person B", 1), ("Person C", 1)] {
-        let entry = directory["items"]
-            .as_array()
-            .expect("directory")
-            .iter()
-            .find(|entry| entry["name"] == name)
-            .expect("person directory entry");
-        assert_eq!(entry["album_count"], json!(count), "{name}");
-    }
-
-    for (site, name, count) in [(site_a, "Site A", 150), (site_b, "Site B", 75)] {
-        let site_albums = g.get(&format!("/api/sites/{site}/albums")).await?;
-        let site_cards = site_albums["items"].as_array().expect("site albums");
-        assert_eq!(site_cards.len(), 1);
-        assert_eq!(site_cards[0]["id"], json!(summer));
-        assert_eq!(site_cards[0]["site_id"], json!(site));
-        assert_eq!(site_cards[0]["site_name"], name);
-        assert_eq!(site_cards[0]["media_count"], count);
-
-        let detail = g.get(&format!("/api/sites/{site}/albums/{summer}")).await?;
-        assert_eq!(detail["id"], json!(summer));
-        assert_eq!(detail["media_count"], count);
-        assert_eq!(detail["site_ids"], json!([site_a, site_b]));
+#[sqlx::test]
+async fn concrete_site_albums_and_derived_people(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let a = catalog::create_tag(&g.state, "site", "Site A").await?.id;
+    let b = catalog::create_tag(&g.state, "site", "Site B").await?.id;
+    let one = g.id("2.jpg").await?;
+    let two = g.id("10.jpg").await?;
+    let first = scoped_album(&g, "Holiday", a, &[one]).await?;
+    let second = scoped_album(&g, "Holiday", b, &[two]).await?;
+    assert_ne!(first, second);
+    let anna = catalog::create_person(&g.state, "Anna").await?.id;
+    catalog::bulk_label(&g.state, &[one], vec![anna], None, false).await?;
+    let albums = g.get(&format!("/api/albums?person={anna}")).await?;
+    assert_eq!(albums["items"].as_array().expect("albums").len(), 1);
+    assert_eq!(albums["items"][0]["id"], first);
+    assert_eq!(albums["items"][0]["site_id"], a);
+    let people = g.get("/api/tags?scope=person&q=Anna").await?;
+    assert_eq!(people["items"][0]["album_count"], 1);
+    assert_eq!(people["items"][0]["image_count"], 1);
+    let labels = g.get(&format!("/api/album/{first}/label")).await?;
+    assert_eq!(labels["people"], json!([]));
+    let explicit = g
+        .post(
+            &format!("/api/album/{first}/label"),
+            json!({"person_id":anna}),
+        )
+        .await?;
+    assert_eq!(explicit.status(), 200);
+    assert_eq!(
+        g.get("/api/tags?scope=person&q=Anna").await?["items"][0]["album_count"],
+        1
+    );
+    for (site, album, photo) in [(a, first, one), (b, second, two)] {
+        let detail = g.get(&format!("/api/sites/{site}/albums/{album}")).await?;
+        assert_eq!(detail["site_ids"], json!([site]));
+        assert_eq!(detail["media_count"], 1);
+        let cards = g.get(&format!("/api/sites/{site}/albums")).await?;
+        assert_eq!(cards["items"][0]["id"], album);
+        assert_eq!(cards["items"][0]["media_count"], 1);
+        let media = collect_media_ids(
+            &g,
+            &format!("/api/media?gallery={album}&site={site}&limit=1"),
+        )
+        .await?;
+        assert_eq!(media, vec![photo]);
         assert_eq!(
-            detail["sites"],
-            json!([
-                {"id": site_a, "name": "Site A"},
-                {"id": site_b, "name": "Site B"}
-            ])
+            g.get(&format!("/api/sites/{site}")).await?["album_count"],
+            1
         );
     }
-    let standalone_detail = g.get(&format!("/api/albums/{summer}")).await?;
-    assert_eq!(standalone_detail["media_count"], 225);
-    assert_eq!(standalone_detail["site_ids"], json!([site_a, site_b]));
-
     for path in [
-        format!("/api/sites/{site_empty}/albums/{summer}"),
-        format!("/api/sites/{site_empty}/albums/{summer}/tags"),
-        format!("/api/media?gallery={summer}"),
-        format!("/api/media?gallery={summer}&site={site_empty}"),
+        format!("/api/sites/{b}/albums/{first}"),
+        format!("/api/media?gallery={first}&site={b}"),
+        format!("/api/media?gallery={first}"),
     ] {
         let response = g
             .request(
-                Request::get(&path)
+                Request::get(path)
                     .header("cookie", &g.cookie)
                     .body(Body::empty())?,
             )
             .await?;
-        assert_eq!(response.status(), 404, "{path}");
+        assert_eq!(response.status(), 404);
     }
-
-    let all_ids: std::collections::HashSet<i64> = media_a
-        .iter()
-        .chain(&media_b)
-        .chain(&media_c)
-        .copied()
-        .collect();
-    assert_eq!(all_ids.len(), 225);
-    let expected_a: std::collections::HashSet<i64> =
-        media_a.iter().chain(&media_c).copied().collect();
-    let expected_b: std::collections::HashSet<i64> = media_b.iter().copied().collect();
-
-    let collected_a = collect_media_ids(
-        &g,
-        &format!("/api/media?gallery={summer}&site={site_a}&limit=40"),
-    )
-    .await?;
-    assert_eq!(collected_a.len(), 150);
-    let unique_a: std::collections::HashSet<i64> = collected_a.iter().copied().collect();
-    assert_eq!(unique_a, expected_a);
-    assert!(unique_a.is_disjoint(&expected_b));
-
-    let collected_b = collect_media_ids(
-        &g,
-        &format!("/api/media?gallery={summer}&site={site_b}&limit=30"),
-    )
-    .await?;
-    assert_eq!(collected_b.len(), 75);
-    let unique_b: std::collections::HashSet<i64> = collected_b.iter().copied().collect();
-    assert_eq!(unique_b, expected_b);
-    assert!(unique_b.is_disjoint(&expected_a));
-
-    let shared = catalog::create_tag(&g.state, "", "Shared").await?.id;
-    catalog::bulk_label(
-        &g.state,
-        &[media_a[0], media_c[0], media_b[0]],
-        vec![shared],
-        None,
-        false,
-    )
-    .await?;
-    let filtered_a = g
-        .get(&format!(
-            "/api/media?gallery={summer}&site={site_a}&tags={shared}&limit=50"
-        ))
-        .await?;
-    let filtered_a_ids: std::collections::HashSet<i64> = filtered_a["items"]
-        .as_array()
-        .expect("filtered media")
-        .iter()
-        .map(|item| item["id"].as_i64().expect("media id"))
-        .collect();
+    catalog::bulk_label(&g.state, &[one], vec![anna], None, true).await?;
     assert_eq!(
-        filtered_a_ids,
-        std::collections::HashSet::from([media_a[0], media_c[0]])
-    );
-    let filtered_b = g
-        .get(&format!(
-            "/api/media?gallery={summer}&site={site_b}&tags={shared}&limit=50"
-        ))
-        .await?;
-    assert_eq!(
-        filtered_b["items"]
-            .as_array()
-            .expect("filtered media")
-            .len(),
+        g.get("/api/tags?scope=person&q=Anna").await?["items"][0]["album_count"],
         1
     );
-    assert_eq!(filtered_b["items"][0]["id"], json!(media_b[0]));
-
-    for (site, expected_people, forbidden_person) in [
-        (site_a, vec!["Person A", "Person C"], "Person B"),
-        (site_b, vec!["Person B"], "Person A"),
-    ] {
-        let tags = g
-            .get(&format!("/api/sites/{site}/albums/{summer}/tags"))
-            .await?;
-        let tagged_names: Vec<&str> = tags
-            .as_array()
-            .expect("album tags")
-            .iter()
-            .flat_map(|group| group["tags"].as_array().expect("tags"))
-            .filter_map(|tag| tag["name"].as_str())
-            .collect();
-        assert!(
-            tagged_names.contains(&"Shared"),
-            "site {site}: {tagged_names:?}"
-        );
-        for name in expected_people {
-            assert!(
-                tagged_names.contains(&name),
-                "site {site}: {tagged_names:?}"
-            );
-        }
-        assert!(
-            !tagged_names.contains(&forbidden_person),
-            "site {site}: {tagged_names:?}"
-        );
-    }
-
-    let preview_path = format!("/api/sites/{site_a}/albums/{summer}/previews");
-    let preview_a = decode(g.post(&preview_path, json!({})).await?).await?;
-    assert_eq!(preview_a["queued"], json!(150));
-    let warm_count: i64 =
-        sqlx::query_scalar("SELECT count(DISTINCT media_id) FROM previews WHERE variant='large'")
-            .fetch_one(&g.state.db)
-            .await?;
-    assert_eq!(warm_count, 150);
-    let preview_b = decode(
-        g.post(
-            &format!("/api/sites/{site_b}/albums/{summer}/previews"),
-            json!({}),
-        )
-        .await?,
-    )
-    .await?;
-    assert_eq!(preview_b["queued"], json!(75));
-    let invalid_preview = g
-        .request(
-            Request::post(format!("/api/sites/{site_empty}/albums/{summer}/previews"))
-                .header("cookie", &g.cookie)
-                .header("x-gallery-request", "1")
-                .header("content-type", "application/json")
-                .body(Body::from("{}"))?,
+    let result = g
+        .post(
+            &format!("/api/album/{first}/label"),
+            json!({"person_id":anna,"remove":true}),
         )
         .await?;
-    assert_eq!(invalid_preview.status(), 404);
-
-    let sorted = g
-        .get(&format!(
-            "/api/media?gallery={summer}&site={site_a}&limit=10&sort=name_desc"
-        ))
-        .await?;
-    assert_eq!(sorted["items"].as_array().expect("sorted media").len(), 10);
-    assert!(sorted["next"].is_string());
-
-    let cover_a = g.id("a-cover.jpg").await?;
-    let cover_b = g.id("b-cover.jpg").await?;
+    assert_eq!(result.status(), 200);
     assert_eq!(
-        tag_media::site_automatic_cover(&g.state, site_a, summer)
-            .await?
-            .map(|(id, _)| id),
-        Some(cover_a)
-    );
-    assert_eq!(
-        tag_media::site_automatic_cover(&g.state, site_b, summer)
-            .await?
-            .map(|(id, _)| id),
-        Some(cover_b)
-    );
-
-    // A cached cover from a different logical album must not block replacement,
-    // even if its priority equals the newly selected cover.
-    sqlx::query(
-        "UPDATE site_album_covers SET automatic_media_id=$3 WHERE site_id=$1 AND album_id=$2",
-    )
-    .bind(site_a)
-    .bind(summer)
-    .bind(cover_b)
-    .execute(&g.state.db)
-    .await?;
-    assert_eq!(
-        tag_media::site_automatic_cover(&g.state, site_a, summer)
-            .await?
-            .map(|(id, _)| id),
-        Some(cover_a)
-    );
-
-    let jpeg = [255, 216, 255, 255, 217];
-    let cover_path = format!("/api/sites/{site_a}/albums/{summer}/cover");
-    let response = g
-        .request(
-            Request::post(format!("{cover_path}?media_id={}", media_b[0]))
-                .header("cookie", &g.cookie)
-                .header("x-gallery-request", "1")
-                .body(Body::from(jpeg.to_vec()))?,
-        )
-        .await?;
-    assert_eq!(response.status(), 404);
-    let response = g
-        .request(
-            Request::post(cover_path.clone())
-                .header("cookie", &g.cookie)
-                .header("x-gallery-request", "1")
-                .body(Body::from(jpeg.to_vec()))?,
-        )
-        .await?;
-    assert_eq!(response.status(), 200);
-    let response = g
-        .request(
-            Request::get(&cover_path)
-                .header("cookie", &g.cookie)
-                .body(Body::empty())?,
-        )
-        .await?;
-    assert_eq!(response.status(), 200);
-    assert_eq!(to_bytes(response.into_body(), 32).await?.as_ref(), jpeg);
-    let response = g
-        .request(
-            Request::get(format!("/api/sites/{site_b}/albums/{summer}/cover"))
-                .header("cookie", &g.cookie)
-                .body(Body::empty())?,
-        )
-        .await?;
-    assert_eq!(response.status(), 202);
-
-    let order_path = format!("/api/sites/{site_a}/albums/{summer}/order");
-    assert_eq!(
-        g.post(
-            &order_path,
-            json!({"media_id": media_b[0], "direction": -1})
-        )
-        .await?
-        .status(),
-        200
-    );
-    assert_eq!(
-        g.post(
-            &order_path,
-            json!({"media_id": media_a[0], "direction": -1})
-        )
-        .await?
-        .status(),
-        200
-    );
-    assert_eq!(g.post(&order_path, json!({})).await?.status(), 200);
-    assert_eq!(
-        g.post(&cover_path.replace("/cover", "/cover/reset"), json!({}))
-            .await?
-            .status(),
-        200
-    );
-    assert_eq!(
-        tag_media::site_automatic_cover(&g.state, site_a, summer)
-            .await?
-            .map(|(id, _)| id),
-        Some(cover_a)
+        g.get("/api/tags?scope=person&q=Anna").await?["items"][0]["album_count"],
+        0
     );
     Ok(())
 }
 
 #[sqlx::test]
-async fn album_sites_cover_standalone_explicit_and_multi_site_people(db: PgPool) -> Result<()> {
+async fn concrete_site_constraints_are_atomic(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
-    let photo_1 = g.id("2.jpg").await?;
-    let photo_2 = g.id("10.jpg").await?;
-    let sam_photo = g.id("50%_off.jpg").await?;
-    let person_ada: i64 =
-        sqlx::query_scalar("SELECT id FROM tags WHERE namespace='person' AND name='Ada'")
-            .fetch_one(&g.state.db)
+    let a = catalog::create_tag(&g.state, "site", "A").await?.id;
+    let b = catalog::create_tag(&g.state, "site", "B").await?.id;
+    let photo = g.id("2.jpg").await?;
+    let other = g.id("10.jpg").await?;
+    let album = scoped_album(&g, "Scoped", a, &[photo]).await?;
+    let unscoped = g.album().await?;
+    for (media, tag) in [(photo, b), (photo, unscoped), (other, album)] {
+        let result = g
+            .post(&format!("/api/asset/{media}/label"), json!({"tag_id":tag}))
             .await?;
-
-    fs::write(g.state.settings.source.join("Loose.jpg"), b"jpg")?;
-    g.rescan().await?;
-    let loose_photo: i64 = sqlx::query_scalar("SELECT id FROM media WHERE name='Loose.jpg'")
-        .fetch_one(&g.state.db)
-        .await?;
-    let standalone = catalog::create_tag(&g.state, "album", "Standalone")
-        .await?
-        .id;
-    catalog::bulk_label(&g.state, &[loose_photo], vec![standalone], None, false).await?;
-
-    let explicit = catalog::create_tag(&g.state, "album", "Explicit").await?.id;
-    catalog::bulk_label(&g.state, &[photo_1, sam_photo], vec![explicit], None, false).await?;
-    let explicit_site = catalog::create_tag(&g.state, "site", "Explicit Site")
-        .await?
-        .id;
-    catalog::label(
-        &g.state,
-        catalog::Target::Album,
-        explicit,
-        catalog::Label {
-            person_id: None,
-            tag: None,
-            tag_id: Some(explicit_site),
-            remove: false,
-        },
-    )
-    .await?;
-
-    let holiday = catalog::create_tag(&g.state, "album", "Holiday").await?.id;
-    let site_x = catalog::create_tag(&g.state, "site", "Site X").await?.id;
-    let site_y = catalog::create_tag(&g.state, "site", "Site Y").await?.id;
-    let site_unused = catalog::create_tag(&g.state, "site", "Unused Site")
-        .await?
-        .id;
-    catalog::bulk_label(&g.state, &[photo_1], vec![holiday, site_x], None, false).await?;
-    catalog::bulk_label(&g.state, &[photo_2], vec![holiday, site_y], None, false).await?;
-
-    let overview = g.get("/api/albums?limit=100").await?;
-    let cards = overview["items"].as_array().expect("albums");
-    let standalone_card = cards
-        .iter()
-        .find(|album| album["id"] == json!(standalone))
-        .expect("standalone card");
-    assert!(standalone_card["site_id"].is_null());
-    assert!(standalone_card["site_name"].is_null());
-    assert_eq!(standalone_card["media_count"], 1);
-
-    let holiday_cards: Vec<&Value> = cards
-        .iter()
-        .filter(|album| album["id"] == json!(holiday))
-        .collect();
-    assert_eq!(holiday_cards.len(), 2);
-    assert!(holiday_cards.iter().any(|card| {
-        card["site_id"] == json!(site_x)
-            && card["site_name"] == "Site X"
-            && card["media_count"] == 1
-    }));
-    assert!(holiday_cards.iter().any(|card| {
-        card["site_id"] == json!(site_y)
-            && card["site_name"] == "Site Y"
-            && card["media_count"] == 1
-    }));
-    let explicit_card = cards
-        .iter()
-        .find(|album| album["id"] == json!(explicit))
-        .expect("explicit card");
-    assert_eq!(explicit_card["site_id"], json!(explicit_site));
-    assert_eq!(explicit_card["site_name"], "Explicit Site");
-    assert_eq!(explicit_card["media_count"], 2);
-
-    let person_albums = g
-        .get(&format!("/api/albums?person={person_ada}&limit=50"))
-        .await?;
-    let ada_holiday_cards: Vec<&Value> = person_albums["items"]
-        .as_array()
-        .expect("person albums")
-        .iter()
-        .filter(|album| album["id"] == json!(holiday))
-        .collect();
-    assert_eq!(ada_holiday_cards.len(), 2);
-    assert!(
-        ada_holiday_cards
-            .iter()
-            .any(|card| { card["site_id"] == json!(site_x) && card["name"] == "Holiday" })
-    );
-    assert!(
-        ada_holiday_cards
-            .iter()
-            .any(|card| { card["site_id"] == json!(site_y) && card["name"] == "Holiday" })
-    );
-
-    let directory = g.get("/api/tags?scope=person&q=Ada").await?;
-    let ada_entry = directory["items"]
-        .as_array()
-        .expect("directory")
-        .iter()
-        .find(|entry| entry["id"] == json!(person_ada))
-        .expect("Ada entry");
-    // Trip, Explicit, and Holiday each on Site X and Site Y, plus Explicit
-    // Site from the album's explicit site link.
-    assert_eq!(ada_entry["album_count"], 6);
-
-    let standalone_detail = g.get(&format!("/api/albums/{standalone}")).await?;
-    assert_eq!(standalone_detail["site_ids"], json!([]));
-    assert_eq!(standalone_detail["sites"], json!([]));
-    let standalone_media =
-        collect_media_ids(&g, &format!("/api/media?gallery={standalone}&limit=50")).await?;
-    assert_eq!(standalone_media, vec![loose_photo]);
-
-    let explicit_albums = g.get(&format!("/api/sites/{explicit_site}/albums")).await?;
-    let explicit_site_cards = explicit_albums["items"].as_array().expect("site albums");
-    assert_eq!(explicit_site_cards.len(), 1);
-    assert_eq!(explicit_site_cards[0]["id"], json!(explicit));
-    assert_eq!(explicit_site_cards[0]["media_count"], 2);
-    let mut explicit_media = collect_media_ids(
-        &g,
-        &format!("/api/media?gallery={explicit}&site={explicit_site}&limit=50"),
-    )
-    .await?;
-    explicit_media.sort();
-    let mut expected_explicit = vec![photo_1, sam_photo];
-    expected_explicit.sort();
-    assert_eq!(explicit_media, expected_explicit);
-
-    for (site, media_id) in [(site_x, photo_1), (site_y, photo_2)] {
-        let detail = g
-            .get(&format!("/api/sites/{site}/albums/{holiday}"))
-            .await?;
-        assert_eq!(detail["media_count"], 1);
-        let ids = collect_media_ids(
-            &g,
-            &format!("/api/media?gallery={holiday}&site={site}&limit=50"),
+        assert_eq!(result.status(), 400);
+    }
+    let result = g
+        .post(
+            "/api/media/labels",
+            json!({
+                "media_ids":[photo,other],"tag_ids":[b],"new_tag":"Should roll back"
+            }),
         )
         .await?;
-        assert_eq!(ids, vec![media_id]);
-    }
-
-    for path in [
-        format!("/api/media?gallery={explicit}"),
-        format!("/api/media?gallery={explicit}&site={site_unused}"),
-        format!("/api/media?gallery={holiday}"),
-    ] {
-        let response = g
-            .request(
-                Request::get(&path)
-                    .header("cookie", &g.cookie)
-                    .body(Body::empty())?,
-            )
-            .await?;
-        assert_eq!(response.status(), 404, "{path}");
-    }
-
-    let manual_album = catalog::create_tag(&g.state, "album", "Manual").await?.id;
-    catalog::bulk_label(&g.state, &[loose_photo], vec![manual_album], None, false).await?;
-    let manual_site = catalog::create_tag(&g.state, "site", "Manual Site")
-        .await?
-        .id;
-    catalog::label(
-        &g.state,
-        catalog::Target::Album,
-        manual_album,
-        catalog::Label {
-            person_id: None,
-            tag: None,
-            tag_id: Some(manual_site),
-            remove: false,
-        },
-    )
-    .await?;
-    let manual_person = catalog::create_person(&g.state, "Manual Person").await?.id;
-    catalog::label(
-        &g.state,
-        catalog::Target::Album,
-        manual_album,
-        catalog::Label {
-            person_id: Some(manual_person),
-            tag: None,
-            tag_id: None,
-            remove: false,
-        },
-    )
-    .await?;
-    let manual_person_albums = g
-        .get(&format!("/api/albums?person={manual_person}&limit=50"))
+    assert_eq!(result.status(), 400);
+    assert_eq!(
+        g.get("/api/options?q=Should%20roll%20back").await?["tags"],
+        json!([])
+    );
+    assert_eq!(g.get(&format!("/api/sites/{a}")).await?["album_count"], 1);
+    let result = g
+        .post(
+            &format!("/api/asset/{photo}/label"),
+            json!({"tag_id":a,"remove":true}),
+        )
         .await?;
-    let manual_cards = manual_person_albums["items"]
-        .as_array()
-        .expect("manual person albums");
-    assert_eq!(manual_cards.len(), 1);
-    assert_eq!(manual_cards[0]["id"], json!(manual_album));
-    assert_eq!(manual_cards[0]["site_id"], json!(manual_site));
-    assert_eq!(manual_cards[0]["site_name"], "Manual Site");
-    assert_eq!(manual_cards[0]["media_count"], 1);
+    assert_eq!(result.status(), 400);
+    catalog::bulk_label(&g.state, &[photo], vec![album, a], None, true).await?;
+    assert_eq!(g.get(&format!("/api/sites/{a}")).await?["album_count"], 0);
+    catalog::bulk_label(&g.state, &[photo], vec![unscoped], None, false).await?;
+    Ok(())
+}
+
+#[sqlx::test]
+async fn concrete_site_album_counts_and_order_follow_actual_memberships(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let site = catalog::create_tag(&g.state, "site", "Site").await?.id;
+    let one = g.id("2.jpg").await?;
+    let two = g.id("10.jpg").await?;
+    let album = scoped_album(&g, "Gallery", site, &[one, two]).await?;
+    let path = format!("/api/media?gallery={album}&site={site}&limit=1");
+    assert_eq!(collect_media_ids(&g, &path).await?, vec![one, two]);
+    tag_media::move_item_site(&g.state, site, album, two, -1).await?;
+    assert_eq!(collect_media_ids(&g, &path).await?, vec![two, one]);
+    tag_media::reset_order_site(&g.state, site, album).await?;
+    assert_eq!(collect_media_ids(&g, &path).await?, vec![one, two]);
+    assert!(tag_media::site_cover_contains_media(&g.state, site, album, one).await?);
+    assert!(
+        !tag_media::site_cover_contains_media(&g.state, site, album, g.id("50%_off.jpg").await?)
+            .await?
+    );
+    assert!(
+        tag_media::site_automatic_cover(&g.state, site, album)
+            .await?
+            .is_some()
+    );
+    let bytes = [0xff, 0xd8, 0xff, 0xd9];
+    tag_media::save_site_cover(&g.state, site, album, &bytes, Some(one), None).await?;
+    assert_eq!(
+        tag_media::site_stored_cover(&g.state, site, album)
+            .await?
+            .expect("cover")
+            .image,
+        Some(bytes.to_vec())
+    );
+    tag_media::reset_site_cover(&g.state, site, album).await?;
+    assert!(
+        tag_media::site_stored_cover(&g.state, site, album)
+            .await?
+            .is_none()
+    );
+    assert!(
+        crate::media::warm_album(&g.state, album, Some(site))
+            .await?
+            .is_some()
+    );
+    for id in [one, two] {
+        sqlx::query("UPDATE media SET available=false WHERE id=$1")
+            .bind(id)
+            .execute(&g.state.db)
+            .await?;
+    }
+    assert_eq!(
+        g.get(&format!("/api/sites/{site}")).await?["album_count"],
+        0
+    );
+    assert_eq!(
+        g.get(&format!("/api/sites/{site}/albums")).await?["items"],
+        json!([])
+    );
+    sqlx::query("UPDATE media SET available=true WHERE id=$1")
+        .bind(one)
+        .execute(&g.state.db)
+        .await?;
+    assert_eq!(
+        g.get(&format!("/api/sites/{site}")).await?["album_count"],
+        1
+    );
+    assert_eq!(
+        g.get(&format!("/api/sites/{site}/albums/{album}")).await?["media_count"],
+        1
+    );
     Ok(())
 }

@@ -143,3 +143,15 @@ return {
 ```
 
 The indexer limits script size, interpreter memory, and instructions. A script error fails the scan before missing-file reconciliation and is never treated as an empty result. Completed batches remain in the catalog. Keep rules deterministic. If plugin contents or order change before an interrupted scan resumes, it fails with a message to start a new scan.
+
+
+### Site and album identity
+
+A media item may have one Site tag or no Site tag. Returning two different
+Site tags for a file is an import error. Album tags are resolved within the
+media's Site (or the standalone scope). The same album name at two sites
+creates two independent album IDs. Folder-derived fallback albums also follow
+this rule. Tagging a photo with a person includes its albums in that person's
+gallery without assigning the person tag to the albums themselves.
+Existing paths retain their existing assignments until explicitly edited or
+the catalog is rebuilt.

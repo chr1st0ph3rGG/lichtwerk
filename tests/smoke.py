@@ -82,10 +82,10 @@ scan = call("/api/scan", {})
 until("/api/status", lambda data: data.get("id") == scan["id"] and data.get("state") == "done")
 assert all(tag["id"] != album["id"] for tag in call(album_asset)["tags"])
 # Restore the album assignment for the remaining smoke and browser checks.
-call(album_asset, {"tag_id": album["id"]})
 site = call("/api/tags", {"name": "site::Studio site"})
 assert site["namespace"] == "site"
 call(f"/api/album/{album['id']}/label", {"tag_id": site["id"]})
+call(bulk, {"media_ids": [ids["album.jpg"]], "tag_ids": [site["id"], album["id"]]})
 empty_site = call("/api/tags", {"name": "site::Empty site"})
 assert empty_site["namespace"] == "site"
 sites = {entry["name"]: entry for entry in call("/api/sites")["items"]}
@@ -169,6 +169,13 @@ if fixture := os.environ.get("TEST_FIXTURE"):
     shutil.copyfile(original, duplicate_album / "001.jpg")
     scan = call("/api/scan", {})
     until("/api/status", lambda data: data.get("id") == scan["id"] and data.get("state") == "done")
+    # New paths without a Lua Site are correctly imported as standalone.
+    # Explicitly move these three new photos into the existing scoped album.
+    unscoped = next(entry for entry in call("/api/albums")["items"]
+                    if entry["source_path"] == "Person A/Studio" and entry["site_id"] is None)
+    new_photos = [item["id"] for item in call(f"/api/media?gallery={unscoped['id']}")["items"]]
+    call(bulk, {"media_ids": new_photos, "tag_ids": [unscoped["id"]], "remove": True})
+    call(bulk, {"media_ids": new_photos, "tag_ids": [site["id"], album["id"]]})
     studio_albums = [entry for entry in call("/api/albums")["items"] if entry["name"] == "Studio"]
     assert {entry["source_path"] for entry in studio_albums} == {"Person A/Studio", "Person B/Studio"}
     assert len({entry["id"] for entry in studio_albums}) == 2

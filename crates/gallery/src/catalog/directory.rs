@@ -1,7 +1,4 @@
-use super::{
-    ALBUM_CARD_COUNT, Cursor, Filter, Page, PageError, Sort, pattern, push_album_cards,
-    push_logical_albums,
-};
+use super::{ALBUM_CARD_COUNT, Cursor, Filter, Page, PageError, Sort, pattern, push_album_cards};
 use crate::State;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder};
@@ -36,77 +33,43 @@ pub struct Options {
     tags: Vec<Term>,
 }
 
-/// Adds the CTEs that count a person's logical album cards for the persons on
-/// the current `page`. Counting all page persons in one set-based pass avoids
-/// running a correlated per-person scan over the media catalog.
+/// Read each page person's available media once. Derive albums through
+/// photo membership and union independent album labels by real album ID.
 fn push_person_count_ctes(builder: &mut QueryBuilder<'_, Postgres>) {
     builder.push(
-        ", album_tags AS MATERIALIZED (
-           SELECT id FROM tags WHERE namespace='album'
-         ), site_tags AS MATERIALIZED (
-           SELECT id FROM tags WHERE namespace='site'
-         ), albums_with_images AS MATERIALIZED (
-           SELECT DISTINCT mt.tag_id AS album_id
-           FROM media_tags mt
-           JOIN album_tags at ON at.id=mt.tag_id
-           JOIN media m ON m.id=mt.media_id AND m.available AND m.kind='image'
-         ), person_media AS MATERIALIZED (
-           SELECT pt.tag_id AS person_id, pt.media_id
+        ", person_media AS MATERIALIZED (
+           SELECT pt.tag_id AS person_id, pt.media_id, m.kind
            FROM page p
-           JOIN media_tags pt ON pt.tag_id=p.id
-           JOIN media m ON m.id=pt.media_id AND m.available AND m.kind='image'
+           JOIN media_tags pt ON pt.tag_id=p.id AND pt.tag_namespace='person'
+           JOIN media m ON m.id=pt.media_id AND m.available
            WHERE p.namespace='person'
+         ), person_media_counts AS (
+           SELECT person_id AS tag_id,
+                  count(*) FILTER (WHERE kind='video') AS videos,
+                  count(*) FILTER (WHERE kind='image') AS images
+           FROM person_media GROUP BY person_id
+         ), explicit_albums AS (
+           SELECT l.tag_id AS person_id,l.owner_tag_id AS album_id
+           FROM page p JOIN tag_links l ON l.tag_id=p.id
+           WHERE p.namespace='person' AND l.owner_namespace='album'
+           UNION
+           SELECT l.owner_tag_id,l.tag_id
+           FROM page p JOIN tag_links l ON l.owner_tag_id=p.id
+           WHERE p.namespace='person' AND l.tag_namespace='album'
          ), person_albums AS (
-           SELECT DISTINCT pm.person_id, mt.tag_id AS album_id
+           SELECT pm.person_id, mt.tag_id AS album_id
            FROM person_media pm
-           JOIN media_tags mt ON mt.media_id=pm.media_id
-           JOIN albums_with_images ai ON ai.album_id=mt.tag_id
+           JOIN media_tags mt ON mt.media_id=pm.media_id AND mt.tag_namespace='album'
+           WHERE pm.kind='image'
            UNION
-           SELECT DISTINCT l.owner_tag_id, l.tag_id
-           FROM tag_links l
-           JOIN page p ON p.id=l.owner_tag_id AND p.namespace='person'
-           JOIN albums_with_images ai ON ai.album_id=l.tag_id
-         ), manual_albums AS (
-           SELECT DISTINCT ml.tag_id AS person_id, ml.owner_tag_id AS album_id
-           FROM tag_links ml
-           JOIN page p ON p.id=ml.tag_id AND p.namespace='person'
-           JOIN albums_with_images ai ON ai.album_id=ml.owner_tag_id
-           WHERE NOT ml.imported
-         ), explicit_site_albums AS (
-           SELECT l.owner_tag_id AS album_id, l.tag_id AS site_id
-           FROM tag_links l
-           JOIN site_tags st ON st.id=l.tag_id
-           JOIN album_tags at ON at.id=l.owner_tag_id
-         ), person_cards AS (
-           SELECT pm.person_id, st.tag_id AS site_id, at.tag_id AS album_id
-           FROM person_media pm
-           JOIN media_tags at ON at.media_id=pm.media_id
-           JOIN album_tags ai ON ai.id=at.tag_id
-           JOIN media_tags st ON st.media_id=pm.media_id
-           JOIN site_tags si ON si.id=st.tag_id
-           UNION
-           SELECT pa.person_id, esa.site_id, pa.album_id
-           FROM person_albums pa
-           JOIN explicit_site_albums esa ON esa.album_id=pa.album_id
-           UNION
-           SELECT ma.person_id, sc.site_id, sc.album_id
-           FROM manual_albums ma
-           JOIN site_album_counts sc ON sc.album_id=ma.album_id
-           WHERE sc.media_count>0
-           UNION
-           SELECT ma.person_id, esa.site_id, ma.album_id
-           FROM manual_albums ma
-           JOIN explicit_site_albums esa ON esa.album_id=ma.album_id
-           UNION
-           SELECT pa.person_id, NULL::bigint, pa.album_id
-           FROM person_albums pa
-           WHERE NOT EXISTS (
-             SELECT 1 FROM logical_albums la WHERE la.album_id=pa.album_id
+           SELECT ea.person_id,ea.album_id FROM explicit_albums ea
+           WHERE EXISTS (
+             SELECT 1 FROM media_tags r JOIN media m ON m.id=r.media_id
+             WHERE r.tag_id=ea.album_id AND m.available AND m.kind='image'
            )
          ), person_album_counts AS (
-           SELECT person_id, count(*)::bigint AS album_count
-           FROM person_cards
-           GROUP BY person_id
+           SELECT person_id,count(*)::bigint AS album_count
+           FROM person_albums GROUP BY person_id
          )",
     );
 }
@@ -211,20 +174,10 @@ pub async fn directory(
         .push_bind(i64::from(limit + 1))
         .push(")");
     let include_people = include_tags;
-    if include_people {
-        push_person_count_ctes(&mut builder);
-    }
+    push_person_count_ctes(&mut builder);
     builder
         .push(
-            ", person_media_counts AS (
-           SELECT r.tag_id,
-                  count(*) FILTER (WHERE m.kind='video') AS videos,
-                  count(*) FILTER (WHERE m.kind='image') AS images
-           FROM page p JOIN media_tags r ON r.tag_id=p.id
-           JOIN media m ON m.id=r.media_id
-           WHERE p.namespace='person' AND m.available
-           GROUP BY r.tag_id
-         ) SELECT c.id,c.site_id,c.site_name,c.name,c.namespace,c.description,c.source_path,
+            " SELECT c.id,c.site_id,c.site_name,c.name,c.namespace,c.description,c.source_path,
                   c.manual_order,
                   CASE WHEN c.is_album THEN ",
         )
@@ -283,10 +236,8 @@ async fn directory_tags(
     limit: u32,
     sort: Sort,
 ) -> Result<Page<DirectoryEntry>, PageError> {
-    let mut builder = QueryBuilder::new("WITH ");
-    push_logical_albums(&mut builder);
-    builder.push(
-        ", page AS (
+    let mut builder = QueryBuilder::new(
+        "WITH page AS (
            SELECT id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order FROM tags WHERE true",
     );
     match filter.scope.as_deref() {
@@ -369,21 +320,10 @@ async fn directory_tags(
             filter.namespace.as_deref(),
             None | Some("") | Some("person")
         );
-    if include_people {
-        push_person_count_ctes(&mut builder);
-    }
+    push_person_count_ctes(&mut builder);
     builder.push(
-        ", person_media_counts AS (
-               SELECT r.tag_id,
-                      count(*) FILTER (WHERE m.kind='video') AS videos,
-                      count(*) FILTER (WHERE m.kind='image') AS images
-               FROM page p JOIN media_tags r ON r.tag_id=p.id
-               JOIN media m ON m.id=r.media_id
-               WHERE p.namespace='person' AND m.available
-               GROUP BY r.tag_id
-             ) SELECT c.id,NULL::bigint AS site_id,NULL::text AS site_name,c.name,c.namespace,
-                      c.description,c.source_path,c.manual_order,NULL::bigint AS media_count,
-                      ",
+        " SELECT c.id,NULL::bigint AS site_id,NULL::text AS site_name,c.name,c.namespace,
+                 c.description,c.source_path,c.manual_order,NULL::bigint AS media_count, ",
     );
     if include_people {
         builder.push(
@@ -481,17 +421,24 @@ pub(super) async fn upsert_tag(
     namespace: &str,
     name: &str,
 ) -> sqlx::Result<Term> {
-    // The no-op update lets RETURNING return existing tags; it rewrites the row
-    // on every upsert, which is acceptable for the small tags table.
-    sqlx::query_as!(
-        Term,
-        "INSERT INTO tags(namespace,name,tag_key) VALUES($1,$2,$3)
-         ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key
+    upsert_scoped_tag(connection, namespace, name, None).await
+}
+
+pub(super) async fn upsert_scoped_tag(
+    connection: &mut PgConnection,
+    namespace: &str,
+    name: &str,
+    site: Option<i64>,
+) -> sqlx::Result<Term> {
+    sqlx::query_as(
+        "INSERT INTO tags(namespace,name,tag_key,site_id) VALUES($1,$2,$3,$4)
+         ON CONFLICT(namespace,site_id,tag_key) DO UPDATE SET tag_key=excluded.tag_key
          RETURNING id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order",
-        namespace,
-        name,
-        format!("name:{}", name.to_lowercase())
     )
+    .bind(namespace)
+    .bind(name)
+    .bind(format!("name:{}", name.to_lowercase()))
+    .bind(site)
     .fetch_one(connection)
     .await
 }
