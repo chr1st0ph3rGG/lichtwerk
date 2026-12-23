@@ -110,7 +110,7 @@ Open `web/coverage/index.html` for the local HTML report. GitHub Actions posts t
 
 Set `HARNESS_PROFILE=scale` before running `bash tests/harness.sh`. It creates a new database, applies the migrations through the web service, and seeds two million rows before sending authenticated HTTP requests. Set `HARNESS_SCALE_ROWS=100000` for a smaller rehearsal of the seed and query paths. It leaves the scanner and worker stopped. The seed changes table persistence and builds indexes, so it belongs in the disposable cluster created by the script.
 
-Keep the run directory if the benchmark fails. Compare the median and p95 in `scale.log` and record hardware, PostgreSQL version, Rust build profile, and dataset size. The benchmark measures catalog requests, including the Sites directory and site album listing. Real library scan throughput and preview I/O need a separate measurement.
+Keep the run directory if the benchmark fails. Compare the median and p95 in `scale.log` and record hardware, PostgreSQL version, Rust build profile, and dataset size. The benchmark measures catalog requests, including the Sites directory, site album listing, and People directory. Real library scan throughput and preview I/O need a separate measurement.
 
 ## Docker and Compose checks
 

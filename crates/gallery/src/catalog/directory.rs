@@ -4,7 +4,7 @@ use super::{
 };
 use crate::State;
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, PgConnection, QueryBuilder};
+use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder};
 
 #[derive(Serialize, Deserialize, FromRow)]
 pub struct Term {
@@ -36,73 +36,80 @@ pub struct Options {
     tags: Vec<Term>,
 }
 
-/// Correlated count of the logical album cards a person has: distinct
-/// `(site_id, album_id)` combinations resolved from the person's own media
-/// and applicable explicit relationships, plus standalone site-less albums.
-const PERSON_ALBUM_COUNT: &str = "(
-  SELECT count(*) FROM (
-    SELECT s.id AS site_id, a.id AS album_id
-    FROM media m
-    JOIN media_tags pt ON pt.media_id=m.id AND pt.tag_id=c.id
-    JOIN media_tags at ON at.media_id=m.id
-    JOIN tags a ON a.id=at.tag_id AND a.namespace='album'
-    JOIN media_tags st ON st.media_id=m.id
-    JOIN tags s ON s.id=st.tag_id AND s.namespace='site'
-    WHERE m.available AND m.kind='image'
-    UNION
-    SELECT l.tag_id AS site_id, a.id AS album_id
-    FROM tag_links l
-    JOIN tags s ON s.id=l.tag_id AND s.namespace='site'
-    JOIN tags a ON a.id=l.owner_tag_id AND a.namespace='album'
-    WHERE EXISTS (
-      SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
-      WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'
-    ) AND (
-      EXISTS (SELECT 1 FROM tag_links pl WHERE pl.owner_tag_id=a.id AND pl.tag_id=c.id)
-      OR EXISTS (
-        SELECT 1 FROM media_tags pt
-        JOIN media pm2 ON pm2.id=pt.media_id AND pm2.available AND pm2.kind='image'
-        JOIN media_tags at ON at.media_id=pm2.id AND at.tag_id=a.id
-        WHERE pt.tag_id=c.id
-      )
-    )
-    UNION
-    SELECT sc.site_id, sc.album_id
-    FROM tag_links ml
-    JOIN tags a ON a.id=ml.owner_tag_id AND a.namespace='album'
-    JOIN site_album_counts sc ON sc.album_id=a.id
-    WHERE ml.tag_id=c.id AND NOT ml.imported AND sc.media_count>0
-    UNION
-    SELECT l2.tag_id AS site_id, ml.owner_tag_id AS album_id
-    FROM tag_links ml
-    JOIN tags a ON a.id=ml.owner_tag_id AND a.namespace='album'
-    JOIN tag_links l2 ON l2.owner_tag_id=a.id
-    JOIN tags s ON s.id=l2.tag_id AND s.namespace='site'
-    WHERE ml.tag_id=c.id AND NOT ml.imported
-      AND EXISTS (
-        SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
-        WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'
-      )
-    UNION
-    SELECT NULL::bigint AS site_id, a.id AS album_id
-    FROM tags a
-    WHERE a.namespace='album'
-      AND EXISTS (
-        SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
-        WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'
-      )
-      AND NOT EXISTS (SELECT 1 FROM logical_albums la WHERE la.album_id=a.id)
-      AND (
-        EXISTS (SELECT 1 FROM tag_links pl WHERE pl.owner_tag_id=a.id AND pl.tag_id=c.id)
-        OR EXISTS (
-          SELECT 1 FROM media_tags pt
-          JOIN media pm2 ON pm2.id=pt.media_id AND pm2.available AND pm2.kind='image'
-          JOIN media_tags at ON at.media_id=pm2.id AND at.tag_id=a.id
-          WHERE pt.tag_id=c.id
-        )
-      )
-  ) cards
-)";
+/// Adds the CTEs that count a person's logical album cards for the persons on
+/// the current `page`. Counting all page persons in one set-based pass avoids
+/// running a correlated per-person scan over the media catalog.
+fn push_person_count_ctes(builder: &mut QueryBuilder<'_, Postgres>) {
+    builder.push(
+        ", album_tags AS MATERIALIZED (
+           SELECT id FROM tags WHERE namespace='album'
+         ), site_tags AS MATERIALIZED (
+           SELECT id FROM tags WHERE namespace='site'
+         ), albums_with_images AS MATERIALIZED (
+           SELECT DISTINCT mt.tag_id AS album_id
+           FROM media_tags mt
+           JOIN album_tags at ON at.id=mt.tag_id
+           JOIN media m ON m.id=mt.media_id AND m.available AND m.kind='image'
+         ), person_media AS MATERIALIZED (
+           SELECT pt.tag_id AS person_id, pt.media_id
+           FROM page p
+           JOIN media_tags pt ON pt.tag_id=p.id
+           JOIN media m ON m.id=pt.media_id AND m.available AND m.kind='image'
+           WHERE p.namespace='person'
+         ), person_albums AS (
+           SELECT DISTINCT pm.person_id, mt.tag_id AS album_id
+           FROM person_media pm
+           JOIN media_tags mt ON mt.media_id=pm.media_id
+           JOIN albums_with_images ai ON ai.album_id=mt.tag_id
+           UNION
+           SELECT DISTINCT l.owner_tag_id, l.tag_id
+           FROM tag_links l
+           JOIN page p ON p.id=l.owner_tag_id AND p.namespace='person'
+           JOIN albums_with_images ai ON ai.album_id=l.tag_id
+         ), manual_albums AS (
+           SELECT DISTINCT ml.tag_id AS person_id, ml.owner_tag_id AS album_id
+           FROM tag_links ml
+           JOIN page p ON p.id=ml.tag_id AND p.namespace='person'
+           JOIN albums_with_images ai ON ai.album_id=ml.owner_tag_id
+           WHERE NOT ml.imported
+         ), explicit_site_albums AS (
+           SELECT l.owner_tag_id AS album_id, l.tag_id AS site_id
+           FROM tag_links l
+           JOIN site_tags st ON st.id=l.tag_id
+           JOIN album_tags at ON at.id=l.owner_tag_id
+         ), person_cards AS (
+           SELECT pm.person_id, st.tag_id AS site_id, at.tag_id AS album_id
+           FROM person_media pm
+           JOIN media_tags at ON at.media_id=pm.media_id
+           JOIN album_tags ai ON ai.id=at.tag_id
+           JOIN media_tags st ON st.media_id=pm.media_id
+           JOIN site_tags si ON si.id=st.tag_id
+           UNION
+           SELECT pa.person_id, esa.site_id, pa.album_id
+           FROM person_albums pa
+           JOIN explicit_site_albums esa ON esa.album_id=pa.album_id
+           UNION
+           SELECT ma.person_id, sc.site_id, sc.album_id
+           FROM manual_albums ma
+           JOIN site_album_counts sc ON sc.album_id=ma.album_id
+           WHERE sc.media_count>0
+           UNION
+           SELECT ma.person_id, esa.site_id, ma.album_id
+           FROM manual_albums ma
+           JOIN explicit_site_albums esa ON esa.album_id=ma.album_id
+           UNION
+           SELECT pa.person_id, NULL::bigint, pa.album_id
+           FROM person_albums pa
+           WHERE NOT EXISTS (
+             SELECT 1 FROM logical_albums la WHERE la.album_id=pa.album_id
+           )
+         ), person_album_counts AS (
+           SELECT person_id, count(*)::bigint AS album_count
+           FROM person_cards
+           GROUP BY person_id
+         )",
+    );
+}
 
 pub async fn directory(
     state: &State,
@@ -202,8 +209,14 @@ pub async fn directory(
     builder
         .push(" LIMIT ")
         .push_bind(i64::from(limit + 1))
+        .push(")");
+    let include_people = include_tags;
+    if include_people {
+        push_person_count_ctes(&mut builder);
+    }
+    builder
         .push(
-            "), person_media_counts AS (
+            ", person_media_counts AS (
            SELECT r.tag_id,
                   count(*) FILTER (WHERE m.kind='video') AS videos,
                   count(*) FILTER (WHERE m.kind='image') AS images
@@ -215,18 +228,25 @@ pub async fn directory(
                   c.manual_order,
                   CASE WHEN c.is_album THEN ",
         )
-        .push(ALBUM_CARD_COUNT)
-        .push(
+        .push(ALBUM_CARD_COUNT);
+    if include_people {
+        builder.push(
             " END AS media_count,
-                  CASE WHEN c.namespace='person' THEN ",
-        )
-        .push(PERSON_ALBUM_COUNT)
-        .push(
-            " END AS album_count,
+                  CASE WHEN c.namespace='person' THEN COALESCE(pac.album_count,0) END AS album_count,
+                  CASE WHEN c.namespace='person' THEN COALESCE(pmc.videos,0) END AS video_count,
+                  CASE WHEN c.namespace='person' THEN COALESCE(pmc.images,0) END AS image_count
+           FROM page c LEFT JOIN person_media_counts pmc ON pmc.tag_id=c.id
+           LEFT JOIN person_album_counts pac ON pac.person_id=c.id",
+        );
+    } else {
+        builder.push(
+            " END AS media_count,
+                  NULL::bigint AS album_count,
                   CASE WHEN c.namespace='person' THEN COALESCE(pmc.videos,0) END AS video_count,
                   CASE WHEN c.namespace='person' THEN COALESCE(pmc.images,0) END AS image_count
            FROM page c LEFT JOIN person_media_counts pmc ON pmc.tag_id=c.id",
         );
+    }
     let outer_sort = match filter.sort {
         None => "c.name",
         Some(_) => "lower(c.name)",
@@ -339,10 +359,20 @@ async fn directory_tags(
     } else {
         sort.order(&mut builder, &["id"]);
     }
-    builder.push(" LIMIT ").push_bind(i64::from(limit + 1));
     builder
-        .push(
-            "), person_media_counts AS (
+        .push(" LIMIT ")
+        .push_bind(i64::from(limit + 1))
+        .push(")");
+    let include_people = matches!(filter.scope.as_deref(), None | Some("") | Some("person"))
+        && matches!(
+            filter.namespace.as_deref(),
+            None | Some("") | Some("person")
+        );
+    if include_people {
+        push_person_count_ctes(&mut builder);
+    }
+    builder.push(
+        ", person_media_counts AS (
                SELECT r.tag_id,
                       count(*) FILTER (WHERE m.kind='video') AS videos,
                       count(*) FILTER (WHERE m.kind='image') AS images
@@ -352,15 +382,24 @@ async fn directory_tags(
                GROUP BY r.tag_id
              ) SELECT c.id,NULL::bigint AS site_id,NULL::text AS site_name,c.name,c.namespace,
                       c.description,c.source_path,c.manual_order,NULL::bigint AS media_count,
-                      CASE WHEN c.namespace='person' THEN ",
-        )
-        .push(PERSON_ALBUM_COUNT)
-        .push(
-            " END AS album_count,
+                      ",
+    );
+    if include_people {
+        builder.push(
+            "CASE WHEN c.namespace='person' THEN COALESCE(pac.album_count,0) END AS album_count,
+                      CASE WHEN c.namespace='person' THEN COALESCE(pmc.videos,0) END AS video_count,
+                      CASE WHEN c.namespace='person' THEN COALESCE(pmc.images,0) END AS image_count
+               FROM page c LEFT JOIN person_media_counts pmc ON pmc.tag_id=c.id
+               LEFT JOIN person_album_counts pac ON pac.person_id=c.id",
+        );
+    } else {
+        builder.push(
+            "NULL::bigint AS album_count,
                       CASE WHEN c.namespace='person' THEN COALESCE(pmc.videos,0) END AS video_count,
                       CASE WHEN c.namespace='person' THEN COALESCE(pmc.images,0) END AS image_count
                FROM page c LEFT JOIN person_media_counts pmc ON pmc.tag_id=c.id",
         );
+    }
     if sort.by_name() {
         let name_order = if filter.sort.is_none() {
             "c.name"
