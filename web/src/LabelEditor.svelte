@@ -2,12 +2,13 @@
   import { tick } from 'svelte';
   import { text, format } from './i18n.js';
   import { api } from './api.svelte.js';
+  import { openDirectoryTag } from './router.svelte.js';
   import { tagStore, refreshOptions } from './tagStore.svelte.js';
   import TagLabel from './TagLabel.svelte';
   import { tagNamespaces, tagTone } from './tagAppearance.js';
   import { splitTagInput, suggestTags, validNamespace, validTagInput } from './tagInput.js';
   import { Plus, X } from 'lucide-svelte';
-  let { target, id, onopen } = $props();
+  let { target, id } = $props();
   const PAGE_SIZE = 30;
   let labels = $state(null);
   let tag = $state('');
@@ -288,7 +289,7 @@
           data-tag-tone={tagTone(entry.namespace)}
           title={entry.imported ? text.importFolder : entry.inferred ? text.importedPerson : undefined}
         >
-          <button class="chip-link" onclick={() => onopen?.(entry)}><TagLabel tag={entry} /></button>
+          <button class="chip-link" onclick={() => openDirectoryTag(entry)}><TagLabel tag={entry} /></button>
           {#if !entry.inferred && (target === 'asset' || !entry.imported)}
             <button
               disabled={busy}

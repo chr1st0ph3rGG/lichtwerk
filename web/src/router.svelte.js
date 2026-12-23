@@ -2,6 +2,10 @@
 // view (page, opened album, person, or tag) and for the gallery filters, so a
 // reload restores the view, the browser buttons work, and views can be shared.
 // The Rust service answers every application path with index.html.
+import { profileView, resetProfileView } from './profileView.svelte.js';
+import { peopleDirectory, resetPeopleDirectory } from './peopleDirectory.svelte.js';
+import { remember } from './tagStore.svelte.js';
+
 const pages = ['media', 'albums', 'people', 'tags', 'import'];
 
 function id(value) {
@@ -64,4 +68,62 @@ export function patch(changes) {
   }
   const query = params.toString();
   navigate(location.pathname + (query ? '?' + query : ''), { replace: true });
+}
+
+function go(path, tag) {
+  if (tag) remember(tag);
+  navigate(path);
+  window.scrollTo(0, 0);
+}
+
+export function goToParent() {
+  if (route.album !== null) {
+    const returnUrl = route.person !== null && profileView.person === route.person ? profileView.url : '';
+    go(returnUrl || (route.person !== null ? pagePath({ page: 'people', id: route.person }) : '/albums'));
+  } else if (route.tag !== null) go('/tags');
+  else if (route.person !== null) go('/people');
+  else window.scrollTo(0, 0);
+}
+
+export function openPage(destination) {
+  // Returning to All people from a profile keeps the saved directory state;
+  // every other page navigation starts the people directory fresh.
+  if (!(route.page === 'people' && destination === 'people')) resetPeopleDirectory();
+  resetProfileView();
+  go('/' + destination);
+}
+
+export function openProfile(person) {
+  remember(person);
+  resetProfileView();
+  if (route.page === 'people' && route.person === null) peopleDirectory.scroll = window.scrollY;
+  else resetPeopleDirectory();
+  go(pagePath({ page: 'people', id: person.id }));
+}
+
+export function openAlbum(item, rememberProfile = null) {
+  remember(item);
+  if (route.page === 'people' && route.person !== null && route.album === null) {
+    rememberProfile?.(location.pathname + location.search, window.scrollY);
+  } else resetProfileView();
+  go(
+    route.page === 'albums'
+      ? pagePath({ page: 'albums', id: item.id })
+      : pagePath({ page: 'people', id: route.person, album: item.id })
+  );
+}
+
+export function openTags(tag) {
+  remember(tag);
+  resetProfileView();
+  go(pagePath({ page: 'tags', id: tag.id }));
+}
+
+export function openDirectoryTag(tag) {
+  if (tag.namespace === 'person') openProfile(tag);
+  else if (tag.namespace === 'album') {
+    remember(tag);
+    resetProfileView();
+    go(pagePath({ page: 'albums', id: tag.id }));
+  } else openTags(tag);
 }

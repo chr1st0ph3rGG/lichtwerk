@@ -22,12 +22,12 @@
     X
   } from 'lucide-svelte';
   import { api, session } from './api.svelte.js';
-  import { peopleDirectory, resetPeopleDirectory } from './peopleDirectory.svelte.js';
-  import { profileView, resetProfileView } from './profileView.svelte.js';
+  import { resetPeopleDirectory } from './peopleDirectory.svelte.js';
+  import { resetProfileView } from './profileView.svelte.js';
   import { createGallery } from './gallery.svelte.js';
   import { createScanMonitor } from './scan.svelte.js';
   import { createSelection } from './selection.svelte.js';
-  import { route, navigate, pagePath, patch } from './router.svelte.js';
+  import { route, patch, goToParent, openPage, openAlbum, openTags, openDirectoryTag } from './router.svelte.js';
   import { tagStore, refreshOptions, remember, bumpCover, startTagStore } from './tagStore.svelte.js';
   import GalleryGrid from './GalleryGrid.svelte';
   import AlbumTags from './AlbumTags.svelte';
@@ -157,15 +157,6 @@
   );
   const displayedOptions = $derived(filterOptions ?? options);
 
-  function goToParent() {
-    if (route.album !== null) {
-      const returnUrl = route.person !== null && profileView.person === route.person ? profileView.url : '';
-      navigate(returnUrl || (route.person !== null ? pagePath({ page: 'people', id: route.person }) : '/albums'));
-    } else if (route.tag !== null) navigate('/tags');
-    else if (route.person !== null) navigate('/people');
-    window.scrollTo(0, 0);
-  }
-
   onMount(() => {
     api('/session')
       .then((result) => {
@@ -216,6 +207,8 @@
     reordering = false;
     filterSearch = '';
     overlay = null;
+    mobileMenu = false;
+    error = '';
   });
 
   $effect(() => {
@@ -256,19 +249,6 @@
     };
   });
 
-  function openPage(destination) {
-    const refreshImport = destination === 'import' && page === 'import';
-    // Returning to All people from a profile keeps the saved directory state;
-    // every other page navigation starts the people directory fresh.
-    if (!(page === 'people' && destination === 'people')) resetPeopleDirectory();
-    resetProfileView();
-    navigate('/' + destination);
-    mobileMenu = false;
-    error = '';
-    if (refreshImport) monitor.refresh();
-    window.scrollTo(0, 0);
-  }
-
   function resetFilters() {
     patch({ kind: null, q: null, tags: null, person: null });
   }
@@ -300,30 +280,9 @@
     refreshOptions().catch((cause) => (error = cause.message));
   }
 
-  function openProfile(person) {
-    remember(person);
-    resetProfileView();
-    if (route.page === 'people' && route.person === null) peopleDirectory.scroll = window.scrollY;
-    else resetPeopleDirectory();
-    navigate(pagePath({ page: 'people', id: person.id }));
-    window.scrollTo(0, 0);
-  }
-
   function open(item) {
-    if (albumMode && !item.video) {
-      remember(item);
-      if (page === 'people' && route.person !== null && route.album === null) {
-        gallery.rememberProfile(location.pathname + location.search, window.scrollY);
-      } else resetProfileView();
-      navigate(
-        page === 'albums'
-          ? pagePath({ page: 'albums', id: item.id })
-          : pagePath({ page: 'people', id: route.person, album: item.id })
-      );
-      window.scrollTo(0, 0);
-    } else {
-      showAsset(item.video ?? item);
-    }
+    if (albumMode && !item.video) openAlbum(item, gallery.rememberProfile);
+    else showAsset(item.video ?? item);
   }
 
   function showAsset(item) {
@@ -345,23 +304,6 @@
     }
     const item = viewerItems[index];
     if (item) showAsset(item.video ?? item);
-  }
-
-  function openTags(tag) {
-    remember(tag);
-    resetProfileView();
-    navigate(pagePath({ page: 'tags', id: tag.id }));
-    window.scrollTo(0, 0);
-  }
-
-  function openDirectoryTag(tag) {
-    if (tag.namespace === 'person') openProfile(tag);
-    else if (tag.namespace === 'album') {
-      remember(tag);
-      resetProfileView();
-      navigate(pagePath({ page: 'albums', id: tag.id }));
-      window.scrollTo(0, 0);
-    } else openTags(tag);
   }
 
   async function createTag(name) {
@@ -399,6 +341,11 @@
       remember(tag);
       patch({ tags: [...route.tags, tag.id] });
     }
+  }
+
+  function navigatePage(destination) {
+    if (destination === 'import' && page === 'import') monitor.refresh();
+    openPage(destination);
   }
 
   function openModal(node) {
@@ -450,7 +397,7 @@
     >
       <Menu size={21} />
     </button>
-    <button class="brand" onclick={() => openPage('media')}><BrandMark size={36} />Lichtwerk</button>
+    <button class="brand" onclick={() => navigatePage('media')}><BrandMark size={36} />Lichtwerk</button>
     {#if activeTag}
       <button class="back" onclick={goToParent}>
         <ArrowLeft size={17} /><span class="back-label">{parentLabel}</span>
@@ -484,7 +431,7 @@
         <button
           class:current={page === item.id}
           aria-current={page === item.id ? 'page' : undefined}
-          onclick={() => openPage(item.id)}
+          onclick={() => navigatePage(item.id)}
         >
           <item.icon size={18} strokeWidth={1.75} />{item.label}
           {#if page === item.id}<ChevronRight class="nav-arrow" size={15} />{/if}
@@ -499,7 +446,7 @@
         {/each}
       </nav>
     {/if}
-    <button class="sidebar-source" onclick={() => openPage('import')}>
+    <button class="sidebar-source" onclick={() => navigatePage('import')}>
       <FolderOpen size={19} />
       <span><strong>{text.mediaSource}</strong><small>{scan ? states[scan.state] : text.checkStatus}</small></span>
     </button>
@@ -516,7 +463,7 @@
           <p><IconCount icon={Images} labels={text.photoTotal} count={album.media_count} /></p>
         {/if}
         {#if album}
-          <AlbumTags albumId={album.id} revision={scanRevision} onopen={openDirectoryTag} />
+          <AlbumTags albumId={album.id} revision={scanRevision} />
         {/if}
         {#if activeTag?.description}<p class="tag-description">{activeTag.description}</p>{/if}
         {#if page === 'media'}<p>{text.mediaDescription}</p>{/if}
@@ -735,20 +682,14 @@
             {#if route.query || route.tags.length || route.personFilter !== null || route.kind}
               <button class="secondary" onclick={resetFilters}>{text.resetFilters}</button>
             {:else if route.person === null && route.album === null}
-              <button class="secondary" onclick={() => openPage('import')}>{text.goToImport}</button>
+              <button class="secondary" onclick={() => navigatePage('import')}>{text.goToImport}</button>
             {/if}
           </section>
         {/if}
       {/if}
     {:else if page === 'people' || page === 'tags'}
       {#key page}
-        <TagDirectory
-          revision={coverRevision}
-          {scanRevision}
-          peopleOnly={page === 'people'}
-          onopen={openDirectoryTag}
-          oncreate={createTag}
-        />
+        <TagDirectory revision={coverRevision} {scanRevision} peopleOnly={page === 'people'} oncreate={createTag} />
       {/key}
     {:else if page === 'import'}
       <div class="status-grid">
@@ -800,7 +741,6 @@
       item={overlay.item}
       onclose={() => (overlay = null)}
       onstep={stepMedia}
-      onopen={openDirectoryTag}
       previous={mediaIndex > 0}
       next={mediaIndex >= 0 && (mediaIndex < viewerItems.length - 1 || !!next)}
     />
@@ -822,7 +762,7 @@
             {#if overlay.type === 'tag'}
               <TagEditor tag={overlay.item} revision={coverRevision} />
             {:else}
-              <LabelEditor target={overlay.type} id={overlay.item.id} onopen={openDirectoryTag} />
+              <LabelEditor target={overlay.type} id={overlay.item.id} />
             {/if}
           {/key}
         </div>

@@ -3,12 +3,13 @@
   import { Album, ArrowDown, ChevronRight, CirclePlay, Images, Plus, Search } from 'lucide-svelte';
   import { text } from './i18n.js';
   import { api } from './api.svelte.js';
+  import { openDirectoryTag } from './router.svelte.js';
   import { peopleDirectory } from './peopleDirectory.svelte.js';
   import IconCount from './IconCount.svelte';
   import SortSelect from './SortSelect.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
 
-  let { revision, scanRevision, peopleOnly = false, onopen, oncreate } = $props();
+  let { revision, scanRevision, peopleOnly = false, oncreate } = $props();
   const scopes = [
     { id: '', label: text.all },
     { id: 'general', label: text.generalTags },
@@ -192,7 +193,7 @@
 {#if peopleOnly}
   <div class="person-grid">
     {#each entries as person (person.id)}
-      <button onclick={() => onopen(person)}>
+      <button onclick={() => openDirectoryTag(person)}>
         <span class="avatar">
           <TagThumbnail id={person.id} {revision} initials={person.name.slice(0, 2).toUpperCase()} />
         </span>
@@ -208,7 +209,7 @@
   <ul class="directory-grid">
     {#each entries as entry (entry.id)}
       <li>
-        <button class="directory-card" onclick={() => onopen(entry)}>
+        <button class="directory-card" onclick={() => openDirectoryTag(entry)}>
           <span class="directory-thumbnail">
             <TagThumbnail
               id={entry.id}

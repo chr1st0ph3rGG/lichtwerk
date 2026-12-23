@@ -8,7 +8,7 @@
   import PhotoActions from './PhotoActions.svelte';
   import Preview from './Preview.svelte';
 
-  let { item, onclose, onopen, onstep, previous, next } = $props();
+  let { item, onclose, onstep, previous, next } = $props();
   let dialog;
   let closeButton;
   let failedVideo = $state(null);
@@ -109,7 +109,7 @@
           {text.downloadOriginal}
         </a>
         {#key item.id}
-          <LabelEditor target="asset" id={item.id} {onopen} />
+          <LabelEditor target="asset" id={item.id} />
         {/key}
       </div>
     </div>

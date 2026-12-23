@@ -21,7 +21,6 @@ function viewerProps(overrides = {}) {
   return {
     item: image,
     onclose: vi.fn(),
-    onopen: vi.fn(),
     onstep: vi.fn(),
     previous,
     next,

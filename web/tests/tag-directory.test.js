@@ -2,7 +2,10 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import TagDirectory from '../src/TagDirectory.svelte';
+import { resetProfileView } from '../src/profileView.svelte.js';
 import { resetPeopleDirectory } from '../src/peopleDirectory.svelte.js';
+import { resetTagStore } from '../src/tagStore.svelte.js';
+import { navigate, route } from '../src/router.svelte.js';
 
 const person = { id: 11, name: 'Ada', namespace: 'person', album_count: 1, video_count: 0, image_count: 2 };
 const grace = { id: 12, name: 'Grace', namespace: 'person', album_count: 0, video_count: 1, image_count: 0 };
@@ -12,7 +15,10 @@ const travel = { id: 13, name: 'Travel', namespace: 'theme', description: 'Trips
 const outdoor = { id: 14, name: 'Outdoor', namespace: '' };
 
 beforeEach(() => {
+  navigate('/media', { replace: true });
   resetPeopleDirectory();
+  resetProfileView();
+  resetTagStore();
 });
 
 afterEach(() => {
@@ -20,7 +26,7 @@ afterEach(() => {
 });
 
 function directoryProps(overrides = {}) {
-  return { revision: 0, scanRevision: 0, onopen: vi.fn(), oncreate: vi.fn(), ...overrides };
+  return { revision: 0, scanRevision: 0, oncreate: vi.fn(), ...overrides };
 }
 
 test('loads entries, opens them, filters by scope, sorts, and loads more', async () => {
@@ -49,7 +55,8 @@ test('loads entries, opens them, filters by scope, sorts, and loads more', async
   expect(screen.getByText('Ada').getAttribute('title')).toBe('Ada');
 
   await fireEvent.click(screen.getByText('Ada').closest('button'));
-  expect(props.onopen).toHaveBeenCalledWith(person);
+  expect(location.pathname).toBe('/people/11');
+  expect(route.page).toBe('people');
 
   await fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
   expect(await screen.findByText('Autumn')).toBeTruthy();
@@ -176,7 +183,8 @@ test('lists people with letter filters and forwards the filter to load more', as
   expect(screen.getByRole('group', { name: 'Filter people by first letter' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Other first characters' })).toBeTruthy();
   await fireEvent.click(screen.getByText('Ada').closest('button'));
-  expect(props.onopen).toHaveBeenCalledWith(person);
+  expect(location.pathname).toBe('/people/11');
+  expect(route.page).toBe('people');
 
   await fireEvent.click(screen.getByRole('button', { name: 'A', exact: true }));
   await waitFor(() => expect(requests.some((request) => request.initial === 'A')).toBe(true));
