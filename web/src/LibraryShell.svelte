@@ -1,18 +1,6 @@
 <script>
   import { text } from './i18n.js';
-  import {
-    Album,
-    ChevronRight,
-    Database,
-    FolderOpen,
-    Globe,
-    Grid2X2,
-    LogOut,
-    Menu,
-    Settings,
-    Tag,
-    Users
-  } from 'lucide-svelte';
+  import { Album, ChevronRight, FolderOpen, Globe, Grid2X2, LogOut, Menu, Settings, Tag, Users } from 'lucide-svelte';
   import { route } from './router.svelte.js';
   import BrandMark from './BrandMark.svelte';
 
@@ -22,8 +10,7 @@
     { id: 'albums', label: text.albums, icon: Album },
     { id: 'people', label: text.people, icon: Users },
     { id: 'sites', label: text.sites, icon: Globe },
-    { id: 'tags', label: text.tags, icon: Tag },
-    { id: 'import', label: text.import, icon: Database }
+    { id: 'tags', label: text.tags, icon: Tag }
   ];
   const states = text.scanState;
   const page = $derived(route.page);
