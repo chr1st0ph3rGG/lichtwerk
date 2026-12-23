@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tags(namespace,name,tag_key,source_key) VALUES('person',$1,$2,$2)\n             ON CONFLICT(namespace,tag_key) DO UPDATE\n               SET source_key=COALESCE(tags.source_key,EXCLUDED.source_key)\n             RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d0fa97f483ea39144086246916fa9420a1f55f3702bad0038386c1bb64b213c3"
+}

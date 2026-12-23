@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO public.retired_previews (media_id,version,variant,file_suffix)\n         SELECT media_id,version,variant,file_suffix FROM public.cached_previews\n         ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "1fefc7af12a6368323ecce9882604e6db8b7e39dee36e57fbfb16649608185b3"
+}

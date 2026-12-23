@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE tags SET description=$2 WHERE id=$1\n         RETURNING id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order",
+  "query": "UPDATE tags SET\n           name=COALESCE($2,name),\n           tag_key=CASE WHEN $3::text IS NOT NULL AND source_path IS NULL THEN $3::text ELSE tag_key END,\n           description=CASE WHEN $4 THEN $5 ELSE description END\n         WHERE id=$1\n         RETURNING id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order",
   "describe": {
     "columns": [
       {
@@ -37,6 +37,9 @@
     "parameters": {
       "Left": [
         "Int8",
+        "Text",
+        "Text",
+        "Bool",
         "Text"
       ]
     },
@@ -49,5 +52,5 @@
       false
     ]
   },
-  "hash": "adb84fe0bf9ef622f6f8b685bfa0255109c4e5e4ef9a91547055364374dce076"
+  "hash": "b4ebdd8b6bb72b5718c6e3892258ac5c64dba94af9e56302eec5727cca89125c"
 }

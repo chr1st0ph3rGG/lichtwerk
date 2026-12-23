@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM scan_dirs WHERE scan_id=$1\n           AND (path=$2 OR ($2<>'' AND starts_with(path,$2||'/')) OR $2='')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d7ea30904aea88a29687fd92f3ba6fd73c9b4b8e17d5ce027f4b0cce239cf1e1"
+}

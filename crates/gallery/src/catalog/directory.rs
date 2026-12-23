@@ -243,41 +243,36 @@ pub async fn create_tag(state: &State, namespace: &str, name: &str) -> sqlx::Res
     upsert_tag(&mut *state.db.acquire().await?, namespace, name).await
 }
 
-pub async fn rename_tag(state: &State, id: i64, name: &str) -> sqlx::Result<Term> {
-    let mut transaction = state.db.begin().await?;
-    let source: Option<Option<String>> =
-        sqlx::query_scalar("SELECT source_path FROM tags WHERE id=$1")
-            .bind(id)
-            .fetch_optional(&mut *transaction)
-            .await?;
-    let Some(source_path) = source else {
-        return Err(sqlx::Error::RowNotFound);
+pub async fn update_tag(
+    state: &State,
+    id: i64,
+    name: Option<&str>,
+    description: Option<Option<&str>>,
+) -> sqlx::Result<Term> {
+    let (set_description, description) = match description {
+        Some(description) => (true, description),
+        None => (false, None),
     };
     // Imported albums key their identity by source path, so renaming only
     // changes the display name. Other tags keep their key in step with the
     // name; imported people retain their folder identity in source_key.
-    let term = if source_path.is_some() {
-        sqlx::query_as::<_, Term>(
-            "UPDATE tags SET name=$2 WHERE id=$1
-             RETURNING id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order",
-        )
-        .bind(id)
-        .bind(name)
-        .fetch_one(&mut *transaction)
-        .await?
-    } else {
-        sqlx::query_as::<_, Term>(
-            "UPDATE tags SET name=$2,tag_key=$3 WHERE id=$1
-             RETURNING id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order",
-        )
-        .bind(id)
-        .bind(name)
-        .bind(format!("name:{}", name.to_lowercase()))
-        .fetch_one(&mut *transaction)
-        .await?
-    };
-    transaction.commit().await?;
-    Ok(term)
+    let tag_key = name.map(|name| format!("name:{}", name.to_lowercase()));
+    sqlx::query_as!(
+        Term,
+        "UPDATE tags SET
+           name=COALESCE($2,name),
+           tag_key=CASE WHEN $3::text IS NOT NULL AND source_path IS NULL THEN $3::text ELSE tag_key END,
+           description=CASE WHEN $4 THEN $5 ELSE description END
+         WHERE id=$1
+         RETURNING id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order",
+        id,
+        name,
+        tag_key.as_deref(),
+        set_description,
+        description
+    )
+    .fetch_one(&state.db)
+    .await
 }
 
 pub async fn delete_tag(state: &State, id: i64) -> sqlx::Result<()> {
@@ -312,18 +307,6 @@ pub async fn delete_tag(state: &State, id: i64) -> sqlx::Result<()> {
 pub fn normalize_description(input: &str) -> Option<&str> {
     let text = input.trim();
     (!text.contains('\0') && text.chars().count() <= 4000).then_some(text)
-}
-
-pub async fn describe(state: &State, id: i64, description: Option<&str>) -> sqlx::Result<Term> {
-    sqlx::query_as!(
-        Term,
-        "UPDATE tags SET description=$2 WHERE id=$1
-         RETURNING id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order",
-        id,
-        description
-    )
-    .fetch_one(&state.db)
-    .await
 }
 
 #[cfg(test)]

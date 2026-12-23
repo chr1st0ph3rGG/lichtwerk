@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH missing AS (\n           UPDATE media m SET available=false\n           WHERE m.available AND m.last_scan<>$1\n             AND NOT EXISTS (\n               SELECT 1 FROM scan_skips s\n               WHERE s.scan_id=$1\n                 AND (s.path='' OR m.path=s.path OR starts_with(m.path, s.path || '/'))\n             )\n         ),\n         clear_covers AS (DELETE FROM scan_lua_covers WHERE scan_id=$1),\n         descriptions AS (\n           DELETE FROM scan_lua_descriptions WHERE scan_id=$1 RETURNING tag_id,description\n         ),\n         publish_descriptions AS (\n           UPDATE tags t SET lua_description=NULLIF(d.description,'') FROM descriptions d WHERE t.id=d.tag_id AND t.lua_description IS NULL\n         ),\n         remember_mounts AS (UPDATE gallery_setup SET mounts=$2)\n         UPDATE scans SET state='done', finished_at=now() WHERE id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6c623c5b18a477429a24d78c57cd33e2a7680d84db648ec5f901b2f4d4eca49b"
+}
