@@ -15,9 +15,9 @@ The `main` branch requires a pull request before merging, including for administ
 
 ## Complete an issue
 
-Before final review, check the finished change against the issue's acceptance criteria. Update affected documentation and harness checks in the same pull request.
+Before final review, check the finished change against the issue's acceptance criteria. Update affected documentation and harness checks in the same pull request. Leave the protected `AGENTS.md` untouched during routine issue completion.
 
-- **Documentation.** Review the README and relevant guides for changes to behavior, configuration, or operations. Update `AGENTS.md` when development rules or code ownership change.
+- **Documentation.** Review the README and relevant guides for changes to behavior, configuration, or operations.
 - **Harness.** Use the table below to find the checks that cover the change. Update assertions, fixtures, or CI steps when their expectations or setup change. For example, a change to media serving can require updated assertions in `tests/smoke.py`. Update this guide if check commands, prerequisites, coverage, or expected results change.
 - **Verification.** List the checks that ran and their results, plus any checks blocked by the environment. If the documentation or harness needs no edit, give a separate reason for each area in the pull request so reviewers can verify it against the diff.
 
