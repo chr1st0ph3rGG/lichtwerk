@@ -64,7 +64,7 @@ Every tag can have its own thumbnail, including tags without a namespace. A pers
 
 ## Scans, previews, and playback
 
-- Scans process bounded batches and persist directory jobs for recovery after a restart. Repeated scans use file size and modification time to identify changes. Database errors during a scan are retried, but a scan stops with `failed` after three failed attempts so a persistent database error cannot loop forever.
+- Scans process bounded batches and persist directory jobs for recovery after a restart. Repeated scans use file size and modification time to identify changes. Database errors during a scan are retried, but a scan stops with `failed` after three failed attempts so a persistent database error cannot loop forever. A catalog rebuild imports into a staging catalog while the previous catalog keeps serving and accepting writes, then swaps the catalog tables in a short transaction so failures leave the previous catalog intact.
 - Preview jobs use bounded concurrency and retry failed work. Visible items take priority. Preview filenames are versioned, and files are published atomically. Evicted previews regenerate on demand.
 - The gallery uses cursor pagination and windowed rendering. The photo viewer loads a larger preview. Browser-compatible videos stream via HTTP byte ranges. Unsupported codecs use a poster and offer the original file for download.
 

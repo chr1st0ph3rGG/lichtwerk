@@ -345,6 +345,66 @@ async fn failed_rebuild_preserves_the_previous_catalog(db: PgPool) -> Result<()>
         g.get("/api/options?q=Fresh%20import").await?["tags"],
         json!([])
     );
+    let schemas: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_namespace WHERE nspname ~ '^rebuild_catalog_(old_)?[0-9]+$'",
+    )
+    .fetch_one(&g.state.db)
+    .await?;
+    assert_eq!(schemas, 0);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn rebuild_does_not_block_preview_requests(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let old_id = g.id("2.jpg").await?;
+    for album in 0..300 {
+        let directory = g
+            .state
+            .settings
+            .source
+            .join("Bulk")
+            .join(format!("Album{album:03}"));
+        fs::create_dir_all(&directory)?;
+        fs::write(directory.join("01.jpg"), b"0123456789")?;
+    }
+    let queued = super::queue_rebuild(&g.state.db)
+        .await?
+        .expect("queued rebuild");
+    let state = g.state.clone();
+    let scan = tokio::spawn(async move { tick(&state).await });
+    loop {
+        let status: String = sqlx::query_scalar("SELECT state FROM scans WHERE id=$1")
+            .bind(queued)
+            .fetch_one(&g.state.db)
+            .await?;
+        if status == "running" {
+            break;
+        }
+        assert!(!scan.is_finished(), "rebuild finished before it started");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !scan.is_finished(),
+        "rebuild fixture finished before the preview request"
+    );
+    let request = Request::get(format!("/api/preview/{old_id}/1/grid"))
+        .header("cookie", &g.cookie)
+        .body(Body::empty())?;
+    let response = tokio::time::timeout(Duration::from_secs(2), g.request(request))
+        .await
+        .expect("preview request blocked by the rebuild")?;
+    assert_eq!(response.status(), 202);
+    scan.await.expect("rebuild task")?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    assert!(g.id("2.jpg").await? > old_id);
+    let schemas: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_namespace WHERE nspname ~ '^rebuild_catalog_(old_)?[0-9]+$'",
+    )
+    .fetch_one(&g.state.db)
+    .await?;
+    assert_eq!(schemas, 0);
     Ok(())
 }
 
