@@ -65,6 +65,32 @@ async fn startup_rejects_missing_or_inconsistent_configuration(db: PgPool) -> Re
 }
 
 #[sqlx::test]
+async fn startup_clears_sessions_when_web_starts(db: PgPool) -> Result<()> {
+    sqlx::query("INSERT INTO sessions(token,expires_at) VALUES($1,now()+interval '7 days')")
+        .bind(vec![1u8; 32])
+        .execute(&db)
+        .await?;
+    let config = Config::new(&db);
+    let server = tokio::spawn(async move { config.run("web").await });
+    let verify = async {
+        loop {
+            let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
+                .fetch_one(&db)
+                .await?;
+            if remaining == 0 {
+                return Ok::<_, sqlx::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let result = tokio::time::timeout(Duration::from_secs(10), verify).await;
+    server.abort();
+    let _ = server.await;
+    result??;
+    Ok(())
+}
+
+#[sqlx::test]
 async fn startup_applies_preview_environment_overrides(db: PgPool) -> Result<()> {
     let mut config = Config::new(&db);
     config

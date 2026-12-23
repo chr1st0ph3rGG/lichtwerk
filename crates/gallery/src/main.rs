@@ -71,6 +71,12 @@ async fn start(role: &str, read: impl Fn(&str) -> Result<String, env::VarError>)
         Ok(_) | Err(env::VarError::NotPresent) => None,
         Err(error) => return Err(error).context("Could not read GALLERY_ADMIN_PASSWORD"),
     };
+    if role == "web" {
+        // The admin password hash is recreated on every start, so a persisted
+        // session cannot be tied to it across restarts. Clear sessions so a
+        // changed or removed password cannot keep old cookies valid.
+        sqlx::query("DELETE FROM sessions").execute(&db).await?;
+    }
     let state = State {
         db,
         mounts: scan::MountCache::default(),
