@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { session } from '../src/api.svelte.js';
 import { resetProfileView } from '../src/profileView.svelte.js';
+import { resetTagStore } from '../src/tagStore.svelte.js';
 import { navigate } from '../src/router.svelte.js';
 
 const person = { id: 11, name: 'Person B', namespace: 'person', album_count: 2, video_count: 0, image_count: 4 };
@@ -13,6 +14,7 @@ const autumn = { id: 4, name: 'Autumn', namespace: 'album', media_count: 1 };
 beforeEach(() => {
   navigate('/media', { replace: true });
   resetProfileView();
+  resetTagStore();
   session.status = 'loading';
 });
 

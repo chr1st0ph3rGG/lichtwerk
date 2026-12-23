@@ -1,10 +1,11 @@
 <script>
   import { text } from './i18n.js';
   import { api } from './api.svelte.js';
+  import { remember, refreshOptions, bumpCover } from './tagStore.svelte.js';
   import CoverEditor from './CoverEditor.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
 
-  let { tag, onupdate, revision } = $props();
+  let { tag, revision } = $props();
   let description = $state('');
   let descriptionReady = $state(false);
   let error = $state('');
@@ -29,7 +30,9 @@
     if (!descriptionReady) return;
     error = '';
     try {
-      await onupdate(await api(`/tags/${tag.id}`, { body: { description } }));
+      remember(await api(`/tags/${tag.id}`, { body: { description } }));
+      bumpCover();
+      await refreshOptions();
     } catch (cause) {
       error = cause.message;
     }
@@ -41,7 +44,9 @@
   }
 
   async function updateCover() {
-    await onupdate(await api('/tags/' + tag.id));
+    remember(await api('/tags/' + tag.id));
+    bumpCover();
+    await refreshOptions();
   }
 </script>
 

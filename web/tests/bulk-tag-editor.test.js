@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import BulkTagEditor from '../src/BulkTagEditor.svelte';
+import { resetTagStore, tagStore } from '../src/tagStore.svelte.js';
 
 const tag = { id: 4, name: 'Blue', namespace: 'color' };
 const options = { people: [], albums: [], tags: [tag] };
@@ -19,11 +20,16 @@ function setup(respond = () => Response.json({ changed: 2 })) {
   );
   const onapplied = vi.fn();
   const onclose = vi.fn();
-  const view = render(BulkTagEditor, { ids: [7, 8], options, onapplied, onclose });
+  resetTagStore();
+  tagStore.options = options;
+  const view = render(BulkTagEditor, { ids: [7, 8], onapplied, onclose });
   return { ...view, requests, onapplied, onclose, user: userEvent.setup() };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  resetTagStore();
+});
 
 const button = (name) => screen.getByRole('button', { name, exact: true });
 

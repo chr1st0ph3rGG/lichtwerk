@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { beforeEach, expect, test, vi } from 'vitest';
 import MediaViewer from '../src/MediaViewer.svelte';
 
@@ -20,12 +20,7 @@ beforeEach(() => {
 function viewerProps(overrides = {}) {
   return {
     item: image,
-    people: [],
-    allTags: [],
-    onupdate: vi.fn(),
     onclose: vi.fn(),
-    onopen: vi.fn(),
-    onthumbnail: vi.fn(),
     onstep: vi.fn(),
     previous,
     next,
@@ -75,11 +70,15 @@ test('shows image details, navigates, and chooses the thumbnail action', async (
 
   await fireEvent.click(toggle);
   await fireEvent.click(screen.getByRole('button', { name: 'Set as tag thumbnail' }));
-  expect(props.onthumbnail).toHaveBeenCalledWith(image);
+  const thumbnailDialog = (await screen.findByText('Assign a tag to this photo first.')).closest('dialog');
+  expect(thumbnailDialog.open).toBe(true);
   expect(document.activeElement).toBe(toggle);
   expect(screen.queryByRole('button', { name: 'Set as tag thumbnail' })).toBeNull();
+  await fireEvent.click(within(thumbnailDialog).getByRole('button', { name: 'Close' }));
+  expect(screen.queryByText('Assign a tag to this photo first.')).toBeNull();
 
-  await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  const viewerDialog = screen.getByRole('dialog', { name: 'first' });
+  await fireEvent.click(within(viewerDialog).getByRole('button', { name: 'Close' }));
   expect(props.onclose).toHaveBeenCalledOnce();
   expect(dialog.open).toBe(false);
 });

@@ -2,11 +2,13 @@
   import { tick } from 'svelte';
   import { text, format } from './i18n.js';
   import { api } from './api.svelte.js';
+  import { openDirectoryTag } from './router.svelte.js';
+  import { tagStore, refreshOptions } from './tagStore.svelte.js';
   import TagLabel from './TagLabel.svelte';
   import { tagNamespaces, tagTone } from './tagAppearance.js';
   import { splitTagInput, suggestTags, validNamespace, validTagInput } from './tagInput.js';
   import { Plus, X } from 'lucide-svelte';
-  let { target, id, people, allTags, onupdate, onopen } = $props();
+  let { target, id } = $props();
   const PAGE_SIZE = 30;
   let labels = $state(null);
   let tag = $state('');
@@ -39,7 +41,8 @@
   const assignedIds = $derived(new Set(cloud.map((entry) => entry.id)));
   const knownTags = $derived.by(() => {
     const known = new Map();
-    for (const entry of [...cloud, ...(people ?? []), ...(allTags ?? [])]) {
+    const { people, tags, albums } = tagStore.options;
+    for (const entry of [...cloud, ...people, ...tags, ...albums]) {
       if (entry && !known.has(entry.id)) known.set(entry.id, entry);
     }
     return [...known.values()];
@@ -176,7 +179,7 @@
     error = '';
     try {
       labels = await api(`/${target}/${id}/label`, { body: change });
-      await onupdate();
+      await refreshOptions();
       return true;
     } catch (cause) {
       error = cause.message;
@@ -286,7 +289,7 @@
           data-tag-tone={tagTone(entry.namespace)}
           title={entry.imported ? text.importFolder : entry.inferred ? text.importedPerson : undefined}
         >
-          <button class="chip-link" onclick={() => onopen?.(entry)}><TagLabel tag={entry} /></button>
+          <button class="chip-link" onclick={() => openDirectoryTag(entry)}><TagLabel tag={entry} /></button>
           {#if !entry.inferred && (target === 'asset' || !entry.imported)}
             <button
               disabled={busy}

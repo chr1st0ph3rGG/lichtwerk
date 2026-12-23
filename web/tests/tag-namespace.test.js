@@ -3,6 +3,7 @@ import { expect, test, vi } from 'vitest';
 import BulkTagEditor from '../src/BulkTagEditor.svelte';
 import LabelEditor from '../src/LabelEditor.svelte';
 import TagLabel from '../src/TagLabel.svelte';
+import { resetTagStore, tagStore } from '../src/tagStore.svelte.js';
 
 const album = { id: 3, name: 'Trip', namespace: 'album' };
 const travel = { id: 12, name: 'Travel', namespace: 'theme' };
@@ -43,8 +44,10 @@ test('styles album tag chips in the label editor', async () => {
     'fetch',
     vi.fn(() => Response.json({ inferred_person: null, people: [], tags: [album] }))
   );
+  resetTagStore();
+  tagStore.options = { people: [], albums: [], tags: [album, travel] };
   render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [], allTags: [album, travel], onupdate: vi.fn() }
+    props: { target: 'asset', id: 8 }
   });
 
   const chip = await screen.findByRole('button', { name: 'Album Trip' });
@@ -58,9 +61,10 @@ test('shows album tags with the album icon in the bulk tag editor', async () => 
     'fetch',
     vi.fn(() => Response.json({ changed: 1 }))
   );
+  resetTagStore();
+  tagStore.options = { people: [], albums: [], tags: [album] };
   render(BulkTagEditor, {
     ids: [7],
-    options: { people: [], albums: [], tags: [album] },
     onapplied: vi.fn(),
     onclose: vi.fn()
   });

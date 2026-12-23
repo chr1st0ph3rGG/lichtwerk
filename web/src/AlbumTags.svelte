@@ -1,11 +1,12 @@
 <script>
   import { text } from './i18n.js';
   import { api } from './api.svelte.js';
+  import { openDirectoryTag } from './router.svelte.js';
   import { Tag } from 'lucide-svelte';
   import TagLabel from './TagLabel.svelte';
   import { tagNamespaceStyle, tagTone } from './tagAppearance.js';
 
-  let { albumId, revision = 0, onopen } = $props();
+  let { albumId, revision = 0 } = $props();
   let groups = $state([]);
 
   $effect(() => {
@@ -37,7 +38,7 @@
         {#if label(group.namespace)}<span class="album-tag-label">{label(group.namespace)}</span>{/if}
         <div class="chips">
           {#each group.tags as tag (tag.id)}
-            <button class="chip" data-tag-tone={tagTone(group.namespace)} onclick={() => onopen(tag)}>
+            <button class="chip" data-tag-tone={tagTone(group.namespace)} onclick={() => openDirectoryTag(tag)}>
               <TagLabel {tag} icon={Tag} showNamespace={!label(group.namespace)} />
             </button>
           {/each}
