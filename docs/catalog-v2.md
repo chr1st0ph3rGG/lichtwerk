@@ -20,20 +20,19 @@ tables or reconstructed site/album identities.
 - The read-only assignment views expose the single stored Site relationship
   for ordinary tag filters. They do not cache rows or counts.
 
-## Upgrade
+## Database baseline reset
 
-Migration 0019 replaces the old derived site counts and site-specific album
-state. It splits old album tags by actual media Site, preserving one original
-ID and allocating new IDs for other scopes. Independent labels are copied and
-the old site-specific cover and ordering state is migrated. Old explicit
-album Site labels cannot override the actual media scope. Imported album/person
-links are replaced by traversal through photo memberships. Non-album tags,
-original files, settings and preview storage are not reset.
+The initial migration (`0001_init.sql`) creates the current schema directly.
+The previous 19-migration history has been retired. An existing database
+from the old history is not compatible with this baseline: SQLx validates
+migration versions and checksums and will reject it.
 
-Legacy media with multiple Site labels prevent migration rather than being
-silently reassigned. Correct those assignments or update the scan plugin and
-rebuild on the previous version before upgrading. A catalog rebuild discards
-catalog-only manual metadata, as before. Back up the database before upgrading.
-Existing saved URLs to split album IDs may need to be reopened from the library.
-The existing Site routes and cursor formats remain compatible with the new
-globally unique album IDs.
+Stop the gallery stack, retain a backup of the old catalog if needed, and
+configure a new empty PostgreSQL data directory and a fresh preview cache.
+Start the stack, confirm the media source and run the first import. Original
+media and externally configured Lua scripts are untouched; catalog-only
+manual tags, assignments, covers, descriptions, order and persisted preview
+settings are not transferred. Do not clear the migration history manually or
+point the database at the media directory.
+
+Subsequent schema changes must use forward migrations beginning at 0002.
