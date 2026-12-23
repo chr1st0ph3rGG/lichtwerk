@@ -747,6 +747,23 @@ button.chip:hover,
   overflow: hidden;
   white-space: nowrap;
 }
+.card-copy > .site-name,
+.directory-card-copy > .site-name {
+  color: var(--muted);
+}
+.site-choice {
+  display: grid;
+  gap: 12px;
+  max-width: 480px;
+}
+.site-choice h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.site-choice-options {
+  display: grid;
+  gap: 8px;
+}
 .empty {
   display: grid;
   justify-items: center;

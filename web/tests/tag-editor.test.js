@@ -114,6 +114,22 @@ test('saves a cover and refreshes the tag', async () => {
   expect(post.path).toBe('/api/tags/3/cover?');
 });
 
+test('uses the site-scoped album cover reset endpoint when editing a site album', async () => {
+  current = { id: 3, name: 'Summer', namespace: 'album', description: 'Notes', manual_order: false };
+  mockFetch(({ path, init }) => {
+    if (init?.method === 'POST' && path === '/api/tags/3/cover/reset?site=5') {
+      return Response.json({});
+    }
+    return Response.json(current);
+  });
+  render(TagEditor, { props: { tag: current, revision: 0, site: 5 } });
+
+  await waitForDescription();
+  await fireEvent.click(screen.getByRole('button', { name: 'Use automatic thumbnail' }));
+
+  await waitFor(() => expect(requests.some((request) => request.path === '/api/tags/3/cover/reset?site=5')).toBe(true));
+});
+
 test('resets the cover to automatic and refreshes the tag', async () => {
   let reset = false;
   mockFetch(({ path, init }) => {

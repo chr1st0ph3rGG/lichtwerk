@@ -8,6 +8,9 @@ ALTER TABLE media_tags SET UNLOGGED;
 ALTER TABLE previews SET UNLOGGED;
 ALTER TABLE cached_previews SET UNLOGGED;
 ALTER TABLE tag_covers SET UNLOGGED;
+ALTER TABLE site_album_covers SET UNLOGGED;
+ALTER TABLE site_album_orders SET UNLOGGED;
+ALTER TABLE site_album_positions SET UNLOGGED;
 ALTER TABLE media SET UNLOGGED;
 -- Load the fixture in bulk, then build the derived site counts once instead
 -- of firing per-batch membership triggers for millions of synthetic rows.

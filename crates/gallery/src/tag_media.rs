@@ -244,3 +244,317 @@ pub async fn reset_order(state: &State, tag: i64) -> sqlx::Result<()> {
     .await?;
     tx.commit().await
 }
+
+pub async fn site_stored_cover(
+    state: &State,
+    site: i64,
+    album: i64,
+) -> sqlx::Result<Option<Cover>> {
+    sqlx::query_as::<_, Cover>(
+        "SELECT image,selected_media_id FROM site_album_covers c
+         WHERE c.site_id=$1 AND c.album_id=$2 AND c.image IS NOT NULL
+           AND (c.selected_media_id IS NULL
+                OR EXISTS (SELECT 1 FROM media WHERE id=c.selected_media_id AND available))
+         LIMIT 1",
+    )
+    .bind(site)
+    .bind(album)
+    .fetch_optional(&state.db)
+    .await
+}
+
+pub async fn site_cover_contains_media(
+    state: &State,
+    site: i64,
+    album: i64,
+    media_id: i64,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+           SELECT 1 FROM media_tags r JOIN media m ON m.id=r.media_id
+           WHERE m.id=$3 AND m.available AND m.kind='image' AND r.tag_id=$2
+             AND (
+               EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=$2 AND l.tag_id=$1)
+               OR EXISTS (SELECT 1 FROM media_tags st WHERE st.media_id=m.id AND st.tag_id=$1)
+             )
+         )",
+    )
+    .bind(site)
+    .bind(album)
+    .bind(media_id)
+    .fetch_one(&state.db)
+    .await
+}
+
+pub async fn site_automatic_cover(
+    state: &State,
+    site: i64,
+    album: i64,
+) -> sqlx::Result<Option<(i64, i64)>> {
+    const IN_ALBUM: &str =
+        "EXISTS (SELECT 1 FROM media_tags r WHERE r.media_id=m.id AND r.tag_id=$2)
+        AND (EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=$2 AND l.tag_id=$1)
+             OR EXISTS (SELECT 1 FROM media_tags st WHERE st.media_id=m.id AND st.tag_id=$1))";
+    let saved: Option<(i64, i64, i32)> = sqlx::query_as(&format!(
+        "SELECT m.id,m.version,cover_priority(m.name)::integer
+         FROM site_album_covers c
+         JOIN media m ON m.id=c.automatic_media_id AND m.available AND m.kind='image'
+         WHERE c.site_id=$1 AND c.album_id=$2 AND {IN_ALBUM}
+         LIMIT 1"
+    ))
+    .bind(site)
+    .bind(album)
+    .fetch_optional(&state.db)
+    .await?;
+    let saved_priority = saved.as_ref().map_or(0, |(_, _, priority)| *priority);
+    if saved
+        .as_ref()
+        .is_some_and(|(_, _, priority)| *priority == 2)
+    {
+        let (id, version, _) = saved.expect("checked saved cover");
+        return Ok(Some((id, version)));
+    }
+    let preferred: Option<(i64, i64)> = sqlx::query_as(&format!(
+        "SELECT m.id,m.version FROM media m
+         WHERE m.available AND m.kind='image' AND {IN_ALBUM}
+           AND cover_priority(m.name) > $3
+         ORDER BY cover_priority(m.name) DESC,m.id DESC LIMIT 1"
+    ))
+    .bind(site)
+    .bind(album)
+    .bind(saved_priority)
+    .fetch_optional(&state.db)
+    .await?;
+    let candidate = match (preferred, saved) {
+        (Some(candidate), _) => Some(candidate),
+        (None, Some((id, version, _))) => Some((id, version)),
+        (None, None) => {
+            sqlx::query_as(&format!(
+                "SELECT id,version FROM (
+                   SELECT m.id,m.version FROM media m
+                   WHERE m.available AND m.kind='image' AND {IN_ALBUM}
+                   ORDER BY m.id DESC LIMIT 64
+                 ) recent ORDER BY random() LIMIT 1"
+            ))
+            .bind(site)
+            .bind(album)
+            .fetch_optional(&state.db)
+            .await?
+        }
+    };
+    let Some((candidate_id, _)) = candidate else {
+        return Ok(None);
+    };
+    sqlx::query(
+        "INSERT INTO site_album_covers(site_id,album_id,automatic_media_id) VALUES($1,$2,$3)
+         ON CONFLICT(site_id,album_id) DO UPDATE SET automatic_media_id=excluded.automatic_media_id
+         WHERE NOT EXISTS (
+           SELECT 1 FROM site_album_covers c
+           JOIN media m ON m.id=c.automatic_media_id AND m.available AND m.kind='image'
+           WHERE c.site_id=$1 AND c.album_id=$2
+             AND cover_priority(m.name) >= (SELECT cover_priority(name) FROM media WHERE id=$3)
+         )",
+    )
+    .bind(site)
+    .bind(album)
+    .bind(candidate_id)
+    .execute(&state.db)
+    .await?;
+    let cover: Option<(i64, i64)> = sqlx::query_as(&format!(
+        "SELECT m.id,m.version FROM site_album_covers c
+         JOIN media m ON m.id=c.automatic_media_id AND m.available AND m.kind='image'
+         WHERE c.site_id=$1 AND c.album_id=$2 AND {IN_ALBUM}
+         LIMIT 1"
+    ))
+    .bind(site)
+    .bind(album)
+    .fetch_optional(&state.db)
+    .await?;
+    Ok(cover)
+}
+
+pub async fn save_site_cover(
+    state: &State,
+    site: i64,
+    album: i64,
+    image: &[u8],
+    source: Option<i64>,
+    crop: Option<serde_json::Value>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO site_album_covers(site_id,album_id,image,selected_media_id,crop)
+         VALUES($1,$2,$3,$4,$5)
+         ON CONFLICT(site_id,album_id) DO UPDATE SET image=excluded.image,
+           selected_media_id=excluded.selected_media_id,crop=excluded.crop",
+    )
+    .bind(site)
+    .bind(album)
+    .bind(image)
+    .bind(source)
+    .bind(crop)
+    .execute(&state.db)
+    .await?;
+    Ok(())
+}
+
+pub async fn reset_site_cover(state: &State, site: i64, album: i64) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE site_album_covers SET image=NULL,selected_media_id=NULL,crop=NULL
+         WHERE site_id=$1 AND album_id=$2",
+    )
+    .bind(site)
+    .bind(album)
+    .execute(&state.db)
+    .await?;
+    Ok(())
+}
+
+pub async fn move_item_site(
+    state: &State,
+    site: i64,
+    album: i64,
+    id: i64,
+    direction: i8,
+) -> sqlx::Result<()> {
+    let mut tx = state.db.begin().await?;
+    let row: Option<String> =
+        sqlx::query_scalar("SELECT namespace FROM tags WHERE id=$1 FOR UPDATE")
+            .bind(album)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if row.is_none() {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    sqlx::query(
+        "INSERT INTO site_album_orders(site_id,album_id,manual_order) VALUES($1,$2,false)
+         ON CONFLICT(site_id,album_id) DO NOTHING",
+    )
+    .bind(site)
+    .bind(album)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "WITH offset_rank AS (
+           SELECT COALESCE(max(position),0) AS last FROM site_album_positions
+           WHERE site_id=$1 AND album_id=$2
+         ), ranks AS (
+           SELECT r.media_id, o.last + row_number() OVER (
+             ORDER BY m.filename_order,m.path COLLATE \"C\",m.id
+           ) AS position
+           FROM media_tags r
+           JOIN media m ON m.id=r.media_id AND m.available AND m.kind='image'
+           CROSS JOIN offset_rank o
+           WHERE r.tag_id=$2
+             AND NOT EXISTS (
+               SELECT 1 FROM site_album_positions p
+               WHERE p.site_id=$1 AND p.album_id=$2 AND p.media_id=r.media_id
+             )
+             AND (
+               EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=$2 AND l.tag_id=$1)
+               OR EXISTS (SELECT 1 FROM media_tags st WHERE st.media_id=m.id AND st.tag_id=$1)
+             )
+         )
+         INSERT INTO site_album_positions(site_id,album_id,media_id,position)
+         SELECT $1,$2,media_id,position FROM ranks
+         ON CONFLICT(site_id,album_id,media_id) DO NOTHING",
+    )
+    .bind(site)
+    .bind(album)
+    .execute(&mut *tx)
+    .await?;
+    let position: Option<i64> = sqlx::query_scalar(
+        "SELECT p.position FROM site_album_positions p
+         JOIN media m ON m.id=p.media_id AND m.available AND m.kind='image'
+         WHERE p.site_id=$1 AND p.album_id=$2 AND p.media_id=$3
+           AND (
+             EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=$2 AND l.tag_id=$1)
+             OR EXISTS (SELECT 1 FROM media_tags st WHERE st.media_id=m.id AND st.tag_id=$1)
+           )",
+    )
+    .bind(site)
+    .bind(album)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(position) = position else {
+        tx.rollback().await?;
+        return Ok(());
+    };
+    let neighbour: Option<(i64, i64)> = if direction < 0 {
+        sqlx::query_as(
+            "SELECT p.media_id,p.position FROM site_album_positions p
+             JOIN media m ON m.id=p.media_id AND m.available AND m.kind='image'
+             WHERE p.site_id=$1 AND p.album_id=$2 AND p.position<$3
+               AND (
+                 EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=$2 AND l.tag_id=$1)
+                 OR EXISTS (SELECT 1 FROM media_tags st WHERE st.media_id=m.id AND st.tag_id=$1)
+               )
+             ORDER BY p.position DESC,p.media_id DESC LIMIT 1",
+        )
+        .bind(site)
+        .bind(album)
+        .bind(position)
+        .fetch_optional(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_as(
+            "SELECT p.media_id,p.position FROM site_album_positions p
+             JOIN media m ON m.id=p.media_id AND m.available AND m.kind='image'
+             WHERE p.site_id=$1 AND p.album_id=$2 AND p.position>$3
+               AND (
+                 EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=$2 AND l.tag_id=$1)
+                 OR EXISTS (SELECT 1 FROM media_tags st WHERE st.media_id=m.id AND st.tag_id=$1)
+               )
+             ORDER BY p.position,p.media_id LIMIT 1",
+        )
+        .bind(site)
+        .bind(album)
+        .bind(position)
+        .fetch_optional(&mut *tx)
+        .await?
+    };
+    if let Some((other, other_position)) = neighbour {
+        sqlx::query(
+            "UPDATE site_album_positions SET position=CASE WHEN media_id=$3 THEN $4 ELSE $5 END
+             WHERE site_id=$1 AND album_id=$2 AND media_id IN ($3,$6)",
+        )
+        .bind(site)
+        .bind(album)
+        .bind(id)
+        .bind(other_position)
+        .bind(position)
+        .bind(other)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO site_album_orders(site_id,album_id,manual_order) VALUES($1,$2,true)
+             ON CONFLICT(site_id,album_id) DO UPDATE SET manual_order=true",
+        )
+        .bind(site)
+        .bind(album)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        tx.rollback().await?;
+        return Ok(());
+    }
+    tx.commit().await
+}
+
+pub async fn reset_order_site(state: &State, site: i64, album: i64) -> sqlx::Result<()> {
+    let mut tx = state.db.begin().await?;
+    sqlx::query("DELETE FROM site_album_positions WHERE site_id=$1 AND album_id=$2")
+        .bind(site)
+        .bind(album)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO site_album_orders(site_id,album_id,manual_order) VALUES($1,$2,false)
+         ON CONFLICT(site_id,album_id) DO UPDATE SET manual_order=false",
+    )
+    .bind(site)
+    .bind(album)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}

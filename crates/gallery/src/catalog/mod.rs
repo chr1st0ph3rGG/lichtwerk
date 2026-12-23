@@ -9,7 +9,10 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize, de::Error as _};
 use sqlx::{Postgres, QueryBuilder};
 
-pub use albums::{Album, AlbumDetail, AlbumTagGroup, album_detail, album_tags, albums};
+pub use albums::{
+    Album, AlbumDetail, AlbumTagGroup, album_detail, album_has_sites, album_in_site, album_tags,
+    albums, site_album_detail,
+};
 pub use directory::{
     DirectoryEntry, Options, Term, create_person, create_tag, delete_tag, directory, get_tag,
     normalize_description, options, tag_parts, update_tag,
@@ -23,8 +26,12 @@ pub use sites::{SiteEntry, site, site_albums, sites};
 /// base64 so callers treat it as an opaque string instead of a signed id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cursor {
-    /// An album card of the album overview, addressed by its tag id.
+    /// An album card of the album overview, addressed by its tag id. Used for
+    /// site-less albums and for lists where the site is already fixed by the
+    /// route.
     Album(i64),
+    /// A site-associated album card, addressed by its site and tag id.
+    SiteAlbum(i64, i64),
     /// A standalone video card of the album overview, addressed by its media id.
     Video(i64),
     /// A row of the media list, addressed by its media id.
@@ -36,34 +43,16 @@ pub enum Cursor {
 }
 
 impl Cursor {
-    const fn kind(self) -> char {
-        match self {
-            Self::Album(_) => 'a',
-            Self::Video(_) => 'v',
-            Self::Media(_) => 'm',
-            Self::Tag(_) => 't',
-            Self::Site(_) => 's',
-        }
-    }
-
-    const fn id(self) -> i64 {
-        match self {
-            Self::Album(id)
-            | Self::Video(id)
-            | Self::Media(id)
-            | Self::Tag(id)
-            | Self::Site(id) => id,
-        }
-    }
-
-    /// Encodes the cursor as URL-safe unpadded base64 of a kind letter plus
-    /// the row id, for example `a42` for album 42.
     pub fn encode(self) -> String {
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!(
-            "{}{}",
-            self.kind(),
-            self.id()
-        ))
+        let text = match self {
+            Self::Album(id) => format!("a{id}"),
+            Self::SiteAlbum(site, album) => format!("b{site}:{album}"),
+            Self::Video(id) => format!("v{id}"),
+            Self::Media(id) => format!("m{id}"),
+            Self::Tag(id) => format!("t{id}"),
+            Self::Site(id) => format!("s{id}"),
+        };
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text)
     }
 
     /// Reverses [`Self::encode`], rejecting anything that is not a cursor
@@ -73,15 +62,18 @@ impl Cursor {
             .decode(value)
             .ok()?;
         let text = std::str::from_utf8(&bytes).ok()?;
-        let mut chars = text.chars();
-        let kind = chars.next()?;
-        let id = chars.as_str().parse().ok()?;
+        let (kind, rest) = text.split_at_checked(1)?;
+        let parse = |value: &str| value.parse::<i64>().ok().filter(|id| *id > 0);
         match kind {
-            'a' => Some(Self::Album(id)),
-            'v' => Some(Self::Video(id)),
-            'm' => Some(Self::Media(id)),
-            't' => Some(Self::Tag(id)),
-            's' => Some(Self::Site(id)),
+            "a" => Some(Self::Album(parse(rest)?)),
+            "b" => {
+                let (site, album) = rest.split_once(':')?;
+                Some(Self::SiteAlbum(parse(site)?, parse(album)?))
+            }
+            "v" => Some(Self::Video(parse(rest)?)),
+            "m" => Some(Self::Media(parse(rest)?)),
+            "t" => Some(Self::Tag(parse(rest)?)),
+            "s" => Some(Self::Site(parse(rest)?)),
             _ => None,
         }
     }
@@ -95,6 +87,7 @@ impl Cursor {
     }
 
     /// Tag id for [`Self::Tag`] cursors; other kinds belong to other lists.
+    #[allow(dead_code)]
     pub fn tag_id(self) -> Option<i64> {
         match self {
             Self::Tag(id) => Some(id),
@@ -118,9 +111,17 @@ impl Cursor {
         }
     }
 
+    /// Tag id for any cursor addressing an album row in a directory.
+    pub fn directory_tag_id(self) -> Option<i64> {
+        match self {
+            Self::Tag(id) | Self::Album(id) | Self::SiteAlbum(_, id) => Some(id),
+            _ => None,
+        }
+    }
+
     /// Passes album overview cursors through and rejects other kinds.
     pub fn into_album_page(self) -> Option<Self> {
-        matches!(self, Self::Album(_) | Self::Video(_)).then_some(self)
+        matches!(self, Self::Album(_) | Self::SiteAlbum(..) | Self::Video(_)).then_some(self)
     }
 }
 
@@ -195,6 +196,7 @@ pub struct Filter {
     pub person: Option<i64>,
     pub album: Option<i64>,
     pub gallery: Option<i64>,
+    pub site: Option<i64>,
     pub kind: Option<KindFilter>,
     pub tags: Option<String>,
     pub q: Option<String>,
@@ -217,7 +219,7 @@ pub struct Page<T> {
     next: Option<Cursor>,
 }
 
-fn add_filters(builder: &mut QueryBuilder<'_, Postgres>, filter: &Filter, target: Target) {
+fn add_common_filters(builder: &mut QueryBuilder<'_, Postgres>, filter: &Filter, target: Target) {
     let (_, owner, links) = target.relations();
     if let Some(text) = filter.q.as_deref().filter(|text| !text.trim().is_empty()) {
         builder.push(" AND a.name ILIKE ").push_bind(pattern(text));
@@ -229,7 +231,7 @@ fn add_filters(builder: &mut QueryBuilder<'_, Postgres>, filter: &Filter, target
         .split(',')
         .take(12)
         .filter_map(|id| id.parse::<i64>().ok());
-    for id in filter.person.into_iter().chain(selected) {
+    for id in selected {
         builder
             .push(format!(
                 " AND a.id IN (SELECT {owner} FROM {links} WHERE tag_id="
@@ -238,6 +240,183 @@ fn add_filters(builder: &mut QueryBuilder<'_, Postgres>, filter: &Filter, target
             .push(")");
     }
 }
+
+fn add_filters(builder: &mut QueryBuilder<'_, Postgres>, filter: &Filter, target: Target) {
+    let (_, owner, links) = target.relations();
+    add_common_filters(builder, filter, target);
+    if let Some(id) = filter.person {
+        builder
+            .push(format!(
+                " AND a.id IN (SELECT {owner} FROM {links} WHERE tag_id="
+            ))
+            .push_bind(id)
+            .push(")");
+    }
+}
+
+/// Appends the shared CTEs that define the logical album cards selected for
+/// a listing: one row per `(site_id, album_id)` derived from media tags or
+/// explicit tag links, plus standalone site-less albums when requested.
+/// `site` narrows the cards to a single site; `person` resolves the actual
+/// site and album combinations associated with that person instead of using
+/// the album's global site list.
+pub(super) fn push_logical_albums(builder: &mut QueryBuilder<'_, Postgres>) {
+    builder.push(
+        "logical_albums AS (
+           SELECT c.album_id, c.site_id
+           FROM site_album_counts c
+           JOIN tags a ON a.id=c.album_id AND a.namespace='album'
+           WHERE c.media_count>0
+           UNION
+           SELECT l.owner_tag_id AS album_id, l.tag_id AS site_id
+           FROM tag_links l
+           JOIN tags a ON a.id=l.owner_tag_id AND a.namespace='album'
+           JOIN tags s ON s.id=l.tag_id AND s.namespace='site'
+           WHERE EXISTS (
+             SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
+             WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'
+           )
+         )",
+    );
+}
+
+pub(super) fn push_album_cards<'a>(
+    builder: &mut QueryBuilder<'a, Postgres>,
+    person: Option<i64>,
+    site: Option<i64>,
+    include_standalone: bool,
+) {
+    push_logical_albums(builder);
+    if let Some(person) = person {
+        builder.push(", manual_albums AS (SELECT DISTINCT l.owner_tag_id AS album_id FROM tag_links l JOIN tags a ON a.id=l.owner_tag_id AND a.namespace='album' WHERE l.tag_id=")
+            .push_bind(person)
+            .push(
+                " AND NOT l.imported), person_albums AS (
+                 SELECT l.owner_tag_id AS album_id
+                 FROM tag_links l JOIN tags a ON a.id=l.owner_tag_id AND a.namespace='album'
+                 WHERE l.tag_id=",
+            )
+            .push_bind(person)
+            .push(
+                "
+                 UNION
+                 SELECT a.id
+                 FROM media_tags pt
+                 JOIN media m ON m.id=pt.media_id AND m.available AND m.kind='image'
+                 JOIN media_tags at ON at.media_id=m.id
+                 JOIN tags a ON a.id=at.tag_id AND a.namespace='album'
+                 WHERE pt.tag_id=",
+            )
+            .push_bind(person)
+            .push(
+                "), person_sites AS (
+                 SELECT s.id AS site_id, a.id AS album_id
+                 FROM media_tags pt
+                 JOIN media m ON m.id=pt.media_id AND m.available AND m.kind='image'
+                 JOIN media_tags at ON at.media_id=m.id
+                 JOIN tags a ON a.id=at.tag_id AND a.namespace='album'
+                 JOIN media_tags st ON st.media_id=m.id
+                 JOIN tags s ON s.id=st.tag_id AND s.namespace='site'
+                 WHERE pt.tag_id=",
+            )
+            .push_bind(person)
+            .push(
+                "
+                 UNION
+                 SELECT l.tag_id AS site_id, a.id AS album_id
+                 FROM tag_links l
+                 JOIN tags s ON s.id=l.tag_id AND s.namespace='site'
+                 JOIN tags a ON a.id=l.owner_tag_id AND a.namespace='album'
+                 WHERE EXISTS (
+                   SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
+                   WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'
+                 )
+                 AND (
+                   EXISTS (SELECT 1 FROM tag_links pl WHERE pl.owner_tag_id=a.id AND pl.tag_id=",
+            )
+            .push_bind(person)
+            .push(
+                ")
+                   OR EXISTS (
+                     SELECT 1 FROM media_tags pt
+                     JOIN media pm2 ON pm2.id=pt.media_id AND pm2.available AND pm2.kind='image'
+                     JOIN media_tags at ON at.media_id=pm2.id AND at.tag_id=a.id
+                     WHERE pt.tag_id=",
+            )
+            .push_bind(person)
+            .push(
+                ")
+                 )
+                 UNION
+                 SELECT c.site_id, c.album_id
+                 FROM manual_albums ma
+                 JOIN site_album_counts c ON c.album_id=ma.album_id
+                 WHERE c.media_count>0
+                 UNION
+                 SELECT l2.tag_id AS site_id, ma.album_id
+                 FROM manual_albums ma
+                 JOIN tag_links l2 ON l2.owner_tag_id=ma.album_id
+                 JOIN tags s ON s.id=l2.tag_id AND s.namespace='site'
+                 WHERE EXISTS (
+                   SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
+                   WHERE ph.tag_id=ma.album_id AND pm.available AND pm.kind='image'
+                 )
+               )",
+            );
+        if let Some(site) = site {
+            builder
+                .push(", cards AS (SELECT ps.site_id, ps.album_id FROM person_sites ps WHERE ps.site_id=")
+                .push_bind(site)
+                .push(")");
+        } else {
+            builder
+                .push(
+                    ", person_standalone AS (
+                       SELECT pa.album_id
+                       FROM person_albums pa
+                       JOIN tags a ON a.id=pa.album_id AND a.namespace='album'
+                       WHERE EXISTS (
+                         SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
+                         WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'
+                       )
+                       AND NOT EXISTS (SELECT 1 FROM logical_albums la WHERE la.album_id=pa.album_id)
+                       AND NOT EXISTS (SELECT 1 FROM person_sites ps WHERE ps.album_id=pa.album_id)
+                     ), cards AS (
+                       SELECT ps.site_id, ps.album_id FROM person_sites ps
+                       UNION ALL
+                       SELECT NULL::bigint AS site_id, psa.album_id FROM person_standalone psa
+                     )",
+                );
+            let _ = include_standalone;
+        }
+    } else if let Some(site) = site {
+        builder
+            .push(", cards AS (SELECT la.site_id, la.album_id FROM logical_albums la WHERE la.site_id=")
+            .push_bind(site)
+            .push(")");
+    } else {
+        builder.push(", standalone_albums AS (SELECT a.id AS album_id FROM tags a WHERE a.namespace='album' AND EXISTS (SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image') AND NOT EXISTS (SELECT 1 FROM logical_albums la WHERE la.album_id=a.id)), cards AS (SELECT la.site_id, la.album_id FROM logical_albums la");
+        if include_standalone {
+            builder.push(
+                " UNION ALL SELECT NULL::bigint AS site_id, sa.album_id FROM standalone_albums sa",
+            );
+        }
+        builder.push(")");
+    }
+    let _ = (person, site);
+}
+
+/// SQL expression for the media count of a logical album card aliased `c`
+/// with columns `site_id` and `album_id`. Expects `site_album_counts` and
+/// `tag_links` visible.
+pub(super) const ALBUM_CARD_COUNT: &str = "CASE WHEN c.site_id IS NULL \
+    THEN (SELECT count(*) FROM media_tags r JOIN media m ON m.id=r.media_id \
+          WHERE m.available AND m.kind='image' AND r.tag_id=c.id) \
+    WHEN EXISTS (SELECT 1 FROM tag_links el WHERE el.owner_tag_id=c.id AND el.tag_id=c.site_id) \
+    THEN (SELECT count(*) FROM media_tags r JOIN media m ON m.id=r.media_id \
+          WHERE m.available AND m.kind='image' AND r.tag_id=c.id) \
+    ELSE COALESCE((SELECT sc.media_count FROM site_album_counts sc \
+                   WHERE sc.site_id=c.site_id AND sc.album_id=c.id),0) END";
 
 fn pattern(text: &str) -> String {
     format!(

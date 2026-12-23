@@ -21,7 +21,11 @@
   const durations = new SvelteMap();
 
   function cardLabel(item) {
-    const name = albumMode && item.source_path ? item.name + ' · ' + item.source_path : item.name;
+    let name = item.name;
+    if (albumMode) {
+      if (item.site_name) name += ' · ' + item.site_name;
+      if (item.source_path) name += ' · ' + item.source_path;
+    }
     return format(select ? text.selectItem : text.openItem, { name });
   }
 
@@ -35,10 +39,13 @@
   let end = $derived(Math.min(totalRows, start + visibleRows));
   let visible = $derived(items.slice(start * columns, end * columns));
 
-  // Album tag ids and standalone video media ids can coincide, so the grid
-  // keys by the card kind to keep album and video cards distinguishable.
+  // Album tag ids and standalone video media ids can coincide, and two site
+  // albums can share one album tag id, so keys include the logical card kind
+  // and resolved site.
   function key(item) {
-    return (item.video ? 'v' : 'a') + item.id;
+    if (item.video) return 'v' + item.id;
+    if (item.site_id != null) return 'a' + item.site_id + ':' + item.id;
+    return (albumMode ? 'a' : 'm') + item.id;
   }
 
   function measure() {
@@ -105,7 +112,7 @@
             {/key}
             <span class="image-icon"><Video size={15} /></span>
           {:else if albumMode}
-            <TagThumbnail id={item.id} {revision} />
+            <TagThumbnail id={item.id} {revision} site={item.site_id ?? null} />
             <span class="image-icon"><Image size={15} /></span>
           {:else}
             {#key item.id + '-' + item.version}
@@ -116,6 +123,7 @@
         <div class="card-copy">
           <strong title={item.source_path ?? title}>{title}</strong>
           {#if albumMode}
+            {#if item.site_name}<span class="site-name">{item.site_name}</span>{/if}
             {#if item.video}
               {#if duration !== undefined}
                 {@const time = formatDuration(duration)}

@@ -95,6 +95,7 @@ export default {
   loadMore: 'Load more',
   loadingGallery: 'Loading gallery…',
   noAlbums: 'No albums found',
+  chooseSite: 'Choose a site',
   noMedia: 'No media found',
   resetFilters: 'Reset filters',
   goToImport: 'Go to import',

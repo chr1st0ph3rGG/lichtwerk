@@ -1,6 +1,6 @@
 <script>
   import { Image } from 'lucide-svelte';
-  let { id, revision = 0, initials = '' } = $props();
+  let { id, revision = 0, initials = '', site = null } = $props();
   let active = $state(false);
   let thumbnail = $state('');
   let element = $state();
@@ -13,7 +13,10 @@
   });
 
   $effect(() => {
-    const url = `/api/tags/${id}/cover?revision=${revision}`;
+    const url =
+      site === null || site === undefined
+        ? `/api/tags/${id}/cover?revision=${revision}`
+        : `/api/tags/${id}/cover?site=${site}&revision=${revision}`;
     thumbnail = '';
     if (!active || !id) return;
     const request = new AbortController();

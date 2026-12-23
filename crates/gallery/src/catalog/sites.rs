@@ -1,6 +1,6 @@
 use super::{
-    Album, Cursor, Filter, Page, PageError, Sort, Target, Term, add_filters, albums::ALBUM_PHOTOS,
-    pattern,
+    ALBUM_CARD_COUNT, Album, Cursor, Filter, Page, PageError, Sort, Target, Term,
+    add_common_filters, pattern, push_album_cards,
 };
 use crate::State;
 use serde::Serialize;
@@ -184,10 +184,18 @@ pub async fn site_albums(
         }
         (Some(_), Some(id)) => {
             let key: Option<Option<i64>> = sqlx::query_scalar(
-                "SELECT max(m.modified_ns) FROM media_tags r JOIN media m ON m.id=r.media_id
-                 WHERE r.tag_id=$1 AND m.available AND m.kind='image'",
+                "SELECT max(m.modified_ns) FROM tags a
+                 JOIN tags s ON s.id=$2 AND s.namespace='site'
+                 JOIN media_tags r ON r.tag_id=a.id
+                 JOIN media m ON m.id=r.media_id AND m.available AND m.kind='image'
+                 WHERE a.id=$1 AND a.namespace='album'
+                   AND (
+                     EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=a.id AND l.tag_id=s.id)
+                     OR EXISTS (SELECT 1 FROM media_tags st WHERE st.media_id=m.id AND st.tag_id=s.id)
+                   )",
             )
             .bind(id)
+            .bind(site_id)
             .fetch_optional(&state.db)
             .await?;
             Some((
@@ -199,54 +207,50 @@ pub async fn site_albums(
     };
     let key_expr = match sort {
         Some(sort) if sort.by_name() => "lower(a.name)",
-        Some(_) => "d.latest",
+        Some(_) => "ld.latest",
         None => "NULL::bigint",
     };
-    let mut builder = QueryBuilder::new("WITH site AS (SELECT id FROM tags WHERE id=");
-    builder.push_bind(site_id).push(
-        " AND namespace='site'), membership AS (
-               SELECT c.album_id
-               FROM site s
-               JOIN site_album_counts c ON c.site_id=s.id
-               WHERE c.media_count>0
-               UNION
-               SELECT l.owner_tag_id AS album_id
-               FROM site s
-               JOIN tag_links l ON l.tag_id=s.id
-               JOIN tags a ON a.id=l.owner_tag_id AND a.namespace='album'
-               WHERE EXISTS (
-                 SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
-                 WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'
-               )
-             )",
+    let mut builder = QueryBuilder::new("WITH ");
+    push_album_cards(&mut builder, filter.person, Some(site_id), false);
+    if by_date {
+        builder
+            .push(
+                ", logical_dates AS MATERIALIZED (
+                   SELECT la.site_id, la.album_id, max(m.modified_ns) AS latest
+                   FROM logical_albums la
+                   JOIN media_tags r ON r.tag_id=la.album_id
+                   JOIN media m ON m.id=r.media_id AND m.available AND m.kind='image'
+                   WHERE la.site_id=",
+            )
+            .push_bind(site_id)
+            .push(
+                " AND (
+                     EXISTS (SELECT 1 FROM tag_links l
+                             WHERE l.owner_tag_id=la.album_id AND l.tag_id=la.site_id)
+                     OR EXISTS (SELECT 1 FROM media_tags st
+                                WHERE st.media_id=m.id AND st.tag_id=la.site_id)
+                   )
+                   GROUP BY la.site_id, la.album_id
+                 )",
+            );
+    }
+    builder.push(
+        ", page AS (
+           SELECT c.site_id,a.id,a.name,p.name AS person_name,a.source_path,
+                  COALESCE(a.description,a.lua_description) AS description,",
+    );
+    builder.push(key_expr).push(
+        " AS sort_key
+           FROM cards c
+           JOIN tags a ON a.id=c.album_id AND a.namespace='album'
+           LEFT JOIN tags p ON p.id=a.source_person_id",
     );
     if by_date {
-        builder.push(
-            ", dates AS MATERIALIZED (
-               SELECT a.id, max(m.modified_ns) AS latest
-               FROM tags a JOIN membership mem ON mem.album_id=a.id
-               JOIN media_tags r ON r.tag_id=a.id JOIN media m ON m.id=r.media_id
-               WHERE a.namespace='album' AND m.available AND m.kind='image'
-               GROUP BY a.id
-             )",
-        );
+        builder
+            .push(" LEFT JOIN logical_dates ld ON ld.site_id=c.site_id AND ld.album_id=c.album_id");
     }
-    builder
-        .push(
-            ", page AS (
-               SELECT a.id,a.name,p.name AS person_name,a.source_path,
-                      COALESCE(a.description,a.lua_description) AS description, ",
-        )
-        .push(key_expr)
-        .push(
-            " AS sort_key FROM tags a LEFT JOIN tags p ON p.id=a.source_person_id
-             JOIN membership mem ON mem.album_id=a.id",
-        );
-    if by_date {
-        builder.push(" JOIN dates d ON d.id=a.id");
-    }
-    builder.push(" WHERE a.namespace='album'");
-    add_filters(&mut builder, &filter, Target::Album);
+    builder.push(" WHERE true");
+    add_common_filters(&mut builder, &filter, Target::Album);
     match (sort, anchor) {
         (Some(sort), Some((anchor, id))) => {
             builder
@@ -273,7 +277,7 @@ pub async fn site_albums(
         _ => {}
     }
     if let Some(sort) = sort {
-        sort.order(&mut builder, &[key_expr, "a.id"]);
+        sort.order(&mut builder, &["sort_key", "a.id"]);
     } else {
         builder.push(" ORDER BY a.id DESC");
     }
@@ -281,16 +285,17 @@ pub async fn site_albums(
         .push(" LIMIT ")
         .push_bind(i64::from(limit + 1))
         .push(
-            ") SELECT p.id,p.name,p.person_name,p.source_path,p.description,
-                    (SELECT count(*) ",
+            ") SELECT c.id,c.name,c.person_name,c.source_path,c.description,c.site_id,
+                    s.name AS site_name,",
         )
-        .push(ALBUM_PHOTOS)
-        .push("p.id) AS media_count, NULL::jsonb AS video FROM page p");
+        .push(ALBUM_CARD_COUNT)
+        .push(" AS media_count,NULL::jsonb AS video FROM page c JOIN tags s ON s.id=c.site_id");
     if let Some(sort) = sort {
-        sort.order(&mut builder, &["p.sort_key", "p.id"]);
+        sort.order(&mut builder, &["c.sort_key", "c.id"]);
     } else {
-        builder.push(" ORDER BY p.sort_key DESC,p.id DESC");
+        builder.push(" ORDER BY c.id DESC");
     }
+    builder.push(" LIMIT ").push_bind(i64::from(limit + 1));
     let mut items: Vec<Album> = builder.build_query_as().fetch_all(&state.db).await?;
     let next = if items.len() > limit as usize {
         items.pop();

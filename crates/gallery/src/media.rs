@@ -319,13 +319,19 @@ async fn backfill(state: &State) -> Result<bool> {
 }
 
 /// Queue large previews for the photos of an album while it is being viewed.
-/// Returns `None` when the id is not an album tag.
-pub async fn warm_album(state: &State, album: i64) -> sqlx::Result<Option<u64>> {
+/// With `site`, only the photos of that logical album are queued. Returns
+/// `None` when the id is not an album tag or the site combination is invalid.
+pub async fn warm_album(state: &State, album: i64, site: Option<i64>) -> sqlx::Result<Option<u64>> {
     let namespace: Option<String> = sqlx::query_scalar("SELECT namespace FROM tags WHERE id=$1")
         .bind(album)
         .fetch_optional(&state.db)
         .await?;
     if namespace.as_deref() != Some("album") {
+        return Ok(None);
+    }
+    if let Some(site) = site
+        && !crate::catalog::album_in_site(state, site, album).await?
+    {
         return Ok(None);
     }
     let suffix = profiles::profile(&state.db, Variant::Large.profile())
@@ -340,6 +346,9 @@ pub async fn warm_album(state: &State, album: i64) -> sqlx::Result<Option<u64>> 
                FROM media_tags r
                JOIN media m ON m.id=r.media_id AND m.available AND m.kind='image'
                WHERE r.tag_id=$1 AND m.id>$2
+                 AND ($6::bigint IS NULL
+                      OR EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=$1 AND l.tag_id=$6)
+                      OR EXISTS (SELECT 1 FROM media_tags st WHERE st.media_id=m.id AND st.tag_id=$6))
                ORDER BY m.id
                LIMIT $3
              ), queued AS (
@@ -364,6 +373,7 @@ pub async fn warm_album(state: &State, album: i64) -> sqlx::Result<Option<u64>> 
         .bind(LARGE_WARM_BATCH)
         .bind(WARM_PRIORITY)
         .bind(&suffix)
+        .bind(site)
         .fetch_one(&state.db)
         .await?;
         queued += added;

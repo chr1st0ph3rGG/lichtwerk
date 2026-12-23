@@ -134,6 +134,20 @@ pub(crate) fn router(state: State) -> Router {
         .route("/sites/{id}", get(site_detail))
         .route("/sites/{id}/albums", get(list_site_albums))
         .route("/sites/{id}/albums/{album}", get(site_album_detail))
+        .route("/sites/{id}/albums/{album}/tags", get(site_album_tags))
+        .route(
+            "/sites/{id}/albums/{album}/previews",
+            post(warm_site_album_previews),
+        )
+        .route(
+            "/sites/{id}/albums/{album}/cover",
+            get(site_album_cover).post(save_site_album_cover),
+        )
+        .route(
+            "/sites/{id}/albums/{album}/cover/reset",
+            post(reset_site_album_cover),
+        )
+        .route("/sites/{id}/albums/{album}/order", post(order_site_album))
         .route("/people", post(create_person))
         .route("/options", get(options))
         .route("/tags", get(list_tags).post(create_tag))
@@ -330,33 +344,63 @@ async fn site_album_detail(
     AppState(state): AppState<State>,
     Path((site, album)): Path<(i64, i64)>,
 ) -> Api<Json<catalog::AlbumDetail>> {
-    let detail = catalog::album_detail(&state, album).await?;
-    if !detail.belongs_to_site(site) {
-        return Err(missing());
-    }
-    Ok(Json(detail))
+    Ok(Json(catalog::site_album_detail(&state, site, album).await?))
+}
+
+#[derive(Deserialize, Default)]
+struct SiteQuery {
+    site: Option<i64>,
 }
 
 async fn list_tags(
     AppState(state): AppState<State>,
     Query(filter): Query<catalog::Filter>,
 ) -> Api<Json<catalog::Page<catalog::DirectoryEntry>>> {
-    let cursor = narrow(filter.cursor, catalog::Cursor::tag_id)?;
+    let cursor = match filter.cursor {
+        Some(
+            cursor @ (catalog::Cursor::Tag(_)
+            | catalog::Cursor::Album(_)
+            | catalog::Cursor::SiteAlbum(..)),
+        ) => Some(cursor),
+        Some(_) => return Err(bad_cursor()),
+        None => None,
+    };
     Ok(Json(catalog::directory(&state, filter, cursor).await?))
 }
 
 async fn album_tags(
     AppState(state): AppState<State>,
     Path(id): Path<i64>,
+    Query(site): Query<SiteQuery>,
 ) -> Api<Json<Vec<catalog::AlbumTagGroup>>> {
-    Ok(Json(catalog::album_tags(&state, id).await?))
+    Ok(Json(catalog::album_tags(&state, id, site.site).await?))
+}
+
+async fn site_album_tags(
+    AppState(state): AppState<State>,
+    Path((site, album)): Path<(i64, i64)>,
+) -> Api<Json<Vec<catalog::AlbumTagGroup>>> {
+    Ok(Json(catalog::album_tags(&state, album, Some(site)).await?))
 }
 
 async fn warm_album_previews(
     AppState(state): AppState<State>,
     Path(id): Path<i64>,
+    Query(site): Query<SiteQuery>,
 ) -> Api<Json<Value>> {
-    let queued = media::warm_album(&state, id).await?.ok_or_else(missing)?;
+    let queued = media::warm_album(&state, id, site.site)
+        .await?
+        .ok_or_else(missing)?;
+    Ok(Json(json!({ "queued": queued })))
+}
+
+async fn warm_site_album_previews(
+    AppState(state): AppState<State>,
+    Path((site, album)): Path<(i64, i64)>,
+) -> Api<Json<Value>> {
+    let queued = media::warm_album(&state, album, Some(site))
+        .await?
+        .ok_or_else(missing)?;
     Ok(Json(json!({ "queued": queued })))
 }
 
@@ -454,17 +498,50 @@ async fn delete_tag(AppState(state): AppState<State>, Path(id): Path<i64>) -> Ap
     Ok(Json(json!({"deleted": true})))
 }
 
-async fn tag_cover(
-    AppState(state): AppState<State>,
-    Path(id): Path<i64>,
+async fn serve_cover_for(
+    state: &State,
+    tag_id: i64,
+    site: Option<i64>,
     request: Request,
 ) -> Api<Response> {
-    catalog::get_tag(&state, id).await?;
-    if let Some(cover) = tag_media::stored_cover(&state, id).await?
+    if let Some(site) = site {
+        let tag = catalog::get_tag(state, tag_id).await?;
+        if tag.namespace != "album" || !catalog::album_in_site(state, site, tag_id).await? {
+            return Err(missing());
+        }
+        if let Some(cover) = tag_media::site_stored_cover(state, site, tag_id).await?
+            && let Some(bytes) = cover.image
+        {
+            let from_catalog = cover.selected_media_id.is_some();
+            if !from_catalog || scan::check_source(state).await.is_ok() {
+                return Ok((
+                    [
+                        (header::CONTENT_TYPE, "image/jpeg"),
+                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                    ],
+                    bytes,
+                )
+                    .into_response());
+            }
+        }
+        let Some((media_id, version)) =
+            tag_media::site_automatic_cover(state, site, tag_id).await?
+        else {
+            return Err(missing());
+        };
+        let mut response = serve_preview(state, media_id, version, Variant::Grid, request).await?;
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+        return Ok(response);
+    }
+    catalog::get_tag(state, tag_id).await?;
+    if let Some(cover) = tag_media::stored_cover(state, tag_id).await?
         && let Some(bytes) = cover.image
     {
         let from_catalog = cover.selected_media_id.is_some();
-        if !from_catalog || scan::check_source(&state).await.is_ok() {
+        if !from_catalog || scan::check_source(state).await.is_ok() {
             return Ok((
                 [
                     (header::CONTENT_TYPE, "image/jpeg"),
@@ -475,10 +552,10 @@ async fn tag_cover(
                 .into_response());
         }
     }
-    let Some((media_id, version)) = tag_media::automatic_cover(&state, id).await? else {
+    let Some((media_id, version)) = tag_media::automatic_cover(state, tag_id).await? else {
         return Err(missing());
     };
-    let mut response = serve_preview(&state, media_id, version, Variant::Grid, request).await?;
+    let mut response = serve_preview(state, media_id, version, Variant::Grid, request).await?;
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
@@ -486,19 +563,43 @@ async fn tag_cover(
     Ok(response)
 }
 
+async fn tag_cover(
+    AppState(state): AppState<State>,
+    Path(id): Path<i64>,
+    Query(site): Query<SiteQuery>,
+    request: Request,
+) -> Api<Response> {
+    serve_cover_for(&state, id, site.site, request).await
+}
+
+async fn site_album_cover(
+    AppState(state): AppState<State>,
+    Path((site, album)): Path<(i64, i64)>,
+    request: Request,
+) -> Api<Response> {
+    serve_cover_for(&state, album, Some(site), request).await
+}
+
 #[derive(Deserialize)]
 struct CoverQuery {
     media_id: Option<i64>,
     crop: Option<String>,
+    site: Option<i64>,
 }
 
-async fn save_tag_cover(
-    AppState(state): AppState<State>,
-    Path(id): Path<i64>,
-    Query(selection): Query<CoverQuery>,
+async fn save_cover_for(
+    state: &State,
+    tag_id: i64,
+    site: Option<i64>,
+    selection: CoverQuery,
     bytes: Bytes,
 ) -> Api<Json<Value>> {
-    catalog::get_tag(&state, id).await?;
+    let tag = catalog::get_tag(state, tag_id).await?;
+    if let Some(site) = site
+        && (tag.namespace != "album" || !catalog::album_in_site(state, site, tag_id).await?)
+    {
+        return Err(missing());
+    }
     if !tag_media::valid_cover_jpeg(&bytes) {
         return Err(Error(
             StatusCode::BAD_REQUEST,
@@ -507,11 +608,17 @@ async fn save_tag_cover(
         ));
     }
     if let Some(media_id) = selection.media_id {
-        let asset = media::source(&state, media_id)
-            .await?
-            .filter(|asset| asset.kind == MediaKind::Image);
-        if asset.is_none() {
-            return Err(missing());
+        if let Some(site) = site {
+            if !tag_media::site_cover_contains_media(state, site, tag_id, media_id).await? {
+                return Err(missing());
+            }
+        } else {
+            let asset = media::source(state, media_id)
+                .await?
+                .filter(|asset| asset.kind == MediaKind::Image);
+            if asset.is_none() {
+                return Err(missing());
+            }
         }
     }
     let crop = selection
@@ -528,22 +635,78 @@ async fn save_tag_cover(
     }) {
         return Err(invalid_crop());
     }
-    tag_media::save_cover(
-        &state,
-        id,
-        &bytes,
-        selection.media_id,
-        crop.map(|crop| json!(crop)),
-    )
-    .await?;
+    match site {
+        Some(site) => {
+            tag_media::save_site_cover(
+                state,
+                site,
+                tag_id,
+                &bytes,
+                selection.media_id,
+                crop.map(|crop| json!(crop)),
+            )
+            .await?;
+        }
+        None => {
+            tag_media::save_cover(
+                state,
+                tag_id,
+                &bytes,
+                selection.media_id,
+                crop.map(|crop| json!(crop)),
+            )
+            .await?;
+        }
+    }
     Ok(Json(json!({"saved":true})))
+}
+
+async fn save_tag_cover(
+    AppState(state): AppState<State>,
+    Path(id): Path<i64>,
+    Query(selection): Query<CoverQuery>,
+    bytes: Bytes,
+) -> Api<Json<Value>> {
+    let site = selection.site;
+    save_cover_for(&state, id, site, selection, bytes).await
+}
+
+async fn save_site_album_cover(
+    AppState(state): AppState<State>,
+    Path((site, album)): Path<(i64, i64)>,
+    Query(selection): Query<CoverQuery>,
+    bytes: Bytes,
+) -> Api<Json<Value>> {
+    save_cover_for(&state, album, Some(site), selection, bytes).await
+}
+
+async fn reset_cover_for(state: &State, tag_id: i64, site: Option<i64>) -> Api<()> {
+    catalog::get_tag(state, tag_id).await?;
+    if let Some(site) = site {
+        if !catalog::album_in_site(state, site, tag_id).await? {
+            return Err(missing());
+        }
+        tag_media::reset_site_cover(state, site, tag_id).await?;
+    } else {
+        tag_media::reset_cover(state, tag_id).await?;
+    }
+    Ok(())
 }
 
 async fn reset_tag_cover(
     AppState(state): AppState<State>,
     Path(id): Path<i64>,
+    Query(site): Query<SiteQuery>,
 ) -> Api<Json<Value>> {
-    tag_media::reset_cover(&state, id).await?;
+    reset_cover_for(&state, id, site.site).await?;
+    Ok(Json(json!({"saved":true})))
+}
+
+async fn reset_site_album_cover(
+    AppState(state): AppState<State>,
+    Path((site, album)): Path<(i64, i64)>,
+) -> Api<Json<Value>> {
+    reset_cover_for(&state, album, Some(site)).await?;
     Ok(Json(json!({"saved":true})))
 }
 
@@ -572,6 +735,30 @@ async fn order_tag(
         }
     }
     Ok(Json(catalog::get_tag(&state, id).await?))
+}
+
+async fn order_site_album(
+    AppState(state): AppState<State>,
+    Path((site, album)): Path<(i64, i64)>,
+    Json(order): Json<TagOrder>,
+) -> Api<Json<catalog::Term>> {
+    if !catalog::album_in_site(&state, site, album).await? {
+        return Err(missing());
+    }
+    match (order.media_id, order.direction) {
+        (None, None) => tag_media::reset_order_site(&state, site, album).await?,
+        (Some(media_id), Some(direction @ (-1 | 1))) => {
+            tag_media::move_item_site(&state, site, album, media_id, direction).await?
+        }
+        _ => {
+            return Err(Error(
+                StatusCode::BAD_REQUEST,
+                "invalid_order",
+                "Choose a valid move",
+            ));
+        }
+    }
+    Ok(Json(catalog::get_tag(&state, album).await?))
 }
 
 async fn status(AppState(state): AppState<State>) -> Api<Json<Value>> {

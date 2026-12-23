@@ -302,12 +302,15 @@ test('restores gallery filters from the URL', async () => {
 test('opens an album from a shared link after resolving it', async () => {
   const requests = mockGallery({
     responses: {
-      '/api/tags/3': Response.json({
+      '/api/albums/3': Response.json({
         id: 3,
         name: 'Trip',
         namespace: 'album',
         description: 'Notes',
-        manual_order: false
+        manual_order: false,
+        media_count: 2,
+        site_ids: [],
+        sites: []
       })
     }
   });
@@ -317,7 +320,8 @@ test('opens an album from a shared link after resolving it', async () => {
   expect(await screen.findByRole('heading', { name: 'Trip' })).toBeTruthy();
   expect(screen.getByText('Notes')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'All albums' })).toBeNull();
-  expect(requests.filter((entry) => entry.pathname === '/api/tags/3')).toHaveLength(1);
+  expect(requests.filter((entry) => entry.pathname === '/api/albums/3')).toHaveLength(1);
+  expect(requests.some((entry) => entry.pathname === '/api/tags/3')).toBe(false);
   await waitFor(() => {
     const media = requests.filter((entry) => entry.pathname === '/api/media');
     expect(media).toHaveLength(1);

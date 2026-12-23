@@ -1,7 +1,7 @@
 <script>
   import { text } from './i18n.js';
 
-  let { asset = null, tagId, onsaved, onreset, children } = $props();
+  let { asset = null, tagId, onsaved, onreset, children, site = null } = $props();
   let canvas = $state();
   let image = $state(null);
   let zoom = $state(1);
@@ -94,6 +94,7 @@
       const params = new URLSearchParams();
       if (asset) params.set('media_id', asset.id);
       if (cropBounds) params.set('crop', JSON.stringify(cropBounds));
+      if (site !== null && site !== undefined) params.set('site', site);
       const body = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
       if (!body) throw Error(text.coverUnavailable);
       const response = await fetch('/api/tags/' + tagId + '/cover?' + params, {
