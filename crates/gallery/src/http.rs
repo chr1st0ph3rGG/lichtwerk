@@ -127,8 +127,13 @@ pub(crate) fn router(state: State) -> Router {
         .route("/media", get(list_media))
         .route("/media/labels", post(bulk_labels))
         .route("/albums", get(list_albums))
+        .route("/albums/{id}", get(album_detail))
         .route("/albums/{id}/tags", get(album_tags))
         .route("/albums/{id}/previews", post(warm_album_previews))
+        .route("/sites", get(list_sites))
+        .route("/sites/{id}", get(site_detail))
+        .route("/sites/{id}/albums", get(list_site_albums))
+        .route("/sites/{id}/albums/{album}", get(site_album_detail))
         .route("/people", post(create_person))
         .route("/options", get(options))
         .route("/tags", get(list_tags).post(create_tag))
@@ -286,6 +291,50 @@ async fn list_albums(
 ) -> Api<Json<catalog::Page<catalog::Album>>> {
     let cursor = narrow(filter.cursor, catalog::Cursor::into_album_page)?;
     Ok(Json(catalog::albums(&state, filter, cursor).await?))
+}
+
+async fn album_detail(
+    AppState(state): AppState<State>,
+    Path(id): Path<i64>,
+) -> Api<Json<catalog::AlbumDetail>> {
+    Ok(Json(catalog::album_detail(&state, id).await?))
+}
+
+async fn list_sites(
+    AppState(state): AppState<State>,
+    Query(filter): Query<catalog::Filter>,
+) -> Api<Json<catalog::Page<catalog::SiteEntry>>> {
+    let cursor = narrow(filter.cursor, catalog::Cursor::site_id)?;
+    Ok(Json(catalog::sites(&state, filter, cursor).await?))
+}
+
+async fn site_detail(
+    AppState(state): AppState<State>,
+    Path(id): Path<i64>,
+) -> Api<Json<catalog::SiteEntry>> {
+    Ok(Json(catalog::site(&state, id).await?))
+}
+
+async fn list_site_albums(
+    AppState(state): AppState<State>,
+    Path(id): Path<i64>,
+    Query(filter): Query<catalog::Filter>,
+) -> Api<Json<catalog::Page<catalog::Album>>> {
+    let cursor = narrow(filter.cursor, catalog::Cursor::album_id)?;
+    Ok(Json(
+        catalog::site_albums(&state, id, filter, cursor).await?,
+    ))
+}
+
+async fn site_album_detail(
+    AppState(state): AppState<State>,
+    Path((site, album)): Path<(i64, i64)>,
+) -> Api<Json<catalog::AlbumDetail>> {
+    let detail = catalog::album_detail(&state, album).await?;
+    if !detail.belongs_to_site(site) {
+        return Err(missing());
+    }
+    Ok(Json(detail))
 }
 
 async fn list_tags(

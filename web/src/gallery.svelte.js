@@ -1,27 +1,44 @@
 import { untrack } from 'svelte';
 import { api } from './api.svelte.js';
-import { profileView } from './profileView.svelte.js';
 import { route } from './router.svelte.js';
 
-export function createGallery({ enabled, activeTag, onReload, setError, onProfileRestored }) {
+export function createGallery({ enabled, activeTag, onReload, setError }) {
   let items = $state([]);
   let next = $state(null);
   let loading = $state(false);
   let controller;
+  const cache = new Map();
+  let active = null;
 
+  const siteAlbums = $derived(route.page === 'sites' && route.site !== null && route.album === null);
   const albumMode = $derived(
     (route.page === 'albums' && route.album === null) ||
-      (route.page === 'people' && route.person !== null && route.album === null && route.view === 'albums')
+      (route.page === 'people' && route.person !== null && route.album === null && route.view === 'albums') ||
+      siteAlbums
   );
   const visible = $derived(
-    route.page === 'media' || route.page === 'albums' || route.person !== null || route.tag !== null
+    route.page === 'media' ||
+      route.page === 'albums' ||
+      route.person !== null ||
+      (route.page === 'sites' && route.site !== null) ||
+      route.tag !== null
   );
   const viewerItems = $derived(albumMode ? items.flatMap((item) => (item.video ? [item.video] : [])) : items);
 
   function pathFor(append) {
     const params = new URLSearchParams();
-    if (albumMode && route.person !== null) params.set('person', route.person);
-    else if (route.personFilter !== null) params.set('person', route.personFilter);
+    if (siteAlbums) {
+      if (route.personFilter !== null) params.set('person', route.personFilter);
+      if (route.query.trim()) params.set('q', route.query.trim());
+      if (route.tags.length) params.set('tags', route.tags.join(','));
+      if (route.sort) params.set('sort', route.sort);
+      if (append && next) params.set('cursor', next);
+      return `/sites/${route.site}/albums?` + params;
+    }
+    if (albumMode) {
+      if (route.person !== null) params.set('person', route.person);
+      else if (route.personFilter !== null) params.set('person', route.personFilter);
+    } else if (route.personFilter !== null) params.set('person', route.personFilter);
     const tag = albumMode ? null : activeTag();
     if (tag) params.set('gallery', tag.id);
     if (route.kind && !albumMode) params.set('kind', route.kind);
@@ -56,22 +73,34 @@ export function createGallery({ enabled, activeTag, onReload, setError, onProfil
   }
 
   $effect(() => {
-    if (!visible || !enabled()) return;
+    const entry = route.entry;
     const path = pathFor(false);
-    onReload();
-    const saved = untrack(() => {
-      if (profileView.scroll === null || profileView.person !== route.person || profileView.path !== path) return null;
-      const record = { items: profileView.items, next: profileView.next, scroll: profileView.scroll };
-      profileView.scroll = null;
-      return record;
-    });
-    if (saved) {
-      items = [...saved.items];
-      next = saved.next;
+    const visibleNow = visible;
+    const enabledNow = enabled();
+    if (active && (active.entry !== entry || active.path !== path)) {
+      const saved = untrack(() => ({ items: [...items], next }));
+      cache.set(active.entry, { path: active.path, ...saved });
+    }
+    if (!visibleNow || !enabledNow) {
+      controller?.abort();
       loading = false;
-      onProfileRestored?.(saved.scroll);
       return;
     }
+    const cached = cache.get(entry);
+    if (cached && cached.path === path) {
+      onReload();
+      controller?.abort();
+      items = [...cached.items];
+      next = cached.next;
+      loading = false;
+      active = { entry, path };
+      return;
+    }
+    active = { entry, path };
+    onReload();
+    items = [];
+    next = null;
+    loading = true;
     const timer = setTimeout(() => load(false, path), route.query ? 220 : 0);
     return () => {
       clearTimeout(timer);
@@ -80,13 +109,8 @@ export function createGallery({ enabled, activeTag, onReload, setError, onProfil
     };
   });
 
-  function rememberProfile(url, scroll) {
-    profileView.person = route.person;
-    profileView.url = url;
-    profileView.path = pathFor(false);
-    profileView.items = [...items];
-    profileView.next = next;
-    profileView.scroll = scroll;
+  function clearCache() {
+    cache.clear();
   }
 
   return {
@@ -109,6 +133,6 @@ export function createGallery({ enabled, activeTag, onReload, setError, onProfil
       return viewerItems;
     },
     load,
-    rememberProfile
+    clearCache
   };
 }

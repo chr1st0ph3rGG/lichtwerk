@@ -2,8 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import TagDirectory from '../src/TagDirectory.svelte';
-import { resetProfileView } from '../src/profileView.svelte.js';
-import { resetPeopleDirectory } from '../src/peopleDirectory.svelte.js';
+import { resetPeopleDirectory, resetSitesDirectory, resetTagDirectory } from '../src/directoryState.svelte.js';
 import { resetTagStore } from '../src/tagStore.svelte.js';
 import { navigate, route } from '../src/router.svelte.js';
 
@@ -17,7 +16,8 @@ const outdoor = { id: 14, name: 'Outdoor', namespace: '' };
 beforeEach(() => {
   navigate('/media', { replace: true });
   resetPeopleDirectory();
-  resetProfileView();
+  resetSitesDirectory();
+  resetTagDirectory();
   resetTagStore();
 });
 

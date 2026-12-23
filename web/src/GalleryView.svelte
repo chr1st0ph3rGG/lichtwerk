@@ -3,7 +3,6 @@
   import { countLabel, text } from './i18n.js';
   import { api } from './api.svelte.js';
   import { route, patch, openAlbum, openPage } from './router.svelte.js';
-  import { resetProfileView } from './profileView.svelte.js';
   import { tagStore, remember } from './tagStore.svelte.js';
   import GalleryGrid from './GalleryGrid.svelte';
   import SortSelect from './SortSelect.svelte';
@@ -47,7 +46,7 @@
 
   // A new view leaves manual reordering.
   $effect(() => {
-    void [route.page, route.album, route.person, route.tag, route.view];
+    void [route.page, route.album, route.site, route.person, route.tag, route.view];
     reordering = false;
   });
 
@@ -56,7 +55,7 @@
   $effect(() => {
     void coverRevision;
     const album = route.album;
-    if (album === null) return;
+    if (album === null || pending || route.legacy) return;
     const controller = new AbortController();
     api(`/albums/${album}/previews`, { body: {}, signal: controller.signal }).catch(() => {});
     return () => controller.abort();
@@ -67,7 +66,6 @@
   }
 
   function switchProfileView(view) {
-    resetProfileView();
     patch({ view: view === 'media' ? 'media' : null, kind: null, q: null, tags: null, person: null });
   }
 
@@ -81,8 +79,10 @@
   }
 
   function open(item) {
-    if (albumMode && !item.video) openAlbum(item, gallery.rememberProfile);
-    else onshowasset(item.video ?? item);
+    if (albumMode && !item.video) {
+      const contextSite = route.page === 'sites' && route.album === null ? route.site : null;
+      openAlbum(item, contextSite);
+    } else onshowasset(item.video ?? item);
   }
 
   async function moveItem(item, direction) {
@@ -217,7 +217,7 @@
     <h2>{albumMode ? text.noAlbums : text.noMedia}</h2>
     {#if route.query || route.tags.length || route.personFilter !== null || route.kind}
       <button class="secondary" onclick={resetFilters}>{text.resetFilters}</button>
-    {:else if route.person === null && route.album === null}
+    {:else if route.person === null && route.album === null && route.page !== 'sites'}
       <button class="secondary" onclick={() => openPage('import')}>{text.goToImport}</button>
     {/if}
   </section>

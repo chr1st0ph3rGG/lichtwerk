@@ -67,6 +67,21 @@ function mockGallery({
       case '/api/tags':
         return Response.json({ items: [], next: null });
       default:
+        if (/^\/api\/albums\/\d+$/.test(pathname)) {
+          if (responses[pathname]) return responses[pathname];
+          const id = Number(pathname.split('/').at(-1));
+          const found = [...albums, trip].find((album) => album.id === id);
+          return Response.json({
+            id,
+            name: found?.name ?? `Album ${id}`,
+            namespace: 'album',
+            description: null,
+            source_path: found?.source_path ?? null,
+            manual_order: false,
+            media_count: found?.media_count ?? 0,
+            site_ids: []
+          });
+        }
         if (/^\/api\/albums\/\d+\/previews$/.test(pathname)) return Response.json({ queued: 0 });
         if (/^\/api\/albums\/\d+\/tags$/.test(pathname)) return Response.json([]);
         throw Error(`Unexpected request ${path}`);
@@ -301,7 +316,7 @@ test('opens an album from a shared link after resolving it', async () => {
 
   expect(await screen.findByRole('heading', { name: 'Trip' })).toBeTruthy();
   expect(screen.getByText('Notes')).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'All albums' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'All albums' })).toBeNull();
   expect(requests.filter((entry) => entry.pathname === '/api/tags/3')).toHaveLength(1);
   await waitFor(() => {
     const media = requests.filter((entry) => entry.pathname === '/api/media');

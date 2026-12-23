@@ -1,15 +1,15 @@
 <script>
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { Album, ArrowDown, ChevronRight, CirclePlay, Images, Plus, Search } from 'lucide-svelte';
   import { text } from './i18n.js';
   import { api } from './api.svelte.js';
-  import { openDirectoryTag } from './router.svelte.js';
-  import { peopleDirectory } from './peopleDirectory.svelte.js';
+  import { historyNavigation, openDirectoryTag, restoreScrollForEntry, route } from './router.svelte.js';
+  import { peopleDirectory, sitesDirectory, tagDirectory } from './directoryState.svelte.js';
   import IconCount from './IconCount.svelte';
   import SortSelect from './SortSelect.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
 
-  let { revision, scanRevision, peopleOnly = false, oncreate } = $props();
+  let { revision, scanRevision, peopleOnly = false, sitesOnly = false, oncreate } = $props();
   const scopes = [
     { id: '', label: text.all },
     { id: 'general', label: text.generalTags },
@@ -17,17 +17,17 @@
     { id: 'album', label: text.albums }
   ];
   const initials = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ', '#'];
-  // A profile holds the people directory in peopleDirectory; keep the saved
-  // listing when the catalog has not changed since it was captured.
-  const restoring = untrack(() => peopleOnly && peopleDirectory.scroll !== null);
-  const reuseEntries = restoring && untrack(() => peopleDirectory.scanRevision === scanRevision);
-  let query = $state(restoring ? peopleDirectory.query : '');
-  let scope = $state('');
-  let initial = $state(restoring ? peopleDirectory.initial : '');
-  let sort = $state(restoring ? peopleDirectory.sort : '');
-  let entries = $state(reuseEntries ? peopleDirectory.entries : []);
-  let next = $state(reuseEntries ? peopleDirectory.next : null);
-  let restoreScroll = restoring ? peopleDirectory.scroll : null;
+  const stateStore = untrack(() => (peopleOnly ? peopleDirectory : sitesOnly ? sitesDirectory : tagDirectory));
+  // Keep the saved listing when the catalog has not changed since it was captured.
+  const restoring = untrack(() => stateStore.scroll !== null);
+  const reuseEntries = restoring && untrack(() => stateStore.scanRevision === scanRevision);
+  let query = $state(restoring ? stateStore.query : '');
+  let scope = $state(restoring ? stateStore.scope : '');
+  let initial = $state(restoring ? stateStore.initial : '');
+  let sort = $state(restoring ? stateStore.sort : '');
+  let entries = $state(reuseEntries ? stateStore.entries : []);
+  let next = $state(reuseEntries ? stateStore.next : null);
+  let restoreScroll = restoring ? stateStore.scroll : null;
   let restoringEntries = reuseEntries;
   let loading = $state(!restoringEntries);
   let error = $state('');
@@ -37,7 +37,8 @@
   let createError = $state('');
   let nameInput = $state();
   let request;
-  const searchLabel = $derived(peopleOnly ? text.searchPeople : text.searchDirectory);
+  const searchLabel = $derived(peopleOnly ? text.searchPeople : sitesOnly ? text.searchSites : text.searchDirectory);
+  const pendingScroll = $derived(historyNavigation.entry === route.entry ? historyNavigation.pendingScroll : null);
 
   async function load(search, namespace, letter, order, cursor, signal) {
     loading = true;
@@ -45,11 +46,13 @@
     try {
       const params = new URLSearchParams();
       if (search) params.set('q', search);
-      if (namespace) params.set('scope', namespace);
-      if (letter) params.set('initial', letter);
+      if (!sitesOnly) {
+        if (namespace) params.set('scope', namespace);
+        if (letter) params.set('initial', letter);
+      }
       if (order) params.set('sort', order);
       if (cursor) params.set('cursor', cursor);
-      const result = await api('/tags?' + params, { signal });
+      const result = await api((sitesOnly ? '/sites?' : '/tags?') + params, { signal });
       if (signal.aborted) return;
       entries = cursor ? [...entries, ...result.items] : result.items;
       next = result.next;
@@ -84,20 +87,22 @@
   });
 
   $effect(() => {
-    if (restoreScroll === null || loading) return;
-    const target = restoreScroll;
+    if (loading) return;
+    if (restoreScroll === null && pendingScroll === null) return;
+    const target = restoreScroll ?? pendingScroll;
     restoreScroll = null;
-    window.scrollTo(0, target);
+    const entry = route.entry;
+    tick().then(() => restoreScrollForEntry(entry, target));
   });
 
   $effect(() => {
-    if (!peopleOnly) return;
-    peopleDirectory.query = query;
-    peopleDirectory.initial = initial;
-    peopleDirectory.sort = sort;
-    peopleDirectory.entries = entries;
-    peopleDirectory.next = next;
-    peopleDirectory.scanRevision = scanRevision;
+    stateStore.query = query;
+    stateStore.scope = scope;
+    stateStore.initial = initial;
+    stateStore.sort = sort;
+    stateStore.entries = entries;
+    stateStore.next = next;
+    stateStore.scanRevision = scanRevision;
   });
 
   $effect(() => {
@@ -133,7 +138,7 @@
     <input type="search" placeholder={searchLabel} aria-label={searchLabel} bind:value={query} />
   </label>
   <SortSelect value={sort} dateAdded onchange={(value) => (sort = value)} />
-  {#if !peopleOnly}
+  {#if !peopleOnly && !sitesOnly}
     <button
       class="primary"
       aria-expanded={creating}
@@ -180,7 +185,7 @@
     {/each}
   </div>
 {/if}
-{#if !peopleOnly}
+{#if !peopleOnly && !sitesOnly}
   <div class="tabs directory-scopes" role="group" aria-label={text.directoryScope}>
     {#each scopes as entry (entry.id)}
       <button class:active={scope === entry.id} aria-pressed={scope === entry.id} onclick={() => (scope = entry.id)}>
@@ -190,16 +195,24 @@
   </div>
 {/if}
 {#if error}<p class="error" role="alert">{error}</p>{/if}
-{#if peopleOnly}
+{#if peopleOnly || sitesOnly}
   <div class="person-grid">
-    {#each entries as person (person.id)}
-      <button onclick={() => openDirectoryTag(person)}>
+    {#each entries as entry (entry.id)}
+      <button onclick={() => openDirectoryTag(entry)}>
         <span class="avatar">
-          <TagThumbnail id={person.id} {revision} initials={person.name.slice(0, 2).toUpperCase()} />
+          <TagThumbnail
+            id={entry.id}
+            {revision}
+            initials={peopleOnly ? entry.name.slice(0, 2).toUpperCase() : undefined}
+          />
         </span>
         <span class="directory-card-copy">
-          <strong>{person.name}</strong>
-          {@render personCounts(person)}
+          <strong>{entry.name}</strong>
+          {#if peopleOnly}
+            {@render personCounts(entry)}
+          {:else}
+            <small><IconCount icon={Album} labels={text.albumTotal} count={entry.album_count} /></small>
+          {/if}
         </span>
         <ChevronRight size={17} />
       </button>
@@ -237,7 +250,13 @@
 {#if !entries.length}
   {#if loading}<p class="muted" role="status">{text.loading}</p>
   {:else if !error}<p class="muted">
-      {query.trim() || initial ? text.noSearchResults : peopleOnly ? text.noPeople : text.noTags}
+      {query.trim() || initial
+        ? text.noSearchResults
+        : peopleOnly
+          ? text.noPeople
+          : sitesOnly
+            ? text.noSites
+            : text.noTags}
     </p>{/if}
 {/if}
 {#if next}

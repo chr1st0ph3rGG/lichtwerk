@@ -1,9 +1,9 @@
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { session } from '../src/api.svelte.js';
-import { resetPeopleDirectory } from '../src/peopleDirectory.svelte.js';
+import { resetDirectories } from '../src/directoryState.svelte.js';
 import { resetTagStore } from '../src/tagStore.svelte.js';
 import { navigate } from '../src/router.svelte.js';
 
@@ -12,7 +12,7 @@ const person = { id: 11, name: 'Person B', namespace: 'person', album_count: 1, 
 
 beforeEach(() => {
   navigate('/media', { replace: true });
-  resetPeopleDirectory();
+  resetDirectories();
   resetTagStore();
   session.status = 'loading';
 });
@@ -54,13 +54,14 @@ function mockDirectory() {
   return requests;
 }
 
-test('restores the people letter filter and scroll position after visiting a profile', async () => {
+test('restores the people letter filter, loaded pages, and scroll position after a browser back navigation', async () => {
   mockDirectory();
   const user = userEvent.setup();
   const scrollTo = vi.spyOn(window, 'scrollTo');
   render(App);
 
-  await user.click(await screen.findByRole('button', { name: 'People', exact: true }));
+  const library = await screen.findByRole('navigation', { name: 'Library' });
+  await user.click(within(library).getByRole('button', { name: 'People', exact: true }));
   await screen.findByRole('button', { name: /Person B/ });
   const letterP = screen.getByRole('button', { name: 'P', exact: true });
   await user.click(letterP);
@@ -72,11 +73,12 @@ test('restores the people letter filter and scroll position after visiting a pro
   await screen.findByRole('heading', { name: 'Person B', exact: true });
 
   scrollTo.mockClear();
-  await user.click(screen.getByRole('button', { name: 'All people', exact: true }));
+  history.back();
   await screen.findByRole('heading', { name: 'People', exact: true });
-
-  expect(screen.getByRole('button', { name: 'P', exact: true }).getAttribute('aria-pressed')).toBe('true');
-  await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(0, 420));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'P', exact: true }).getAttribute('aria-pressed')).toBe('true')
+  );
+  await waitFor(() => expect(scrollTo.mock.calls.some(([x, y]) => x === 0 && y === 420)).toBe(true));
   expect(screen.getByRole('button', { name: /Person B/ })).toBeTruthy();
   expect(screen.queryByRole('button', { name: /Guest person/ })).toBeNull();
 });
@@ -90,7 +92,8 @@ test('lands at the top of All people when the profile was not opened from the di
 
   await screen.findByRole('heading', { name: 'Person B', exact: true });
   scrollTo.mockClear();
-  await user.click(screen.getByRole('button', { name: 'All people', exact: true }));
+  const library = await screen.findByRole('navigation', { name: 'Library' });
+  await user.click(within(library).getByRole('button', { name: 'People', exact: true }));
   await screen.findByRole('heading', { name: 'People', exact: true });
 
   expect(screen.getByRole('button', { name: 'All', exact: true }).getAttribute('aria-pressed')).toBe('true');

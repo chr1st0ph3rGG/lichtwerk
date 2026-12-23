@@ -83,6 +83,14 @@ until("/api/status", lambda data: data.get("id") == scan["id"] and data.get("sta
 assert all(tag["id"] != album["id"] for tag in call(album_asset)["tags"])
 # Restore the album assignment for the remaining smoke and browser checks.
 call(album_asset, {"tag_id": album["id"]})
+site = call("/api/tags", {"name": "site::Studio site"})
+assert site["namespace"] == "site"
+call(f"/api/asset/{ids['album.jpg']}/label", {"tag_id": site["id"]})
+empty_site = call("/api/tags", {"name": "site::Empty site"})
+assert empty_site["namespace"] == "site"
+sites = {entry["name"]: entry for entry in call("/api/sites")["items"]}
+assert sites["Studio site"]["album_count"] == 1
+assert sites["Empty site"]["album_count"] == 0
 try:
     call(bulk, {"media_ids": [ids["direct.jpg"], -1], "new_tag": "Atomic error check"})
     raise AssertionError("Batch accepted an unknown media ID")

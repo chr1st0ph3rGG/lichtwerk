@@ -18,7 +18,7 @@
 
   // A new view clears the filter search and its fetched options.
   $effect(() => {
-    void [route.page, route.album, route.person, route.tag, route.view];
+    void [route.page, route.album, route.site, route.person, route.tag, route.view];
     filterSearch = '';
   });
 

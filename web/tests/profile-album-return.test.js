@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { session } from '../src/api.svelte.js';
-import { resetProfileView } from '../src/profileView.svelte.js';
+import { resetDirectories } from '../src/directoryState.svelte.js';
 import { resetTagStore } from '../src/tagStore.svelte.js';
 import { navigate } from '../src/router.svelte.js';
 
@@ -13,7 +13,7 @@ const autumn = { id: 4, name: 'Autumn', namespace: 'album', media_count: 1 };
 
 beforeEach(() => {
   navigate('/media', { replace: true });
-  resetProfileView();
+  resetDirectories();
   resetTagStore();
   session.status = 'loading';
 });
@@ -39,16 +39,40 @@ function mockProfile() {
         case '/api/tags/11':
           return Response.json({ ...person, manual_order: false });
         case '/api/tags/3':
-          return Response.json({ ...trip, manual_order: false });
-        case '/api/albums': {
+          return Response.json({ ...trip, description: null, source_path: null, manual_order: false });
+        case '/api/tags/4':
+          return Response.json({ ...autumn, description: null, source_path: null, manual_order: false });
+        case '/api/albums/3':
+          return Response.json({
+            id: 3,
+            name: 'Trip',
+            namespace: 'album',
+            description: null,
+            source_path: null,
+            manual_order: false,
+            media_count: 2,
+            site_ids: []
+          });
+        case '/api/albums/4':
+          return Response.json({
+            id: 4,
+            name: 'Autumn',
+            namespace: 'album',
+            description: null,
+            source_path: null,
+            manual_order: false,
+            media_count: 1,
+            site_ids: []
+          });
+        case '/api/albums':
           if (searchParams.get('q')) return Response.json({ items: [trip], next: null });
           if (searchParams.get('cursor') === 'c1') return Response.json({ items: [autumn], next: null });
           return Response.json({ items: [trip], next: 'c1' });
-        }
         case '/api/media':
           return Response.json({ items: [], next: null });
         default:
           if (/^\/api\/albums\/\d+\/previews$/.test(pathname)) return Response.json({ queued: 0 });
+          if (/^\/api\/albums\/\d+\/tags$/.test(pathname)) return Response.json([]);
           throw Error(`Unexpected request ${path}`);
       }
     })
@@ -59,7 +83,7 @@ function mockProfile() {
 const button = (name) => screen.getByRole('button', { name, exact: true });
 const albumFetchCount = (requests) => requests.filter((entry) => entry.pathname === '/api/albums').length;
 
-test('restores the profile albums, loaded pages, and scroll position after viewing an album', async () => {
+test('restores the profile albums, loaded pages, and scroll position after browser back', async () => {
   const requests = mockProfile();
   const user = userEvent.setup();
   const scrollTo = vi.spyOn(window, 'scrollTo');
@@ -74,9 +98,10 @@ test('restores the profile albums, loaded pages, and scroll position after viewi
   Object.defineProperty(window, 'scrollY', { value: 380, configurable: true });
   await user.click(tripCard);
   await screen.findByRole('heading', { name: 'Trip', exact: true });
+  expect(location.pathname).toBe('/albums/3');
 
   scrollTo.mockClear();
-  await user.click(button('Person B'));
+  history.back();
   await screen.findByRole('heading', { name: 'Person B', exact: true });
 
   expect(screen.getByRole('button', { name: 'Open Trip', exact: true })).toBeTruthy();
@@ -86,7 +111,7 @@ test('restores the profile albums, loaded pages, and scroll position after viewi
 });
 
 test('restores the profile search filter when returning from an album', async () => {
-  const requests = mockProfile();
+  mockProfile();
   const user = userEvent.setup();
   navigate('/people/11', { replace: true });
   render(App);
@@ -94,15 +119,11 @@ test('restores the profile search filter when returning from an album', async ()
   const search = await screen.findByRole('searchbox', { name: 'Search albums' });
   await screen.findByRole('button', { name: 'Open Trip', exact: true });
   await user.type(search, 'Trip');
-  await waitFor(() =>
-    expect(
-      requests.some(({ pathname, searchParams }) => pathname === '/api/albums' && searchParams.get('q') === 'Trip')
-    ).toBe(true)
-  );
+  await waitFor(() => expect(location.search).toBe('?q=Trip'));
   await user.click(await screen.findByRole('button', { name: 'Open Trip', exact: true }));
   await screen.findByRole('heading', { name: 'Trip', exact: true });
 
-  await user.click(button('Person B'));
+  history.back();
   await screen.findByRole('heading', { name: 'Person B', exact: true });
 
   expect(location.pathname).toBe('/people/11');
@@ -111,19 +132,12 @@ test('restores the profile search filter when returning from an album', async ()
   expect(screen.getByRole('button', { name: 'Open Trip', exact: true })).toBeTruthy();
 });
 
-test('lands at the top of the profile when the album was opened directly', async () => {
-  mockProfile();
-  const user = userEvent.setup();
-  const scrollTo = vi.spyOn(window, 'scrollTo');
+test('replaces a legacy person-scoped album URL with the canonical standalone route', async () => {
+  const requests = mockProfile();
   navigate('/people/11/albums/3', { replace: true });
   render(App);
 
-  const back = await screen.findByRole('button', { name: 'Person B', exact: true });
-  scrollTo.mockClear();
-  await user.click(back);
-  await screen.findByRole('heading', { name: 'Person B', exact: true });
-
-  expect(await screen.findByRole('button', { name: 'Open Trip', exact: true })).toBeTruthy();
-  await waitFor(() => expect(scrollTo).toHaveBeenCalled());
-  expect(scrollTo.mock.calls.every(([x, y]) => x === 0 && y === 0)).toBe(true);
+  expect(await screen.findByRole('heading', { name: 'Trip', exact: true })).toBeTruthy();
+  expect(location.pathname).toBe('/albums/3');
+  expect(requests.some((entry) => entry.pathname === '/api/albums/3')).toBe(true);
 });
