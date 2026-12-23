@@ -35,6 +35,15 @@ Lichtwerk is a self-hosted media gallery. Rust owns the API, scanner, and previe
 
 - Keep application configuration and credentials in `.env.example`. Define Docker settings such as images, published ports, container users, and host bind mount paths directly in Compose.
 
+## Issue completion
+
+Before marking an issue done or requesting final review, compare the final diff with the issue's acceptance criteria and check both documentation and the development harness.
+
+- Update the relevant README or guides when behavior, configuration, or operating instructions change. Update this file when repository conventions or code ownership change.
+- Update the automated checks, fixtures, or CI steps that cover the changed behavior. Add regression coverage when existing checks would miss a recurrence. Update [the development harness guide](docs/development-harness.md) when commands, prerequisites, coverage, or expected results change.
+- Include these updates in the same pull request as the implementation. Record what changed for documentation and for the harness in the [pull request template](.github/pull_request_template.md). For either area that needs no update, explain why the existing guidance or checks still apply.
+- Run the applicable checks and report results and blockers in the pull request. Use the issue-closing keyword for a completed issue so GitHub closes it when the pull request merges into the default branch.
+
 ## Verification
 
 Verify Rust changes with `cargo fmt --all -- --check`, `cargo check --locked --workspace --all-targets`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo test --locked --workspace`. Use the change-to-check table and the isolated run instructions in [the development harness guide](docs/development-harness.md). Report the checks that ran and any environmental blockers. Run the synthetic catalog benchmark separately for changes that affect query plans or indexing.
