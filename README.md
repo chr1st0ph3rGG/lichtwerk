@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="CI status on main" /></a>
+  <a href="https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/publish.yml?query=branch%3Amain"><img src="https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/publish.yml/badge.svg?branch=main&amp;event=push" alt="Validation and publishing status on main" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue" alt="License: AGPL-3.0-only" /></a>
   <a href="https://hub.docker.com/r/chr1st0ph3rgg/lichtwerk"><img src="https://img.shields.io/docker/pulls/chr1st0ph3rgg/lichtwerk?logo=docker" alt="Docker Hub pulls" /></a>
   <a href="https://github.com/chr1st0ph3rGG/lichtwerk"><img src="https://badgen.net/github/stars/chr1st0ph3rGG/lichtwerk" alt="GitHub stars" /></a>

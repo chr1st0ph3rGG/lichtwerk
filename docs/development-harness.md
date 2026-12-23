@@ -11,7 +11,7 @@ Never commit or push directly to `main`. Every change, including documentation a
 3. Open a pull request and complete the [pull request checklist](../.github/pull_request_template.md). When the pull request completes an issue, add `Closes #<issue number>` to its description. CI runs the same checks for every pull request.
 4. Merge once the applicable checks pass and the issue completion criteria below are met, then delete the branch.
 
-The `main` branch requires a pull request before merging, including for administrators, and rejects direct pushes and force pushes. A merged pull request still triggers the push workflow on `main`, including Docker Hub publishing.
+The `main` branch requires a pull request before merging, including for administrators, and rejects direct pushes and force pushes. A merged pull request triggers the Publish workflow on `main`. Publishing validates the actual merged Git tree before uploading Docker images.
 
 ## Complete an issue
 
@@ -40,7 +40,11 @@ Before final review, check the finished change against the issue's acceptance cr
 
 ## Run locally or in CI
 
-GitHub Actions runs [CI](../.github/workflows/ci.yml) for pull requests, pushes to main, release tags, and manual runs. The test job checks Rust formatting and unit tests, then runs the functional harness with PostgreSQL 17 and Chrome. A separate frontend job runs ESLint, Prettier checks, the type check, and Vitest with the coverage gate. Another job validates Compose and builds a local Docker image. These checks use disposable inputs. Eligible runs publish to Docker Hub after all checks pass.
+GitHub Actions runs [CI](../.github/workflows/ci.yml) for pull requests, merge groups, and manual runs. The test job checks Rust formatting and unit tests, then runs the functional harness with PostgreSQL 17 and Chrome. A separate frontend job runs ESLint, Prettier checks, the type check, and Vitest with the coverage gate. Another job validates Compose and builds a local Docker image. These checks use disposable inputs. The workflow exposes a stable required status check named `CI passed`.
+
+[Publish](../.github/workflows/publish.yml) calls the same CI workflow when a push reaches main or a version tag. It may reuse a recently completed, successful same-repository PR or merge-group validation only if all three checks and the exact Git tree marker succeeded. Fork runs, different trees, missing evidence, and API errors cause full validation instead. Manual runs always validate from scratch. Code scanning remains independently managed by GitHub.
+
+For parallel PRs, require `CI passed` on main and allow auto-merge. If a native merge queue is available, require it; otherwise leave the up-to-date branch requirement disabled if post-merge validation before publishing is acceptable. Without a queue, cross-PR incompatibilities may still reach main, but will not be published. Run `python3 -m unittest discover -s .github/scripts -v` when changing the validation reuse logic.
 
 From the repository root, run the following commands as a non-root user. The harness stops its processes on exit and keeps logs in the printed directory. Set `HARNESS_WORK_ROOT` to an existing writable directory to collect artifacts. Use separate checkouts and ports for parallel runs.
 
@@ -131,7 +135,7 @@ docker compose -f compose.test.yaml -p lichtwerk-test --env-file .env.test up -d
 
 ## Docker Hub publishing
 
-The CI workflow publishes to `chr1st0ph3rgg/lichtwerk` after the API, frontend, and Docker checks pass on a push to `main` or a version tag such as `v0.1.0`. Maintain a GitHub Actions repository secret named `DOCKERHUB_TOKEN` with write access to that Docker Hub repository. A manual CI run on `main` also publishes, which allows bootstrapping after setting the secret.
+The Publish workflow publishes to `chr1st0ph3rgg/lichtwerk` after the API, frontend, and Docker checks pass (or an identical Git tree was already fully validated) on a push to `main` or a version tag such as `v0.1.0`. Maintain a GitHub Actions repository secret named `DOCKERHUB_TOKEN` with write access to that Docker Hub repository. A manual Publish run on `main` also validates and publishes, which allows bootstrapping after setting the secret. A manual CI run only validates.
 
 The workflow publishes both Linux AMD64 and ARM64 in one image reference. A successful `main` run updates `latest` and publishes a commit SHA tag. Version tags publish the version without the leading `v`. Pull request workflows run the checks with local build output.
 
