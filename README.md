@@ -26,7 +26,9 @@ You can optionally manage the Compose stack through Dockge using the same `compo
 
 If access to the Docker Hub repository requires authentication, run `docker login` on the Docker host before pulling.
 
-When you open a new catalog, check the media source under **Initial setup** and choose **Start first scan**. The first scan runs after confirmation, including when `GALLERY_SCAN_SECONDS=0`. After setup, start additional scans from **Import** or use the configured interval. Set the interval to zero to disable scheduled scans. With password protection and an HTTPS reverse proxy, set `GALLERY_SECURE_COOKIE=true`. The default configuration is for a private network.
+With password protection, Lichtwerk allows five failed sign-in attempts per client within 15 minutes before responding with HTTP 429 and a `Retry-After` header. One client cannot block other clients from signing in. Clients are identified by their connecting address; behind an HTTPS reverse proxy, set `GALLERY_TRUSTED_PROXIES` to the proxy's address or CIDR range so Lichtwerk uses the forwarded client address instead. All responses include a Content-Security-Policy and related security headers; setting `GALLERY_SECURE_COOKIE=true` also adds HTTP Strict Transport Security.
+
+When you open a new catalog, check the media source under **Initial setup** and choose **Start first scan**. The first scan runs after confirmation, including when `GALLERY_SCAN_SECONDS=0`. After setup, start additional scans from **Import** or use the configured interval. Set the interval to zero to disable scheduled scans. With password protection and an HTTPS reverse proxy, set `GALLERY_SECURE_COOKIE=true`. The default configuration is for a private network. Restarting the web service clears stored sessions and requires signing in again, so restart it after changing `GALLERY_ADMIN_PASSWORD` to end existing sessions.
 
 Lichtwerk records each media directory's filesystem and directory identity in the catalog. If a directory disappears or its identity changes, the scan stops before marking any existing media missing. If the host remounts network storage after an outage, recreate the gallery containers if they still see the previous mount. Some storage systems can change the identity they report after a remount. A reported identity change requires checking the mount. After upgrading an existing catalog, run a scan with the existing media directories mounted. The first successful scan records their identities and enables original file serving.
 
@@ -132,7 +134,7 @@ The historical baseline below used two million entries, 400 people, and 8,000 al
 
 | Path | Responsibility |
 | --- | --- |
-| `crates/gallery/src/catalog.rs` | Queries, filters, and assignments |
+| `crates/gallery/src/catalog/` | Queries, filters, and assignments |
 | `crates/gallery/src/scan.rs` | Media scans, recovery, and file reconciliation |
 | `crates/gallery/src/media.rs` | Preview jobs, FFmpeg, libvips, and cache |
 | `crates/gallery/src/http.rs` | Authentication, HTTP API, and original-file streaming |

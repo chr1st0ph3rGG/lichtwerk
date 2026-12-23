@@ -19,6 +19,7 @@ struct State {
     db: PgPool,
     settings: Arc<Settings>,
     mounts: scan::MountCache,
+    login: auth::LoginLimiter,
 }
 
 struct Settings {
@@ -34,6 +35,7 @@ struct Settings {
     tag_script: Option<PathBuf>,
     scan_plugins_config: Option<PathBuf>,
     scan_excludes: Vec<String>,
+    trusted_proxies: Vec<auth::TrustedNetwork>,
     preview_overrides: media::profiles::EnvOverrides,
     workers: usize,
 }
@@ -71,9 +73,16 @@ async fn start(role: &str, read: impl Fn(&str) -> Result<String, env::VarError>)
         Ok(_) | Err(env::VarError::NotPresent) => None,
         Err(error) => return Err(error).context("Could not read GALLERY_ADMIN_PASSWORD"),
     };
+    if role == "web" {
+        // The admin password hash is recreated on every start, so a persisted
+        // session cannot be tied to it across restarts. Clear sessions so a
+        // changed or removed password cannot keep old cookies valid.
+        sqlx::query("DELETE FROM sessions").execute(&db).await?;
+    }
     let state = State {
         db,
         mounts: scan::MountCache::default(),
+        login: auth::LoginLimiter::default(),
         settings: Arc::new(Settings {
             source: setting("GALLERY_SOURCE", "/media/originals").into(),
             #[cfg(test)]
@@ -101,6 +110,10 @@ async fn start(role: &str, read: impl Fn(&str) -> Result<String, env::VarError>)
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from),
             scan_excludes: parse_scan_excludes(&read("GALLERY_SCAN_EXCLUDES").unwrap_or_default())?,
+            trusted_proxies: env_value(&read, "GALLERY_TRUSTED_PROXIES")?
+                .map(|value| auth::parse_trusted_proxies(&value))
+                .transpose()?
+                .unwrap_or_default(),
             preview_overrides: parse_preview_overrides(&read)?,
             workers: setting("GALLERY_WORKERS", "2")
                 .parse::<usize>()?

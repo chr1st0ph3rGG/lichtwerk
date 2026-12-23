@@ -67,6 +67,7 @@ services:
       <<: *settings
       GALLERY_ADMIN_PASSWORD: ${GALLERY_ADMIN_PASSWORD:-}
       GALLERY_SECURE_COOKIE: ${GALLERY_SECURE_COOKIE:-false}
+      GALLERY_TRUSTED_PROXIES: ${GALLERY_TRUSTED_PROXIES:-}
     volumes:
       - *originals
       - <<: *cache

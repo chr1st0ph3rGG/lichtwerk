@@ -159,10 +159,10 @@ pub(crate) async fn tick(state: &State) -> Result<()> {
         state.mounts.invalidate();
         if let Err(error) = result {
             if error.downcast_ref::<sqlx::Error>().is_some() {
-                let failures: i32 = sqlx::query_scalar(
+                let failures: i32 = sqlx::query_scalar!(
                     "UPDATE scans SET failures=failures+1 WHERE id=$1 RETURNING failures",
+                    id
                 )
-                .bind(id)
                 .fetch_one(&mut connection)
                 .await?;
                 if failures < MAX_SCAN_FAILURES {
@@ -259,9 +259,9 @@ async fn drop_rebuild_schemas(
     connection: &mut PgConnection,
     keep: Option<&str>,
 ) -> sqlx::Result<()> {
-    let schemas: Vec<String> = sqlx::query_scalar(
+    let schemas: Vec<String> = sqlx::query_scalar!(
         "SELECT nspname FROM pg_namespace
-         WHERE nspname ~ '^rebuild_catalog_(old_)?[0-9]+$' ORDER BY nspname",
+         WHERE nspname ~ '^rebuild_catalog_(old_)?[0-9]+$' ORDER BY nspname"
     )
     .fetch_all(&mut *connection)
     .await?;
@@ -281,11 +281,12 @@ async fn drop_rebuild_schemas(
 
 async fn prepare_rebuild(connection: &mut PgConnection, scan: i64) -> sqlx::Result<String> {
     let schema = format!("rebuild_catalog_{scan}");
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1)")
-            .bind(&schema)
-            .fetch_one(&mut *connection)
-            .await?;
+    let exists: bool = sqlx::query_scalar!(
+        "SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1) AS \"exists!\"",
+        schema.as_str()
+    )
+    .fetch_one(&mut *connection)
+    .await?;
     if !exists {
         let table_names: Vec<String> = CATALOG_TABLES
             .iter()
@@ -307,22 +308,25 @@ async fn prepare_rebuild(connection: &mut PgConnection, scan: i64) -> sqlx::Resu
         // LIKE copies checks, indexes, and defaults but not foreign keys.
         // Read their definitions with an empty search_path so every reference
         // is schema-qualified, then point references at the staging tables.
-        sqlx::query("SET LOCAL search_path = ''")
+        sqlx::query!("SET LOCAL search_path = ''")
             .execute(&mut *transaction)
             .await?;
-        let constraints: Vec<(String, String, String)> = sqlx::query_as(
-            "SELECT c.relname, con.conname, pg_get_constraintdef(con.oid)
+        let constraints: Vec<Constraint> = sqlx::query_as!(
+            Constraint,
+            "SELECT c.relname::text AS \"relname!\", con.conname::text AS \"conname!\",
+                    pg_get_constraintdef(con.oid) AS \"definition!\"
              FROM pg_constraint con
              JOIN pg_class c ON c.oid = con.conrelid
              JOIN pg_namespace n ON n.oid = c.relnamespace
              WHERE n.nspname = 'public' AND con.contype = 'f'
                AND c.relname = ANY($1)
              ORDER BY c.relname, con.conname",
+            &table_names
         )
-        .bind(&table_names)
         .fetch_all(&mut *transaction)
         .await?;
-        for (table, name, mut definition) in constraints {
+        for constraint in constraints {
+            let mut definition = constraint.definition;
             for cloned in CATALOG_TABLES {
                 definition = definition.replace(
                     &format!("REFERENCES public.{cloned}"),
@@ -331,8 +335,8 @@ async fn prepare_rebuild(connection: &mut PgConnection, scan: i64) -> sqlx::Resu
             }
             sqlx::query(&format!(
                 "ALTER TABLE {} ADD CONSTRAINT {} {}",
-                catalog_table(&schema, &table),
-                quote_identifier(&name),
+                catalog_table(&schema, &constraint.relname),
+                quote_identifier(&constraint.conname),
                 definition
             ))
             .execute(&mut *transaction)
@@ -385,10 +389,10 @@ async fn publish_rebuild_catalog(
     .await?;
     // Retirement runs under the same lock so previews written during the scan
     // are scheduled for deletion with the rest of the old cache rows.
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO public.retired_previews (media_id,version,variant,file_suffix)
          SELECT media_id,version,variant,file_suffix FROM public.cached_previews
-         ON CONFLICT DO NOTHING",
+         ON CONFLICT DO NOTHING"
     )
     .execute(&mut *connection)
     .await?;
@@ -471,8 +475,7 @@ async fn scan_catalog(
     // Unseen files are only marked unavailable: rows and assignments remain so
     // a file returning to the same path regains them. Subtrees that could not
     // be read during this scan are excluded from that reconciliation.
-    let mounts_json = serde_json::to_value(mounts)?;
-    sqlx::query(
+    sqlx::query!(
         "WITH missing AS (
            UPDATE media m SET available=false
            WHERE m.available AND m.last_scan<>$1
@@ -491,9 +494,9 @@ async fn scan_catalog(
          ),
          remember_mounts AS (UPDATE gallery_setup SET mounts=$2)
          UPDATE scans SET state='done', finished_at=now() WHERE id=$1",
+        id,
+        Json(mounts) as _
     )
-    .bind(id)
-    .bind(mounts_json)
     .execute(&mut *tx)
     .await?;
     if let Some(schema) = staging {
@@ -566,6 +569,13 @@ pub(crate) struct FileEntry {
     lua_tags: Option<Vec<Tag>>,
 }
 
+#[derive(sqlx::FromRow)]
+struct Constraint {
+    relname: String,
+    conname: String,
+    definition: String,
+}
+
 struct Batch {
     files: Vec<FileEntry>,
     directories: Vec<String>,
@@ -609,13 +619,13 @@ async fn record_skip(
 ) -> sqlx::Result<()> {
     let message = format!("{error:#}");
     tracing::warn!(scan, path, error = %message, "Skipped unreadable source entry");
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO scan_skips(scan_id,path,error) VALUES($1,$2,$3)
          ON CONFLICT(scan_id,path) DO UPDATE SET error=excluded.error",
+        scan,
+        path,
+        message.as_str()
     )
-    .bind(scan)
-    .bind(path)
-    .bind(&message)
     .execute(&mut *connection)
     .await?;
     Ok(())
@@ -628,12 +638,12 @@ async fn skip_directory(
     error: &anyhow::Error,
 ) -> sqlx::Result<()> {
     record_skip(connection, scan, path, error).await?;
-    sqlx::query(
+    sqlx::query!(
         "DELETE FROM scan_dirs WHERE scan_id=$1
            AND (path=$2 OR ($2<>'' AND starts_with(path,$2||'/')) OR $2='')",
+        scan,
+        path
     )
-    .bind(scan)
-    .bind(path)
     .execute(&mut *connection)
     .await?;
     Ok(())
@@ -872,31 +882,31 @@ async fn classify(
     // person. source_key keeps that folder identity when the display name is
     // renamed later, so a scan resolves the renamed tag again.
     let key = format!("name:{}", person.to_lowercase());
-    let existing: Option<i64> = sqlx::query_scalar(
+    let existing: Option<i64> = sqlx::query_scalar!(
         "SELECT id FROM tags
          WHERE namespace='person' AND (source_key=$1 OR tag_key=$1)
          ORDER BY (source_key=$1) DESC, id LIMIT 1",
+        key.as_str()
     )
-    .bind(&key)
     .fetch_optional(&mut *connection)
     .await?;
     let person_id = if let Some(id) = existing {
-        sqlx::query_scalar(
+        sqlx::query_scalar!(
             "UPDATE tags SET source_key=COALESCE(source_key,$2) WHERE id=$1 RETURNING id",
+            id,
+            key.as_str()
         )
-        .bind(id)
-        .bind(&key)
         .fetch_one(&mut *connection)
         .await?
     } else {
-        sqlx::query_scalar(
+        sqlx::query_scalar!(
             "INSERT INTO tags(namespace,name,tag_key,source_key) VALUES('person',$1,$2,$2)
              ON CONFLICT(namespace,tag_key) DO UPDATE
                SET source_key=COALESCE(tags.source_key,EXCLUDED.source_key)
              RETURNING id",
+            person,
+            key.as_str()
         )
-        .bind(person)
-        .bind(&key)
         .fetch_one(&mut *connection)
         .await?
     };
@@ -1004,14 +1014,14 @@ pub async fn status(state: &State) -> Result<serde_json::Value> {
         },
     );
     let skipped = match scan_id {
-        Some(id) => sqlx::query_as::<_, (String, String)>(
+        Some(id) => sqlx::query!(
             "SELECT path,error FROM scan_skips WHERE scan_id=$1 ORDER BY path",
+            id
         )
-        .bind(id)
         .fetch_all(&state.db)
         .await?
         .into_iter()
-        .map(|(path, error)| serde_json::json!({"path": path, "error": error}))
+        .map(|row| serde_json::json!({"path": row.path, "error": row.error}))
         .collect(),
         None => Vec::new(),
     };
