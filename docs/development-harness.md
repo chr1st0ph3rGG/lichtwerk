@@ -19,7 +19,7 @@ Before final review, check the finished change against the issue's acceptance cr
 
 - **Documentation.** Review the README and relevant guides for changes to behavior, configuration, or operations. Update `AGENTS.md` when development rules or code ownership change.
 - **Harness.** Use the table below to find the checks that cover the change. Update assertions, fixtures, or CI steps when their expectations or setup change. For example, a change to media serving can require updated assertions in `tests/smoke.py`. Update this guide if check commands, prerequisites, coverage, or expected results change.
-- **Verification.** List the checks that ran and their results, plus any checks blocked by the environment. If the documentation or harness needs no edit, give a separate reason for each area in the pull request so reviewers can verify it against the diff.
+- **Verification.** List the checks that ran and their results in the pull request. If the documentation or harness needs no edit, give a separate reason for each area in the pull request so reviewers can verify it against the diff. Keep notes about checks that could not run locally out of the pull request description; report local environment limitations to the operator separately.
 
 ## Choose checks by change
 
@@ -53,6 +53,8 @@ bash tests/harness.sh
 ```
 
 Set `PG_BIN` if `pg_config` points to another PostgreSQL version. Set `HARNESS_DB_PORT=auto` to select a free loopback port as CI does. Set `CHROMIUM` to a browser executable if its command is named differently. The browser test requires the person-to-album assignment created by the smoke test, so keep that order on each fresh run. The unauthenticated `/health` route returns HTTP 204 when PostgreSQL answers and HTTP 503 on a database error or timeout. The smoke test checks that the indexer and worker can do useful work.
+
+When a local environment lacks a prerequisite or cannot run a check, report that limitation to the operator outside the pull request. List only the checks that ran and their outcomes in the pull request description; CI reports the remaining checks on the pull request.
 
 ## Rust tests and coverage
 
