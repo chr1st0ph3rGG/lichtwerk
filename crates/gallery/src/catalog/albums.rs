@@ -87,13 +87,15 @@ pub async fn album_in_site(state: &State, site: i64, album: i64) -> sqlx::Result
            SELECT 1 FROM tags a JOIN tags s ON s.id=$1 AND s.namespace='site'
            WHERE a.id=$2 AND a.namespace='album'
              AND (
-               EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=a.id AND l.tag_id=s.id)
-               OR COALESCE((SELECT c.media_count FROM site_album_counts c
-                            WHERE c.site_id=s.id AND c.album_id=a.id),0)>0
-             )
-             AND EXISTS (
-               SELECT 1 FROM media_tags r JOIN media m ON m.id=r.media_id
-               WHERE r.tag_id=a.id AND m.available AND m.kind='image'
+               COALESCE((SELECT c.media_count FROM site_album_counts c
+                         WHERE c.site_id=s.id AND c.album_id=a.id),0)>0
+               OR (
+                 EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=a.id AND l.tag_id=s.id)
+                 AND EXISTS (
+                   SELECT 1 FROM media_tags r JOIN media m ON m.id=r.media_id
+                   WHERE r.tag_id=a.id AND m.available AND m.kind='image'
+                 )
+               )
              )
          )",
     )
