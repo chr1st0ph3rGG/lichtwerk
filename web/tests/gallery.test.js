@@ -93,6 +93,17 @@ function mockGallery({
 
 const button = (name) => screen.getByRole('button', { name, exact: true });
 
+test('opens the media source page from the sidebar source button instead of an import menu item', async () => {
+  mockGallery({ responses: { '/api/failures': () => Response.json([]) } });
+  const user = userEvent.setup();
+  render(App);
+  const library = await screen.findByRole('navigation', { name: 'Library' });
+  expect(within(library).queryByRole('button', { name: 'Import', exact: true })).toBeNull();
+  await user.click(screen.getByRole('button', { name: /Media source/ }));
+  await screen.findByRole('heading', { name: 'Import', exact: true });
+  expect(screen.getByText('Media source, catalog, and previews')).toBeTruthy();
+});
+
 test('requires a separate confirmation step and the exact word before rebuilding', async () => {
   const requests = mockGallery({
     responses: {

@@ -21,7 +21,7 @@ services:
       - ./plugins:/plugins:ro
 ```
 
-Recreate the indexer after modifying the environment, then start a scan from **Import**. The indexer reloads the file and scripts for each new scan. Each plugin gets its own Lua state. The configuration supports up to 16 plugins.
+Recreate the indexer after modifying the environment, then start a scan from the **Media source** button in the sidebar. The indexer reloads the file and scripts for each new scan. Each plugin gets its own Lua state. The configuration supports up to 16 plugins.
 
 Existing installations can keep using `GALLERY_TAG_SCRIPT` for one script. A configured JSON file takes precedence, including an empty `plugins` array, which disables scripting.
 
