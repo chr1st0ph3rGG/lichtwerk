@@ -47,5 +47,3 @@ Before marking an issue done or requesting final review, compare the final diff 
 ## Verification
 
 Verify Rust changes with `cargo fmt --all -- --check`, `cargo check --locked --workspace --all-targets`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo test --locked --workspace`. Use the change-to-check table and the isolated run instructions in [the development harness guide](docs/development-harness.md). Record the checks that ran and their results in the pull request. Report local environment blockers to the operator separately; do not put messages about checks that could not run locally in the pull request description. Run the synthetic catalog benchmark separately for changes that affect query plans or indexing.
-
-Verify Svelte frontend changes with `npm ci --prefix web`, `npm run lint --prefix web`, `npm run format:check --prefix web`, `npm run check --prefix web`, `npm run test:coverage --prefix web`, and `npm run build --prefix web`. CI requires at least 90% frontend line coverage, matching the Rust line gate.
