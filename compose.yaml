@@ -1,7 +1,7 @@
 name: lichtwerk
 
 x-app: &app
-  image: chr1st0ph3rgg/lichtwerk:latest
+  image: ghcr.io/lichtwerk-gallery/lichtwerk:latest
   restart: unless-stopped
   init: true
   user: "1000:1000"

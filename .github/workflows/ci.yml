@@ -2,20 +2,52 @@ name: CI
 
 on:
   pull_request:
-  push:
     branches: [main]
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      reuse_verified_tree:
+        description: Reuse successful validation of the identical Git tree
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tree: ${{ steps.tree.outputs.tree }}
+      reused: ${{ steps.reuse.outputs.reused }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Identify the checked-out Git tree
+        id: tree
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - name: Test validation reuse rules
+        run: python3 -m unittest discover -s .github/scripts -v
+      - name: Look for a completed validation of this exact tree
+        id: reuse
+        env:
+          GH_TOKEN: ${{ inputs.reuse_verified_tree == true && github.event_name == 'push' && github.token || '' }}
+          TREE: ${{ steps.tree.outputs.tree }}
+          REUSE: ${{ inputs.reuse_verified_tree == true && github.event_name == 'push' }}
+        run: python3 .github/scripts/reuse_ci.py
+
   test:
+    needs: inspect
+    if: needs.inspect.outputs.reused != 'true'
     services:
       postgres:
         image: postgres:17-alpine
@@ -38,6 +70,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: rustup toolchain install 1.93.0 --profile minimal --component rustfmt,clippy,llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo check --features postgres-tests --locked --workspace --all-targets
       - run: cargo clippy --features postgres-tests --locked --workspace --all-targets -- -D warnings
@@ -83,6 +116,8 @@ jobs:
           done
 
   frontend:
+    needs: inspect
+    if: needs.inspect.outputs.reused != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -117,6 +152,8 @@ jobs:
           if-no-files-found: error
 
   docker:
+    needs: inspect
+    if: needs.inspect.outputs.reused != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -126,143 +163,44 @@ jobs:
           GALLERY_ADMIN_PASSWORD: test-only-gallery-password
           GALLERY_DB_PASSWORD: test-only-db-password
         run: docker compose --env-file .env.example config --quiet
-      - run: docker build --tag lichtwerk:ci .
-
-
-  publish-build:
-    name: Build Docker image (${{ matrix.arch }})
-    needs: [test, frontend, docker]
-    if: github.repository == 'chr1st0ph3rgg/lichtwerk' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            platform: linux/amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    concurrency:
-      group: docker-hub-${{ github.ref }}-${{ matrix.arch }}
-      cancel-in-progress: true
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Check publishing credentials
-        env:
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: |
-          if [[ -z "$DOCKERHUB_TOKEN" ]]; then
-            echo "::error::Set the DOCKERHUB_TOKEN repository secret to publish Lichtwerk images."
-            exit 1
-          fi
-      - uses: docker/login-action@v3
-        with:
-          username: chr1st0ph3rgg
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/setup-buildx-action@v3
-      - name: Define image metadata
-        id: image
-        uses: docker/metadata-action@v5
-        with:
-          images: chr1st0ph3rgg/lichtwerk
-          flavor: latest=false
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=sha,format=long,enable={{is_default_branch}}
-            type=semver,pattern={{version}}
-      - name: Build and push by digest
-        id: build
-        uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: ${{ matrix.platform }}
-          labels: ${{ steps.image.outputs.labels }}
-          outputs: type=image,name=chr1st0ph3rgg/lichtwerk,push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=lichtwerk-${{ matrix.arch }}
-          cache-to: type=gha,scope=lichtwerk-${{ matrix.arch }},mode=max
-      - name: Record image digest
-        shell: bash
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          ARCH: ${{ matrix.arch }}
-          DIGEST_DIR: ${{ runner.temp }}/lichtwerk-digests
-        run: |
-          set -euo pipefail
-          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          mkdir -p "$DIGEST_DIR"
-          printf '%s\n' "$DIGEST" > "$DIGEST_DIR/$ARCH.txt"
-      - name: Upload image digest
-        uses: actions/upload-artifact@v4
-        with:
-          name: lichtwerk-digest-${{ matrix.arch }}
-          path: ${{ runner.temp }}/lichtwerk-digests/${{ matrix.arch }}.txt
-          if-no-files-found: error
-          retention-days: 7
-          overwrite: true
+          platforms: linux/amd64
+          tags: lichtwerk:ci
+          load: true
+          cache-from: type=gha,scope=lichtwerk-amd64
+          cache-to: type=gha,scope=lichtwerk-amd64,mode=max
 
-  publish:
-    name: Publish to Docker Hub
-    needs: [publish-build]
-    if: github.repository == 'chr1st0ph3rgg/lichtwerk' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+  passed:
+    name: CI passed
+    needs: [inspect, test, frontend, docker]
+    if: always()
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    concurrency:
-      group: docker-hub-${{ github.ref }}
-      cancel-in-progress: true
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: lichtwerk-digest-*
-          path: ${{ runner.temp }}/lichtwerk-digests
-          merge-multiple: true
-      - uses: docker/login-action@v3
-        with:
-          username: chr1st0ph3rgg
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - uses: docker/setup-buildx-action@v3
-      - name: Define image tags
-        id: image
-        uses: docker/metadata-action@v5
-        with:
-          images: chr1st0ph3rgg/lichtwerk
-          flavor: latest=false
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=sha,format=long,enable={{is_default_branch}}
-            type=semver,pattern={{version}}
-      - name: Publish multi-platform manifest
-        shell: bash
+      - name: Require all checks or exact-tree validation
         env:
-          IMAGE: chr1st0ph3rgg/lichtwerk
-          TAGS: ${{ steps.image.outputs.tags }}
-          DIGEST_DIR: ${{ runner.temp }}/lichtwerk-digests
+          INSPECT: ${{ needs.inspect.result }}
+          REUSED: ${{ needs.inspect.outputs.reused }}
+          TEST: ${{ needs.test.result }}
+          FRONTEND: ${{ needs.frontend.result }}
+          DOCKER: ${{ needs.docker.result }}
         run: |
-          set -euo pipefail
-          refs=()
-          for arch in amd64 arm64; do
-            digest="$(cat "$DIGEST_DIR/$arch.txt")"
-            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-            refs+=("$IMAGE@$digest")
-          done
+          set -eu
+          [[ "$INSPECT" == success ]]
+          if [[ "$REUSED" == true ]]; then
+            [[ "$TEST" == skipped && "$FRONTEND" == skipped && "$DOCKER" == skipped ]]
+          else
+            [[ "$TEST" == success && "$FRONTEND" == success && "$DOCKER" == success ]]
+          fi
 
-          tag_args=()
-          while IFS= read -r tag; do
-            if [[ -n "$tag" ]]; then
-              tag_args+=(--tag "$tag")
-            fi
-          done <<< "$TAGS"
-          (( ${#tag_args[@]} > 0 ))
-
-          # Validate both architectures before attaching any release tags.
-          docker buildx imagetools create --dry-run "${tag_args[@]}" "${refs[@]}" |
-            jq -e '[.manifests[] | select(.platform.os == "linux") | .platform.architecture] | unique == ["amd64","arm64"]'
-          docker buildx imagetools create "${tag_args[@]}" "${refs[@]}"
-          docker buildx imagetools inspect "${tag_args[1]}"
+  tree:
+    name: Verified tree ${{ needs.inspect.outputs.tree }}
+    needs: [inspect, passed]
+    if: needs.inspect.outputs.reused != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "All checks passed for this exact Git tree."
