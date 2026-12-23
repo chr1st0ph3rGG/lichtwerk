@@ -102,7 +102,7 @@ pub enum Preview {
 
 pub async fn preview(state: &State, id: i64, version: i64, variant: Variant) -> Result<Preview> {
     let cached = sqlx::query!(
-        "SELECT p.revision,p.format AS \"format: Format\",COALESCE(c.file_suffix,'') AS \"file_suffix!\"
+        "SELECT p.revision,p.format AS \"format: Format\",c.file_suffix AS \"file_suffix?\"
          FROM preview_profiles p LEFT JOIN cached_previews c
            ON c.media_id=$1 AND c.version=$2 AND c.variant=$3
          WHERE p.name=$4",
@@ -113,12 +113,19 @@ pub async fn preview(state: &State, id: i64, version: i64, variant: Variant) -> 
     )
     .fetch_one(&state.db)
     .await?;
-    let path = preview_path(state, id, version, variant, &cached.file_suffix);
-    let current = cached.file_suffix == profiles::file_suffix(cached.revision, cached.format);
-    let path = if current || variant.persistent() {
-        cached_path(state, &path).await
-    } else {
-        None
+    // A row with an empty suffix is a tracked legacy JPEG. Once the profile
+    // advances, a file with no cache row must not come back after a clear.
+    let suffix = cached
+        .file_suffix
+        .as_deref()
+        .or((cached.revision == 1).then_some(""));
+    let current_suffix = profiles::file_suffix(cached.revision, cached.format);
+    let current = suffix == Some(current_suffix.as_str());
+    let path = match suffix {
+        Some(suffix) if current || variant.persistent() => {
+            cached_path(state, &preview_path(state, id, version, variant, suffix)).await
+        }
+        _ => None,
     };
     let ready = path.is_some();
     if ready && !variant.persistent() {
@@ -611,7 +618,7 @@ async fn maintain(state: State) {
             tracing::warn!(%error, "Could not evict cached previews");
         }
         if let Err(error) = remove_retired_previews(&state).await {
-            tracing::warn!(%error, "Could not clean previews from a previous catalog");
+            tracing::warn!(%error, "Could not remove retired preview files");
         }
         sleep(Duration::from_secs(60)).await;
     }

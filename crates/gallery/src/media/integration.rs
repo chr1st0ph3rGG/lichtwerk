@@ -410,6 +410,68 @@ async fn record_cache(g: &Gallery, id: i64, variant: Variant, suffix: &str) -> R
 }
 
 #[sqlx::test]
+async fn clearing_preview_groups_preserves_settings_and_files_from_the_other_group(
+    db: PgPool,
+) -> Result<()> {
+    let g = gallery_with_empty_queue(db).await?;
+    generate_photo(&g).await?;
+    let photo = g.id("2.jpg").await?;
+    let video = g.id("clip.mp4").await?;
+    let settings = "/api/preview-settings";
+    let clear = "/api/preview-settings/clear-cache";
+    let legacy = preview_path(&g.state, photo, 1, Variant::Grid, "");
+    let poster = preview_path(&g.state, video, 1, Variant::VideoStart, "1.webp");
+    let hover = preview_path(&g.state, video, 1, Variant::VideoMiddle, "1.webp");
+    for (path, id, variant, suffix) in [
+        (&legacy, photo, Variant::Grid, ""),
+        (&poster, video, Variant::VideoStart, "1.webp"),
+        (&hover, video, Variant::VideoMiddle, "1.webp"),
+    ] {
+        write_cached_file(path)?;
+        record_cache(&g, id, variant, suffix).await?;
+    }
+
+    preview(&g.state, photo, 1, Variant::Large).await?;
+    assert!(next(&g.state).await?);
+    let old_large = published(&g, photo, Variant::Large, Format::Webp).await?;
+    let initial = g.get(settings).await?;
+    assert_eq!(initial["persistent_bytes"], 8);
+    assert_eq!(initial["large_bytes"], fs::metadata(&old_large)?.len());
+
+    assert_eq!(g.post(clear, json!("large")).await?.status(), 202);
+    assert_eq!(g.get(settings).await?["large_bytes"], 0);
+    assert!(matches!(
+        preview(&g.state, photo, 1, Variant::Large).await?,
+        Preview::Pending
+    ));
+    assert!(next(&g.state).await?);
+    let new_large = published(&g, photo, Variant::Large, Format::Webp).await?;
+    assert_ne!(new_large, old_large);
+    remove_retired_previews(&g.state).await?;
+    assert!(!old_large.exists());
+    assert!(legacy.exists() && poster.exists() && hover.exists() && new_large.exists());
+
+    assert_eq!(g.post(clear, json!("grid")).await?.status(), 202);
+    let after_clear = g.get(settings).await?;
+    assert_eq!(after_clear["persistent_bytes"], 0);
+    assert_eq!(after_clear["large_bytes"], fs::metadata(&new_large)?.len());
+    assert_eq!(after_clear["grid"], initial["grid"]);
+    assert_eq!(after_clear["large"], initial["large"]);
+    // The volume still contains the legacy file until the worker retires it.
+    assert!(legacy.exists());
+    assert!(matches!(
+        preview(&g.state, photo, 1, Variant::Grid).await?,
+        Preview::Pending
+    ));
+    assert!(next(&g.state).await?);
+    let new_grid = published(&g, photo, Variant::Grid, Format::Webp).await?;
+    remove_retired_previews(&g.state).await?;
+    assert!(!legacy.exists() && !poster.exists() && !hover.exists());
+    assert!(new_grid.exists() && new_large.exists());
+    Ok(())
+}
+
+#[sqlx::test]
 async fn eviction_preserves_grid_and_video_posters(db: PgPool) -> Result<()> {
     let mut g = Gallery::new(db).await?;
     Arc::get_mut(&mut g.state.settings)

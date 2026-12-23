@@ -151,6 +151,7 @@ pub(crate) fn router(state: State) -> Router {
             "/preview-settings",
             get(preview_settings).post(save_preview_settings),
         )
+        .route("/preview-settings/clear-cache", post(clear_preview_cache))
         .route("/{target}/{id}/label", get(labels).post(label))
         .route("/preview/{id}/{version}/{variant}", get(preview))
         .route("/original/{id}", get(original))
@@ -619,11 +620,12 @@ async fn preview(
 
 async fn preview_settings(AppState(state): AppState<State>) -> Api<Json<Value>> {
     let settings = media::profiles::settings(&state).await?;
-    let persistent_bytes = media::profiles::persistent_bytes(&state).await?;
+    let usage = media::profiles::cache_usage(&state).await?;
     Ok(Json(json!({
         "grid": settings.grid,
         "large": settings.large,
-        "persistent_bytes": persistent_bytes,
+        "persistent_bytes": usage.persistent_bytes,
+        "large_bytes": usage.large_bytes,
     })))
 }
 
@@ -640,6 +642,17 @@ async fn save_preview_settings(
     }
     media::profiles::save(&state, &settings).await?;
     preview_settings(AppState(state)).await
+}
+
+async fn clear_preview_cache(
+    AppState(state): AppState<State>,
+    Json(group): Json<media::profiles::CacheGroup>,
+) -> Api<(StatusCode, Json<media::profiles::CacheUsage>)> {
+    media::profiles::clear_cache(&state, group).await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(media::profiles::cache_usage(&state).await?),
+    ))
 }
 
 async fn serve_preview(

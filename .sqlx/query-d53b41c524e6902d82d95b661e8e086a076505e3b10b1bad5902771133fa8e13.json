@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE preview_profiles SET revision=revision+1 WHERE name=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d53b41c524e6902d82d95b661e8e086a076505e3b10b1bad5902771133fa8e13"
+}
