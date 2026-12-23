@@ -203,14 +203,22 @@ try {
       showsSourcePath: card.querySelector('.card-copy').textContent.includes('Person A/Studio'),
     };
   }), { fit: 'cover', photoOverlapsText: false, showsSourcePath: false });
-  assert.equal(await albumCard.locator('.image-icon svg.lucide-image').count(), 1);
+  assert.equal(await albumCard.locator('.site-name').innerText(), 'Studio site');
+  assert.equal(await albumCard.locator('.site-name svg.lucide-globe').count(), 1);
+  assert.equal(await albumCard.locator('.site-name').evaluate(element => getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)');
+  assert.equal(await albumCard.evaluate(card => {
+    const title = card.querySelector('.card-copy strong').getBoundingClientRect();
+    const site = card.querySelector('.site-name').getBoundingClientRect();
+    return site.top >= title.bottom;
+  }), true);
+  assert.equal(await albumCard.locator('.image-icon svg.lucide-images').count(), 1);
   assert.equal(await albumCard.getByRole('img', { name: '4 photos', exact: true }).locator('svg.lucide-images').count(), 1);
   const albumVideo = page.getByRole('button', { name: 'Open clip.mp4', exact: true });
   const duration = albumVideo.getByRole('img', { name: 'Video duration 0:02', exact: true });
   await duration.waitFor();
   assert.equal((await duration.innerText()).trim(), '0:02');
   assert.equal(await duration.locator('svg.lucide-circle-play').count(), 1);
-  assert.equal(await albumVideo.locator('.image-icon svg.lucide-video').count(), 1);
+  assert.equal(await albumVideo.locator('.image-icon svg.lucide-circle-play').count(), 1);
   await albumVideo.click();
   await dialog.getByRole('heading', { name: 'clip', exact: true }).waitFor();
   await dialog.locator('video').waitFor();
