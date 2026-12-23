@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT media_id,version,variant AS \"variant: _\",bytes FROM cached_previews ORDER BY touched LIMIT 128 FOR UPDATE SKIP LOCKED",
+  "query": "SELECT media_id,version,variant AS \"variant: _\",bytes,file_suffix FROM cached_previews\n             WHERE variant NOT IN ('grid','video-start') ORDER BY touched LIMIT 128 FOR UPDATE SKIP LOCKED",
   "describe": {
     "columns": [
       {
@@ -22,6 +22,11 @@
         "ordinal": 3,
         "name": "bytes",
         "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "file_suffix",
+        "type_info": "Text"
       }
     ],
     "parameters": {
@@ -31,8 +36,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "5282d80d9ac9ff1824867403ea785a6e8e200762f03de804a8d5c2b3d4d3baa7"
+  "hash": "30353bd3b9dc418df7e57088f51ac7f635f4b1e8c82f65bf67f02e4e7a457b2a"
 }

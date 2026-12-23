@@ -30,7 +30,7 @@ RUN --mount=type=bind,source=Cargo.toml,target=/src/Cargo.toml \
 
 FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl ffmpeg libvips-tools \
+    ca-certificates curl ffmpeg libvips-tools libheif-plugin-aomenc \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /app/web /var/cache/gallery \
     && chown 1000:1000 /var/cache/gallery

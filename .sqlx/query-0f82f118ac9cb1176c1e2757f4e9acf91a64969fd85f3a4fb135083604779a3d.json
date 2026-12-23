@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "DELETE FROM retired_previews WHERE media_id=$1 AND version=$2 AND variant=$3",
+  "query": "DELETE FROM cached_previews WHERE media_id=$1 AND version<$2 AND variant=$3",
   "describe": {
     "columns": [],
     "parameters": {
@@ -12,5 +12,5 @@
     },
     "nullable": []
   },
-  "hash": "198d70a5e22f5ca6dd838cb72c72f4413c2b702fbd23bfb62bd9c184e73c275e"
+  "hash": "0f82f118ac9cb1176c1e2757f4e9acf91a64969fd85f3a4fb135083604779a3d"
 }

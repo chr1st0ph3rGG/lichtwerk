@@ -15,25 +15,34 @@ function setup(...responses) {
   const fetch = vi.fn();
   for (const response of responses) fetch.mockResolvedValueOnce(response);
   vi.stubGlobal('fetch', fetch);
+  const revoke = vi.fn();
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:preview');
+    static revokeObjectURL = revoke;
+  });
   return {
     ...render(Preview, { id: 8, version: 3, kind: 'video' }),
     fetch,
     enterViewport: () => observe(true),
     disconnect,
+    revoke,
   };
 }
 
 test('loads only on intersection and polls queued previews until the image is ready', async () => {
-  const { container, fetch, enterViewport } = setup(
+  const { container, fetch, enterViewport, unmount, revoke } = setup(
     new Response(null, { status: 202 }),
     new Response('preview', { status: 200 }),
   );
   expect(fetch).not.toHaveBeenCalled();
   enterViewport();
   await waitFor(() => {
-    expect(container.querySelector('img')?.getAttribute('src')).toBe('/api/preview/8/3/grid');
+    expect(container.querySelector('img')?.getAttribute('src')).toBe('blob:preview');
   }, { timeout: 5000 });
   expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenLastCalledWith('/api/preview/8/3/grid', expect.anything());
+  unmount();
+  expect(revoke).toHaveBeenCalledWith('blob:preview');
 });
 
 test('keeps the placeholder on permanent failure', async () => {

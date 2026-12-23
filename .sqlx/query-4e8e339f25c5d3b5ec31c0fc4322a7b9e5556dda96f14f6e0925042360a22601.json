@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO previews(media_id,version,variant)\n             SELECT c.media_id,c.version,c.variant FROM cached_previews c\n             JOIN media m ON m.id=c.media_id AND m.version=c.version AND m.available\n             WHERE c.variant IN ('grid','video-start') AND c.file_suffix<>$1\n             ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4e8e339f25c5d3b5ec31c0fc4322a7b9e5556dda96f14f6e0925042360a22601"
+}

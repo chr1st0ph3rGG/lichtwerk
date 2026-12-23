@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE preview_profiles SET format=$2,quality=$3,revision=revision+1\n         WHERE name=$1 AND (format,quality)<>($2,$3) RETURNING revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "29ae56967480358994c017e2e783e191861cb4269a2328a7503f2ffb8e9e0a65"
+}

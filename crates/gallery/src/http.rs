@@ -147,6 +147,10 @@ pub(crate) fn router(state: State) -> Router {
         .route("/setup", post(complete_setup))
         .route("/failures", get(failures))
         .route("/retry-previews", post(retry_previews))
+        .route(
+            "/preview-settings",
+            get(preview_settings).post(save_preview_settings),
+        )
         .route("/{target}/{id}/label", get(labels).post(label))
         .route("/preview/{id}/{version}/{variant}", get(preview))
         .route("/original/{id}", get(original))
@@ -613,12 +617,37 @@ async fn preview(
     serve_preview(&state, id, version, variant, request).await
 }
 
+async fn preview_settings(AppState(state): AppState<State>) -> Api<Json<Value>> {
+    let settings = media::profiles::settings(&state).await?;
+    let persistent_bytes = media::profiles::persistent_bytes(&state).await?;
+    Ok(Json(json!({
+        "grid": settings.grid,
+        "large": settings.large,
+        "persistent_bytes": persistent_bytes,
+    })))
+}
+
+async fn save_preview_settings(
+    AppState(state): AppState<State>,
+    Json(settings): Json<media::profiles::Settings>,
+) -> Api<Json<Value>> {
+    if !settings.valid() {
+        return Err(Error(
+            StatusCode::BAD_REQUEST,
+            "invalid_preview_settings",
+            "Choose a supported format and a quality from 1 to 100",
+        ));
+    }
+    media::profiles::save(&state, &settings).await?;
+    preview_settings(AppState(state)).await
+}
+
 async fn serve_preview(
     state: &State,
     id: i64,
     version: i64,
     variant: Variant,
-    request: Request,
+    mut request: Request,
 ) -> Api<Response> {
     let source = media::source(state, id)
         .await?
@@ -627,11 +656,11 @@ async fn serve_preview(
     if !variant.supports(source.kind) {
         return Err(missing());
     }
-    let path = match media::preview(state, id, version, variant)
+    let (path, current) = match media::preview(state, id, version, variant)
         .await
         .map_err(internal)?
     {
-        media::Preview::Ready(path) => path,
+        media::Preview::Ready { path, current } => (path, current),
         media::Preview::Pending => {
             return Ok((
                 StatusCode::ACCEPTED,
@@ -648,6 +677,34 @@ async fn serve_preview(
             ));
         }
     };
+    let filename = path.file_name().ok_or_else(missing)?.to_string_lossy();
+    let tag = format!("\"{filename}\"");
+    let etag = HeaderValue::from_str(&format!("W/{tag}")).map_err(internal)?;
+    let cache_control = HeaderValue::from_static(if current {
+        "private, no-cache"
+    } else {
+        "private, no-store"
+    });
+    if current
+        && request
+            .headers()
+            .get(header::IF_NONE_MATCH)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .any(|value| value == "*" || value.strip_prefix("W/").unwrap_or(value) == tag)
+            })
+    {
+        return Ok((
+            StatusCode::NOT_MODIFIED,
+            [(header::CACHE_CONTROL, cache_control), (header::ETAG, etag)],
+        )
+            .into_response());
+    }
+    // Two encodings can be published within the same Last-Modified second.
+    request.headers_mut().remove(header::IF_MODIFIED_SINCE);
     let mut response = ServeFile::new(path)
         .oneshot(request)
         .await
@@ -669,10 +726,10 @@ async fn serve_preview(
             response.headers_mut().insert("x-video-duration", value);
         }
     }
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=3600"),
-    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, cache_control);
+    response.headers_mut().insert(header::ETAG, etag);
     Ok(response)
 }
 

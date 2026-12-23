@@ -104,7 +104,9 @@ Use **Select media** to tag several photos or videos at once. Click individual c
 
 - `GALLERY_WORKERS` controls concurrent preview jobs. The default is two CPU workers.
 - Video cards show the first still by default. Hover over the thumbnail to cycle through three stills for two seconds each. Move the pointer away to reset to the first still. Lichtwerk samples at 30 seconds, halfway through, and 30 seconds from the end. Videos up to a minute long use the 25%, 50%, and 75% points.
-- `GALLERY_CACHE_MIB` controls the preview cache budget in MiB. The worker periodically evicts the least recently used previews. Requested previews can be regenerated from the originals.
+- **Settings → Preview encoding** lets you choose format and quality separately for grid thumbnails and large photo previews. Grid thumbnails support WebP, AVIF, and JPEG. Large photo previews support WebP and AVIF.
+- Photo thumbnails and initial video frames stay on the preview volume across restarts. After an encoding change, the worker replaces saved thumbnails in the background. Existing thumbnails are available until their replacements are ready.
+- `GALLERY_CACHE_MIB` limits the cache for large photo previews and video hover frames in MiB. The worker evicts the least recently used files in that cache. Persistent grid thumbnails use space on the same volume outside that budget.
 - Back up PostgreSQL regularly, for example with `docker compose exec -T db pg_dump -U gallery -Fc gallery > gallery.dump`. This backup includes manually maintained tags and person assignments.
 - The Compose stack uses PostgreSQL 17 on Alpine. When moving a catalog initialized with the Debian-based image, dump it and restore it into a fresh Alpine database directory to account for locale differences.
 - Scan performance, suitable worker counts, and cache requirements depend on the files, storage, and network. Run `tests/scale.sql` only against a disposable database.

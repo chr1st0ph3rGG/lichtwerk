@@ -59,13 +59,26 @@ impl Variant {
         }
     }
 
-    pub(super) fn extension(self) -> &'static str {
+    pub(super) fn legacy_extension(self) -> &'static str {
         match self {
             Self::Grid | Self::Large | Self::VideoStart | Self::VideoMiddle | Self::VideoEnd => {
                 "jpg"
             }
             Self::Animated => "webp",
         }
+    }
+
+    pub(super) fn profile(self) -> &'static str {
+        match self {
+            Self::Large => "large",
+            Self::Grid | Self::VideoStart | Self::VideoMiddle | Self::VideoEnd | Self::Animated => {
+                "grid"
+            }
+        }
+    }
+
+    pub(super) fn persistent(self) -> bool {
+        matches!(self, Self::Grid | Self::VideoStart)
     }
 
     pub fn supports(self, kind: MediaKind) -> bool {

@@ -1,12 +1,14 @@
 <script>
   import { Image, Film } from 'lucide-svelte';
+  import { untrack } from 'svelte';
   let { id, version, kind = 'image', variant = 'grid', alt = '', onready, onheaders } = $props();
   let active = $state(false);
-  let loaded = $state('');
-  let failed = $state(false);
+  let loaded = $state(null);
+  let failedUrl = $state('');
   let element = $state();
   const query = $derived(onheaders ? '?duration=1' : '');
   const url = $derived('/api/preview/' + id + '/' + version + '/' + variant + query);
+  const imageUrl = $derived(loaded?.requestUrl === url ? loaded.objectUrl : '');
 
   $effect(() => {
     if (!element || !id) return;
@@ -18,7 +20,16 @@
   });
 
   $effect(() => {
-    if (!active || !id || loaded || failed) return;
+    if (!imageUrl) return;
+    const objectUrl = imageUrl;
+    return () => URL.revokeObjectURL(objectUrl);
+  });
+
+  $effect(() => {
+    const requestUrl = url;
+    const previous = untrack(() => loaded);
+    if (previous && previous.requestUrl !== requestUrl) loaded = null;
+    if (!active || !id || imageUrl || failedUrl === requestUrl) return;
     const controller = new AbortController();
     let timer;
     let attempts = 0;
@@ -26,22 +37,23 @@
       try {
         const response = await fetch(previewUrl, { signal: controller.signal });
         if (response.status === 200) {
-          await response.blob();
+          const blob = await response.blob();
+          if (controller.signal.aborted) return;
           onheaders?.(response.headers);
-          loaded = previewUrl;
+          loaded = { requestUrl, objectUrl: URL.createObjectURL(blob) };
         } else if (response.status === 202 && ++attempts < 30) {
           timer = setTimeout(() => check(previewUrl, fallback), Math.min(12000, attempts * 1400));
         } else if (fallback) {
           attempts = 0;
           check(fallback);
         } else {
-          failed = true;
+          failedUrl = requestUrl;
         }
       } catch {
-        if (!controller.signal.aborted) failed = true;
+        if (!controller.signal.aborted) failedUrl = requestUrl;
       }
     }
-    check(url, variant === 'video-start' ? '/api/preview/' + id + '/' + version + '/grid' + query : null);
+    check(requestUrl, variant === 'video-start' ? '/api/preview/' + id + '/' + version + '/grid' + query : null);
     return () => {
       clearTimeout(timer);
       controller.abort();
@@ -49,9 +61,9 @@
   });
 </script>
 
-<span class="preview" bind:this={element} aria-hidden={alt ? undefined : true}>
-  {#if loaded}
-    <img src={loaded} {alt} draggable="false" onload={onready} />
+<span class="preview" data-variant={variant} bind:this={element} aria-hidden={alt ? undefined : true}>
+  {#if imageUrl}
+    <img src={imageUrl} {alt} draggable="false" onload={onready} />
   {:else}
     {#if kind === 'video'}<Film size={26} strokeWidth={1.4} />{:else}<Image size={26} strokeWidth={1.4} />{/if}
   {/if}

@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT format AS \"format: Format\", quality FROM preview_profiles ORDER BY name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "format: Format",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "quality",
+        "type_info": "Int2"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "eee2d6966d424ee67472ec73911a9d14a676615a959167541076aa4bf783d0be"
+}

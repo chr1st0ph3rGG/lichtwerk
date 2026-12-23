@@ -26,7 +26,17 @@ try {
   const order = await page.locator('.media-card').evaluateAll(cards => cards.map(card => card.getAttribute('aria-label').slice(5)));
   const directIndex = order.indexOf('direct.jpg');
   const direction = directIndex < order.length - 1 ? 1 : -1;
+  await page.getByRole('button', { name: 'Open settings' }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  const largePreviews = settings.getByRole('group', { name: 'Large photo previews' });
+  await largePreviews.getByLabel('Format').selectOption('avif');
+  await settings.getByRole('button', { name: 'Save preview settings' }).click();
+  await settings.getByRole('status').filter({ hasText: 'Preview settings saved' }).waitFor();
+  await settings.getByRole('button', { name: 'Close', exact: true }).click();
+  const largePreview = page.waitForResponse(response => response.url().endsWith('/large')
+    && response.status() === 200 && response.headers()['content-type'] === 'image/avif');
   await page.getByRole('button', { name: 'Open direct.jpg' }).click();
+  await largePreview;
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('heading', { name: 'direct', exact: true }).waitFor();
   await dialog.getByRole('button', { name: 'Add tag', exact: true }).click();
@@ -238,14 +248,14 @@ try {
   const videoCard = page.getByRole('button', { name: 'Open clip.mp4' });
   assert.equal((await videoCard.locator('.card-copy').innerText()).trim(), 'clip');
   const videoThumbnail = videoCard.locator('.video-thumbnail');
-  const firstFrame = videoThumbnail.locator('.video-frame.visible img[src$="/video-start"]');
+  const firstFrame = videoThumbnail.locator('.video-frame.visible [data-variant="video-start"] img');
   await firstFrame.waitFor();
-  assert.equal(await videoThumbnail.locator('img[src$="/video-middle"], img[src$="/video-end"]').count(), 0);
+  assert.equal(await videoThumbnail.locator('[data-variant="video-middle"], [data-variant="video-end"]').count(), 0);
   await videoThumbnail.hover();
-  await videoThumbnail.locator('.video-frame.visible img[src$="/video-middle"]').waitFor();
-  await videoThumbnail.locator('.video-frame.visible img[src$="/video-end"]').waitFor();
+  await videoThumbnail.locator('.video-frame.visible [data-variant="video-middle"] img').waitFor();
+  await videoThumbnail.locator('.video-frame.visible [data-variant="video-end"] img').waitFor();
   await firstFrame.waitFor();
-  await videoThumbnail.locator('.video-frame.visible img[src$="/video-middle"]').waitFor();
+  await videoThumbnail.locator('.video-frame.visible [data-variant="video-middle"] img').waitFor();
   await page.mouse.move(2, 2);
   await firstFrame.waitFor();
   await page.getByRole('button', { name: 'Open clip.mp4' }).click();

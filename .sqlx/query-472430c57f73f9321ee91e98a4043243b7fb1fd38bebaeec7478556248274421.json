@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT format AS \"format: _\", quality, revision FROM preview_profiles WHERE name=$1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "format: _",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "quality",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "472430c57f73f9321ee91e98a4043243b7fb1fd38bebaeec7478556248274421"
+}

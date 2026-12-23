@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO cached_previews(media_id,version,variant,bytes,file_suffix)\n         VALUES($1,$2,$3,$4,$5)\n         ON CONFLICT(media_id,version,variant) DO UPDATE\n         SET bytes=excluded.bytes,file_suffix=excluded.file_suffix,touched=now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a9f44fd26de1c6ce0ad71079edf4e30b89c2b99e65dc22a4e1d0c3715c9ae1ef"
+}
