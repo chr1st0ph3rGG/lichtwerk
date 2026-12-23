@@ -65,6 +65,8 @@ Add `- *originals-m2` after `- *originals` for each of the three services. Licht
 
 ### Update
 
+**Database baseline reset:** The consolidated `0001_init.sql` requires a new PostgreSQL database when upgrading from the former 19-migration history. Stop the stack, back up the old catalog if needed, configure an empty database bind-mount directory and a fresh preview cache, then start the stack and import the library again. Do not remove or modify the original media directory. See [catalog upgrade notes](docs/catalog-v2.md).
+
 When adopting a newer example Compose file for an existing installation, carry over the media and PostgreSQL bind mount sources from your current file. PostgreSQL uses the directory specified by the database mount for its catalog.
 
 ```bash
