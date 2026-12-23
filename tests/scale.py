@@ -43,3 +43,29 @@ for label, query in [
             assert len(page["items"]) == 72 and page["next"] is not None, label
     ordered = sorted(timings)
     print(f"{label}: Median {statistics.median(timings):.1f} ms, p95 {ordered[22]:.1f} ms")
+
+def measure(label, path, check):
+    timings = []
+    page = None
+    for _ in range(24):
+        start = time.perf_counter()
+        with client.open(base + path, timeout=15) as result:
+            page = json.load(result)
+        timings.append((time.perf_counter() - start) * 1000)
+        check(label, page)
+    ordered = sorted(timings)
+    print(f"{label}: Median {statistics.median(timings):.1f} ms, p95 {ordered[22]:.1f} ms")
+    return page
+
+def check_site_entry(label, page):
+    assert len(page["items"]) == 20 and page["next"] is None, label
+    assert any(item["album_count"] > 0 for item in page["items"]), label
+
+sites = measure("sites directory", "/api/sites?limit=72", check_site_entry)
+site_id = next(item["id"] for item in sites["items"] if item["album_count"] > 0)
+
+def check_site_albums(label, page):
+    assert len(page["items"]) == 72 and page["next"] is not None, label
+
+measure("site albums", f"/api/sites/{site_id}/albums?limit=72", check_site_albums)
+

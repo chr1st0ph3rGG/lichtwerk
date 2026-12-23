@@ -50,7 +50,8 @@ The browser interface uses Svelte with Vite. The Rust web service serves the bui
 ## Tag views and descriptions
 
 - A tag group can provide a dedicated view. For example, `person::` opens the people directory with portrait cards and a profile per tag, and `site::` opens the Sites directory with cards showing representative covers and distinct album counts plus a site detail view listing album cards. The profile and site views reuse the same tag assignments and media filters as the main gallery. Groups without a dedicated view use the standard tag gallery.
-- Site membership for an album combines explicit album-level `site::` assignments with `site::` tags on the album's available photos. Results are distinct per album and site, and an album's contents are never restricted to the person or site it was opened through. Clicking a site tag elsewhere opens the Sites detail view, while selecting it as a gallery filter keeps generic tag filtering.
+- Site membership for an album combines explicit album-level `site::` assignments with `site::` tags on the album's available photos. Results are distinct per album and site, and an album's contents are never restricted to the person or site it was opened through. Clicking a site tag elsewhere opens the Sites detail view, while selecting it as a gallery filter keeps generic gallery filtering.
+- Per-site photo counts for each album are cached in a derived catalog table maintained by `media_tags` and media availability triggers, and rebuilt with the catalog during a catalog rebuild. Queries combine this cache with explicit album-level site assignments.
 - Every tag can have an optional plain-text description, including tags without a namespace. Users can edit or clear it in the tag editor. The standard tag page and dedicated detail views display the description when present.
 
 ## Tag thumbnails

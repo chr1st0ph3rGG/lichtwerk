@@ -19,8 +19,8 @@ enum AnchorKey {
     Date(i64),
 }
 
-const SITE_MEMBERSHIP: &str = "), membership AS (
-  SELECT p.id AS site_id, a.id AS album_id
+const SITE_COUNTS: &str = "), explicit AS (
+  SELECT p.id AS site_id, l.owner_tag_id AS album_id
   FROM page p
   JOIN tag_links l ON l.tag_id=p.id
   JOIN tags a ON a.id=l.owner_tag_id AND a.namespace='album'
@@ -28,20 +28,17 @@ const SITE_MEMBERSHIP: &str = "), membership AS (
     SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
     WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'
   )
-  UNION
-  SELECT p.id, ar.tag_id
-  FROM page p
-  JOIN media_tags sr ON sr.tag_id=p.id
-  JOIN media m ON m.id=sr.media_id AND m.available AND m.kind='image'
-  JOIN media_tags ar ON ar.media_id=m.id
-  JOIN tags a ON a.id=ar.tag_id AND a.namespace='album'
-  WHERE EXISTS (
-    SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
-    WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'
-  )
 ), counts AS (
   SELECT site_id, count(*)::bigint AS album_count
-  FROM membership GROUP BY site_id
+  FROM (
+    SELECT c.site_id, c.album_id
+    FROM site_album_counts c
+    JOIN page p ON p.id=c.site_id
+    WHERE c.media_count>0
+    UNION
+    SELECT site_id, album_id FROM explicit
+  ) memberships
+  GROUP BY site_id
 )";
 
 pub async fn sites(
@@ -109,7 +106,7 @@ pub async fn sites(
     builder
         .push(" LIMIT ")
         .push_bind(i64::from(limit + 1))
-        .push(SITE_MEMBERSHIP)
+        .push(SITE_COUNTS)
         .push(
             " SELECT p.id,p.name,p.namespace,p.description,p.source_path,p.manual_order,
                     COALESCE(c.album_count,0)::bigint AS album_count
@@ -145,7 +142,7 @@ pub async fn site(state: &State, id: i64) -> sqlx::Result<SiteEntry> {
     builder
         .push_bind(id)
         .push(" AND namespace='site'")
-        .push(SITE_MEMBERSHIP)
+        .push(SITE_COUNTS)
         .push(
             " SELECT p.id,p.name,p.namespace,p.description,p.source_path,p.manual_order,
                     COALESCE(c.album_count,0)::bigint AS album_count
@@ -208,21 +205,15 @@ pub async fn site_albums(
     let mut builder = QueryBuilder::new("WITH site AS (SELECT id FROM tags WHERE id=");
     builder.push_bind(site_id).push(
         " AND namespace='site'), membership AS (
+               SELECT c.album_id
+               FROM site s
+               JOIN site_album_counts c ON c.site_id=s.id
+               WHERE c.media_count>0
+               UNION
                SELECT l.owner_tag_id AS album_id
                FROM site s
                JOIN tag_links l ON l.tag_id=s.id
                JOIN tags a ON a.id=l.owner_tag_id AND a.namespace='album'
-               WHERE EXISTS (
-                 SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
-                 WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'
-               )
-               UNION
-               SELECT ar.tag_id
-               FROM site s
-               JOIN media_tags sr ON sr.tag_id=s.id
-               JOIN media m ON m.id=sr.media_id AND m.available AND m.kind='image'
-               JOIN media_tags ar ON ar.media_id=m.id
-               JOIN tags a ON a.id=ar.tag_id AND a.namespace='album'
                WHERE EXISTS (
                  SELECT 1 FROM media_tags ph JOIN media pm ON pm.id=ph.media_id
                  WHERE ph.tag_id=a.id AND pm.available AND pm.kind='image'

@@ -201,7 +201,7 @@ pub(crate) async fn reconcile_scan_batch(
              version=media.version+CASE WHEN (media.size,media.modified_ns)<>(excluded.size,excluded.modified_ns) THEN 1 ELSE 0 END,
              video_metadata=CASE WHEN (media.size,media.modified_ns)<>(excluded.size,excluded.modified_ns)
                                  THEN NULL ELSE media.video_metadata END,
-             size=excluded.size, modified_ns=excluded.modified_ns, last_scan=excluded.last_scan, available=true
+             size=excluded.size, modified_ns=excluded.modified_ns, last_scan=excluded.last_scan
            RETURNING id,version,kind,person_id,album_id
          ), memberships AS (
            INSERT INTO media_tags(media_id,tag_id,imported)
@@ -226,8 +226,15 @@ pub(crate) async fn reconcile_scan_batch(
     .bind(persons)
     .bind(albums)
     .bind(scan)
-    .execute(connection)
+    .execute(&mut *connection)
     .await?;
+    // Restoring files that were marked missing only updates those rows, so a
+    // routine rescan of available media does not rewrite the availability
+    // column or fire the site membership availability trigger on every file.
+    sqlx::query("UPDATE media SET available=true WHERE path=ANY($1) AND NOT available")
+        .bind(&paths)
+        .execute(&mut *connection)
+        .await?;
     Ok(())
 }
 

@@ -38,6 +38,7 @@ const CATALOG_TABLES: &[&str] = &[
     "tags",
     "media_tags",
     "tag_links",
+    "site_album_counts",
     "tag_covers",
     "previews",
     "cached_previews",
@@ -354,6 +355,31 @@ async fn prepare_rebuild(connection: &mut PgConnection, scan: i64) -> sqlx::Resu
             .bind(sequence)
             .fetch_one(&mut *transaction)
             .await?;
+        }
+        // LIKE INCLUDING ALL copies indexes and constraints but not triggers,
+        // so recreate the site membership cache triggers on the staging tables.
+        let staging_media_tags = catalog_table(&schema, "media_tags");
+        let staging_media = catalog_table(&schema, "media");
+        for statement in [
+            format!(
+                "CREATE TRIGGER site_album_counts_insert AFTER INSERT ON {staging_media_tags}
+                 REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT
+                 EXECUTE FUNCTION public.site_album_counts_insert()"
+            ),
+            format!(
+                "CREATE TRIGGER site_album_counts_delete AFTER DELETE ON {staging_media_tags}
+                 REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT
+                 EXECUTE FUNCTION public.site_album_counts_delete()"
+            ),
+            format!(
+                "CREATE TRIGGER site_album_counts_media_update
+                 AFTER UPDATE OF available, kind ON {staging_media}
+                 FOR EACH ROW WHEN (OLD.available IS DISTINCT FROM NEW.available
+                   OR OLD.kind IS DISTINCT FROM NEW.kind)
+                 EXECUTE FUNCTION public.site_album_counts_media_update()"
+            ),
+        ] {
+            sqlx::query(&statement).execute(&mut *transaction).await?;
         }
         transaction.commit().await?;
     }

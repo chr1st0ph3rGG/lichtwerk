@@ -2385,9 +2385,9 @@ async fn lua_rebuild_applies_namespace_fallback_and_imports_empty_results(
         &mut g,
         r#"
 return {api_version=1,tags_for_media=function(media)
-    if media.name=="10.jpg" then return {"person::RebuildP","album::RebuildA"} end
-    if media.name=="50%_off.jpg" then return {"person::RebuildOnly"} end
-    if media.name=="clip.mp4" then return {"theme::Video"} end
+    if media.name=="10.jpg" then return {"person::RebuildP","album::RebuildA","site::RebuildSite"} end
+    if media.name=="50%_off.jpg" then return {"person::RebuildOnly","site::RebuildSite"} end
+    if media.name=="clip.mp4" then return {"theme::Video","site::VideoSite"} end
     return {}
 end}
 "#,
@@ -2436,6 +2436,20 @@ end}
         g.get(&format!("/api/albums?person={rebuild_only}")).await?["items"][0]["source_path"],
         "Sam/Trip"
     );
+    let rebuild_site = tag_id(&g, "site", "RebuildSite").await?.expect("site");
+    let video_site = tag_id(&g, "site", "VideoSite").await?.expect("site");
+    let sites = g.get("/api/sites").await?;
+    let sites = sites["items"].as_array().expect("sites");
+    let album_count = |id: i64| {
+        sites
+            .iter()
+            .find(|site| site["id"] == id)
+            .expect("site entry")["album_count"]
+            .as_i64()
+            .expect("album count")
+    };
+    assert_eq!(album_count(rebuild_site), 2);
+    assert_eq!(album_count(video_site), 0);
     Ok(())
 }
 
