@@ -8,14 +8,14 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{Path, Query, Request, State as AppState},
-    http::{HeaderValue, Method, StatusCode, header},
+    http::{HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{net::SocketAddr, time::Duration};
 use tower::ServiceExt;
 use tower_http::{
     services::{ServeDir, ServeFile},
@@ -170,7 +170,57 @@ pub(crate) fn router(state: State) -> Router {
         .nest("/api", api)
         .fallback_service(assets)
         .layer(TraceLayer::new_for_http())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security_headers,
+        ))
         .with_state(state)
+}
+
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; connect-src 'self'";
+
+async fn security_headers(
+    AppState(state): AppState<State>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=(), payment=(), usb=()"),
+    );
+    headers.insert(
+        HeaderName::from_static("cross-origin-opener-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    if state.settings.secure_cookie {
+        headers.insert(
+            HeaderName::from_static("strict-transport-security"),
+            HeaderValue::from_static("max-age=31536000"),
+        );
+    }
+    response
 }
 
 async fn health(AppState(state): AppState<State>) -> StatusCode {
@@ -192,7 +242,11 @@ pub async fn run(state: State, bind: &str) -> Result<()> {
     let router = router(state);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(%bind, "Gallery is ready");
-    axum::serve(listener, router).await?;
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -799,6 +853,66 @@ async fn original(
         HeaderValue::from_static("nosniff"),
     );
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Settings, State};
+    use axum::body::Body;
+    use std::{path::PathBuf, sync::Arc};
+
+    fn test_state(secure_cookie: bool) -> State {
+        let db = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://gallery@127.0.0.1/gallery")
+            .expect("database URL");
+        State {
+            db,
+            settings: Arc::new(Settings {
+                source: PathBuf::from("/tmp/source"),
+                #[cfg(test)]
+                mountinfo: None,
+                cache: PathBuf::from("/tmp/cache"),
+                cache_bytes: 0,
+                web: PathBuf::from("/tmp/web"),
+                password: None,
+                secure_cookie,
+                scan_interval: Duration::ZERO,
+                tag_script: None,
+                scan_plugins_config: None,
+                scan_excludes: Vec::new(),
+                trusted_proxies: Vec::new(),
+                preview_overrides: Default::default(),
+                workers: 1,
+            }),
+            mounts: Default::default(),
+            login: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn responses_include_security_headers_and_optional_hsts() -> anyhow::Result<()> {
+        for (secure_cookie, expects_hsts) in [(true, true), (false, false)] {
+            let response = router(test_state(secure_cookie))
+                .oneshot(Request::get("/api/session").body(Body::empty())?)
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let headers = response.headers();
+            let csp = headers["content-security-policy"].to_str()?;
+            assert!(csp.contains("default-src 'self'"));
+            assert!(csp.contains("frame-ancestors 'none'"));
+            assert_eq!(headers["x-content-type-options"], "nosniff");
+            assert_eq!(headers["x-frame-options"], "DENY");
+            assert_eq!(headers["referrer-policy"], "no-referrer");
+            assert!(headers.contains_key("permissions-policy"));
+            assert_eq!(headers["cross-origin-resource-policy"], "same-origin");
+            assert_eq!(
+                headers.contains_key("strict-transport-security"),
+                expects_hsts
+            );
+        }
+        Ok(())
+    }
 }
 
 #[cfg(all(test, feature = "postgres-tests"))]
