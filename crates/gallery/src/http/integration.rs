@@ -84,7 +84,9 @@ async fn same_named_albums_keep_separate_memberships(db: PgPool) -> Result<()> {
 }
 
 #[sqlx::test]
-async fn catalog_timings_are_returned_only_for_authenticated_list_requests(db: PgPool) -> Result<()> {
+async fn catalog_timings_are_returned_only_for_authenticated_list_requests(
+    db: PgPool,
+) -> Result<()> {
     let g = Gallery::new(db).await?;
     for path in [
         "/api/albums",

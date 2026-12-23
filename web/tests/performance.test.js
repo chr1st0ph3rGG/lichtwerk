@@ -50,6 +50,7 @@ test('runs read-only first-page checks and displays browser, pool and query timi
     '/api/sites',
     '/api/media'
   ]);
-  expect(within(section).getAllByText('30.00 s').length).toBe(4);
-  expect(within(section).getAllByText('4 ms').length).toBe(4);
+  const values = (label) => within(section).getAllByText(label).map((term) => term.nextElementSibling.textContent);
+  expect(values('DB query').slice(0, 4)).toEqual(Array(4).fill('30.00 s'));
+  expect(values('Pool wait').slice(0, 4)).toEqual(Array(4).fill('4 ms'));
 });
