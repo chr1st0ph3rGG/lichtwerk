@@ -73,5 +73,19 @@ measure("people directory", "/api/tags?scope=person&limit=72", check_people_entr
 def check_site_albums(label, page):
     assert len(page["items"]) == 72 and page["next"] is not None, label
 
-measure("site albums", f"/api/sites/{site_id}/albums?limit=72", check_site_albums)
+albums = measure("site albums", f"/api/sites/{site_id}/albums?limit=72", check_site_albums)
+
+# Cover selection is a separate request per visible card. The worker is
+# stopped in this profile, so missing previews must remain queued.
+album_ids = [item["id"] for item in albums["items"][:24]]
+for label in ("site album covers (first lookup)", "site album covers (repeat lookup)"):
+    timings = []
+    for album_id in album_ids:
+        start = time.perf_counter()
+        with client.open(base + f"/api/sites/{site_id}/albums/{album_id}/cover", timeout=15) as result:
+            assert result.status == 202, label
+            assert json.load(result)["state"] == "queued", label
+        timings.append((time.perf_counter() - start) * 1000)
+    ordered = sorted(timings)
+    print(f"{label}: Median {statistics.median(timings):.1f} ms, p95 {ordered[22]:.1f} ms")
 

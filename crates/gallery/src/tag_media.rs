@@ -314,12 +314,21 @@ pub async fn site_automatic_cover(
         let (id, version, _) = saved.expect("checked saved cover");
         return Ok(Some((id, version)));
     }
-    let preferred: Option<(i64, i64)> = sqlx::query_as(&format!(
-        "SELECT m.id,m.version FROM media m
-         WHERE m.available AND m.kind='image' AND {IN_ALBUM}
-           AND cover_priority(m.name) > $3
-         ORDER BY cover_priority(m.name) DESC,m.id DESC LIMIT 1"
-    ))
+    // The global named-cover index can otherwise traverse covers belonging
+    // to unrelated albums for every card on a page. Materialize only this
+    // album's eligible photos before looking for a higher-priority cover.
+    let preferred: Option<(i64, i64)> = sqlx::query_as(
+        "WITH album_images AS MATERIALIZED (
+           SELECT m.id,m.version,cover_priority(m.name)::integer AS priority
+           FROM media_tags r
+           JOIN media m ON m.id=r.media_id AND m.available AND m.kind='image'
+           WHERE r.tag_id=$2
+             AND (EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=$2 AND l.tag_id=$1)
+                  OR EXISTS (SELECT 1 FROM media_tags st WHERE st.media_id=m.id AND st.tag_id=$1))
+         )
+         SELECT id,version FROM album_images
+         WHERE priority>$3 ORDER BY priority DESC,id DESC LIMIT 1",
+    )
     .bind(site)
     .bind(album)
     .bind(saved_priority)
@@ -327,15 +336,18 @@ pub async fn site_automatic_cover(
     .await?;
     let candidate = match (preferred, saved) {
         (Some(candidate), _) => Some(candidate),
-        (None, Some((id, version, _))) => Some((id, version)),
+        (None, Some((id, version, _))) => return Ok(Some((id, version))),
         (None, None) => {
-            sqlx::query_as(&format!(
+            sqlx::query_as(
                 "SELECT id,version FROM (
-                   SELECT m.id,m.version FROM media m
-                   WHERE m.available AND m.kind='image' AND {IN_ALBUM}
-                   ORDER BY m.id DESC LIMIT 64
-                 ) recent ORDER BY random() LIMIT 1"
-            ))
+                   SELECT m.id,m.version FROM media_tags r
+                   JOIN media m ON m.id=r.media_id AND m.available AND m.kind='image'
+                   WHERE r.tag_id=$2
+                     AND (EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=$2 AND l.tag_id=$1)
+                          OR EXISTS (SELECT 1 FROM media_tags st WHERE st.media_id=m.id AND st.tag_id=$1))
+                   ORDER BY r.media_id DESC LIMIT 64
+                 ) recent ORDER BY random() LIMIT 1",
+            )
             .bind(site)
             .bind(album)
             .fetch_optional(&state.db)
@@ -345,16 +357,16 @@ pub async fn site_automatic_cover(
     let Some((candidate_id, _)) = candidate else {
         return Ok(None);
     };
-    sqlx::query(
+    sqlx::query(&format!(
         "INSERT INTO site_album_covers(site_id,album_id,automatic_media_id) VALUES($1,$2,$3)
          ON CONFLICT(site_id,album_id) DO UPDATE SET automatic_media_id=excluded.automatic_media_id
          WHERE NOT EXISTS (
            SELECT 1 FROM site_album_covers c
            JOIN media m ON m.id=c.automatic_media_id AND m.available AND m.kind='image'
-           WHERE c.site_id=$1 AND c.album_id=$2
+           WHERE c.site_id=$1 AND c.album_id=$2 AND {IN_ALBUM}
              AND cover_priority(m.name) >= (SELECT cover_priority(name) FROM media WHERE id=$3)
          )",
-    )
+    ))
     .bind(site)
     .bind(album)
     .bind(candidate_id)

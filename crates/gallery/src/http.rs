@@ -505,8 +505,7 @@ async fn serve_cover_for(
     request: Request,
 ) -> Api<Response> {
     if let Some(site) = site {
-        let tag = catalog::get_tag(state, tag_id).await?;
-        if tag.namespace != "album" || !catalog::album_in_site(state, site, tag_id).await? {
+        if !catalog::album_in_site(state, site, tag_id).await? {
             return Err(missing());
         }
         if let Some(cover) = tag_media::site_stored_cover(state, site, tag_id).await?

@@ -2023,6 +2023,23 @@ async fn site_albums_isolate_media_for_shared_album_tags(db: PgPool) -> Result<(
         Some(cover_b)
     );
 
+    // A cached cover from a different logical album must not block replacement,
+    // even if its priority equals the newly selected cover.
+    sqlx::query(
+        "UPDATE site_album_covers SET automatic_media_id=$3 WHERE site_id=$1 AND album_id=$2",
+    )
+    .bind(site_a)
+    .bind(summer)
+    .bind(cover_b)
+    .execute(&g.state.db)
+    .await?;
+    assert_eq!(
+        tag_media::site_automatic_cover(&g.state, site_a, summer)
+            .await?
+            .map(|(id, _)| id),
+        Some(cover_a)
+    );
+
     let jpeg = [255, 216, 255, 255, 217];
     let cover_path = format!("/api/sites/{site_a}/albums/{summer}/cover");
     let response = g
