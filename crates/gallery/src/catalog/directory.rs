@@ -255,7 +255,8 @@ pub async fn directory(
         &mut builder,
         &[outer_sort, "c.id", "COALESCE(c.site_id,0)::bigint"],
     );
-    let mut items: Vec<DirectoryEntry> = builder.build_query_as().fetch_all(&state.db).await?;
+    let mut items: Vec<DirectoryEntry> =
+        crate::performance::fetch_all(&state.db, builder.build_query_as()).await?;
     let next = if items.len() > limit as usize {
         items.pop();
         items.last().map(|item| {
@@ -410,7 +411,8 @@ async fn directory_tags(
     } else {
         sort.order(&mut builder, &["c.id"]);
     }
-    let mut items: Vec<DirectoryEntry> = builder.build_query_as().fetch_all(&state.db).await?;
+    let mut items: Vec<DirectoryEntry> =
+        crate::performance::fetch_all(&state.db, builder.build_query_as()).await?;
     let next = if items.len() > limit as usize {
         items.pop();
         items.last().map(|item| Cursor::Tag(item.tag.id))

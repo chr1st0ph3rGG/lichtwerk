@@ -122,7 +122,8 @@ pub async fn sites(
     } else {
         sort.order(&mut builder, &["p.id"]);
     }
-    let mut items: Vec<SiteEntry> = builder.build_query_as().fetch_all(&state.db).await?;
+    let mut items: Vec<SiteEntry> =
+        crate::performance::fetch_all(&state.db, builder.build_query_as()).await?;
     let next = if items.len() > limit as usize {
         items.pop();
         items.last().map(|item| Cursor::Site(item.tag.id))
@@ -296,7 +297,8 @@ pub async fn site_albums(
         builder.push(" ORDER BY c.id DESC");
     }
     builder.push(" LIMIT ").push_bind(i64::from(limit + 1));
-    let mut items: Vec<Album> = builder.build_query_as().fetch_all(&state.db).await?;
+    let mut items: Vec<Album> =
+        crate::performance::fetch_all(&state.db, builder.build_query_as()).await?;
     let next = if items.len() > limit as usize {
         items.pop();
         items.last().map(|item| Cursor::Album(item.id()))

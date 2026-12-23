@@ -526,7 +526,8 @@ pub async fn albums(
         builder.push(" ORDER BY c.is_video,c.id DESC,c.site_key ASC");
     }
     builder.push(" LIMIT ").push_bind(limit + 1);
-    let mut items: Vec<Album> = builder.build_query_as().fetch_all(&state.db).await?;
+    let mut items: Vec<Album> =
+        crate::performance::fetch_all(&state.db, builder.build_query_as()).await?;
     let next = if items.len() > limit as usize {
         items.pop();
         items.last().map(|item| {

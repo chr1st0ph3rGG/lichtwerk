@@ -244,7 +244,8 @@ pub async fn media(
         }
     }
     builder.push(" LIMIT ").push_bind(i64::from(limit + 1));
-    let mut items: Vec<Asset> = builder.build_query_as().fetch_all(&state.db).await?;
+    let mut items: Vec<Asset> =
+        crate::performance::fetch_all(&state.db, builder.build_query_as()).await?;
     let next = if items.len() > limit as usize {
         items.pop();
         items.last().map(|item| Cursor::Media(item.id))
