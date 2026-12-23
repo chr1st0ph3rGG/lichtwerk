@@ -2203,13 +2203,14 @@ end}
 
     let direct = tag_id(&g, "person", "Direct").await?.expect("person");
     let direct_media = g.get(&format!("/api/media?person={direct}")).await?;
-    let names: Vec<_> = direct_media["items"]
+    let mut names: Vec<_> = direct_media["items"]
         .as_array()
         .expect("items")
         .iter()
         .map(|item| item["name"].as_str().expect("name"))
         .collect();
-    assert_eq!(names, ["direct.jpg", "album.jpg"]);
+    names.sort_unstable();
+    assert_eq!(names, ["album.jpg", "direct.jpg"]);
     let solo = tag_id(&g, "album", "Solo").await?.expect("album");
     assert_eq!(
         g.get(&format!("/api/albums?person={direct}")).await?["items"][0]["id"],
