@@ -1,11 +1,15 @@
-# Lichtwerk
+<h1 align="center">Lichtwerk</h1>
 
-<img src="web/public/mark.svg" alt="Lichtwerk logo" width="240" height="240" />
+<p align="center">
+  <img src="web/public/mark.svg" alt="Lichtwerk logo" width="240" height="240" />
+</p>
 
-[![CI status on main](https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/ci.yml?query=branch%3Amain)
-[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
-[![Docker Hub pulls](https://img.shields.io/docker/pulls/chr1st0ph3rgg/lichtwerk?logo=docker)](https://hub.docker.com/r/chr1st0ph3rgg/lichtwerk)
-[![GitHub stars](https://badgen.net/github/stars/chr1st0ph3rGG/lichtwerk)](https://github.com/chr1st0ph3rGG/lichtwerk)
+<p align="center">
+  <a href="https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/chr1st0ph3rGG/lichtwerk/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="CI status on main" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue" alt="License: AGPL-3.0-only" /></a>
+  <a href="https://hub.docker.com/r/chr1st0ph3rgg/lichtwerk"><img src="https://img.shields.io/docker/pulls/chr1st0ph3rgg/lichtwerk?logo=docker" alt="Docker Hub pulls" /></a>
+  <a href="https://github.com/chr1st0ph3rGG/lichtwerk"><img src="https://badgen.net/github/stars/chr1st0ph3rGG/lichtwerk" alt="GitHub stars" /></a>
+</p>
 
 Lichtwerk is a self-hosted gallery for photos and videos in an existing media library. It uses Rust for the API, scanner, and preview worker, Svelte for the browser interface, and PostgreSQL for the catalog and job queue. The Rust web service serves the compiled Svelte files. Docker Compose runs the services using the published Docker image.
 
