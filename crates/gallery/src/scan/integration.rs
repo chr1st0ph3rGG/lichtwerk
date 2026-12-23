@@ -54,6 +54,7 @@ impl Gallery {
                 tag_script: None,
                 scan_plugins_config: None,
                 scan_excludes: crate::scan::default_excludes(),
+                preview_overrides: Default::default(),
                 workers: 1,
             }),
         };

@@ -45,6 +45,10 @@ async fn startup_rejects_missing_or_inconsistent_configuration(db: PgPool) -> Re
         "GALLERY_CACHE_MIB",
         "GALLERY_SCAN_SECONDS",
         "GALLERY_SECURE_COOKIE",
+        "GALLERY_PREVIEW_GRID_FORMAT",
+        "GALLERY_PREVIEW_GRID_QUALITY",
+        "GALLERY_PREVIEW_LARGE_FORMAT",
+        "GALLERY_PREVIEW_LARGE_QUALITY",
     ] {
         config.0.insert(name, "invalid".into());
         config.assert_error("worker", name).await;
@@ -57,6 +61,43 @@ async fn startup_rejects_missing_or_inconsistent_configuration(db: PgPool) -> Re
     config
         .assert_error("worker", "GALLERY_DB_PASSWORD is required")
         .await;
+    Ok(())
+}
+
+#[sqlx::test]
+async fn startup_applies_preview_environment_overrides(db: PgPool) -> Result<()> {
+    let mut config = Config::new(&db);
+    config
+        .0
+        .insert("GALLERY_PREVIEW_GRID_FORMAT", "jpeg".into());
+    config.0.insert("GALLERY_PREVIEW_GRID_QUALITY", "72".into());
+    config
+        .0
+        .insert("GALLERY_PREVIEW_LARGE_FORMAT", "avif".into());
+    config
+        .0
+        .insert("GALLERY_PREVIEW_LARGE_QUALITY", "65".into());
+    let server = tokio::spawn(async move { config.run("web").await });
+    let verify = async {
+        loop {
+            let grid: Option<(String, i16)> =
+                sqlx::query_as("SELECT format,quality FROM preview_profiles WHERE name='grid'")
+                    .fetch_optional(&db)
+                    .await?;
+            let large: Option<(String, i16)> =
+                sqlx::query_as("SELECT format,quality FROM preview_profiles WHERE name='large'")
+                    .fetch_optional(&db)
+                    .await?;
+            if grid == Some(("jpeg".into(), 72)) && large == Some(("avif".into(), 65)) {
+                return Ok::<_, sqlx::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let result = tokio::time::timeout(Duration::from_secs(10), verify).await;
+    server.abort();
+    let _ = server.await;
+    result??;
     Ok(())
 }
 

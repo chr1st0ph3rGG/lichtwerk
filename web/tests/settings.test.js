@@ -7,6 +7,14 @@ const root = () => document.documentElement;
 const previews = {
   grid: { format: 'webp', quality: 80 },
   large: { format: 'webp', quality: 88 },
+  defaults: {
+    grid: { format: 'webp', quality: 80 },
+    large: { format: 'webp', quality: 88 }
+  },
+  overrides: {
+    grid: { format: false, quality: false },
+    large: { format: false, quality: false }
+  },
   persistent_bytes: 42000,
   large_bytes: 1800000
 };
@@ -142,4 +150,80 @@ test('confirms and clears each cache independently without resetting unsaved set
   );
   expect(await screen.findByText('Thumbnail removal queued')).toBeTruthy();
   expect(grid.getByText('0 B used')).toBeTruthy();
+});
+
+test('disables preview options controlled by environment variables and names the variable', async () => {
+  fetch.mockImplementation(async () =>
+    Response.json({
+      ...previews,
+      grid: { format: 'jpeg', quality: 85 },
+      large: { format: 'avif', quality: 75 },
+      overrides: {
+        grid: { format: true, quality: true },
+        large: { format: false, quality: true }
+      }
+    })
+  );
+  render(SettingsModal, { onclose: () => {} });
+  const grid = within(await screen.findByRole('group', { name: 'Grid thumbnails' }));
+  const large = within(screen.getByRole('group', { name: 'Large photo previews' }));
+
+  expect(
+    grid.getByText('Set by GALLERY_PREVIEW_GRID_FORMAT, GALLERY_PREVIEW_GRID_QUALITY; changes here are disabled.')
+  ).toBeTruthy();
+  expect(grid.getByLabelText('Format').disabled).toBe(true);
+  expect(grid.getByLabelText('Quality (1–100)').disabled).toBe(true);
+  expect(large.getByText('Set by GALLERY_PREVIEW_LARGE_QUALITY; changes here are disabled.')).toBeTruthy();
+  expect(large.getByLabelText('Format').disabled).toBe(false);
+  expect(large.getByLabelText('Quality (1–100)').disabled).toBe(true);
+  expect(screen.getByRole('button', { name: 'Reset to defaults' }).disabled).toBe(false);
+});
+
+test('disables the reset button when environment variables control every preview option', async () => {
+  fetch.mockImplementation(async () =>
+    Response.json({
+      ...previews,
+      overrides: {
+        grid: { format: true, quality: true },
+        large: { format: true, quality: true }
+      }
+    })
+  );
+  render(SettingsModal, { onclose: () => {} });
+
+  const reset = await screen.findByRole('button', { name: 'Reset to defaults' });
+  expect(reset.disabled).toBe(true);
+});
+
+test('resets preview formats and qualities to the default values', async () => {
+  const changed = {
+    ...previews,
+    grid: { format: 'jpeg', quality: 55 },
+    large: { format: 'avif', quality: 65 }
+  };
+  fetch.mockImplementation(async (path, options) => {
+    if (options?.method === 'POST' && path === '/api/preview-settings') {
+      return Response.json(previews);
+    }
+    return Response.json(changed);
+  });
+  const user = userEvent.setup();
+  render(SettingsModal, { onclose: () => {} });
+  const grid = within(await screen.findByRole('group', { name: 'Grid thumbnails' }));
+  const large = within(screen.getByRole('group', { name: 'Large photo previews' }));
+
+  await user.click(screen.getByRole('button', { name: 'Reset to defaults' }));
+
+  expect(fetch).toHaveBeenLastCalledWith(
+    '/api/preview-settings',
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ grid: previews.defaults.grid, large: previews.defaults.large })
+    })
+  );
+  expect(await screen.findByText('Preview settings reset to defaults')).toBeTruthy();
+  expect(grid.getByLabelText('Format').value).toBe('webp');
+  expect(grid.getByLabelText('Quality (1–100)').value).toBe('80');
+  expect(large.getByLabelText('Format').value).toBe('webp');
+  expect(large.getByLabelText('Quality (1–100)').value).toBe('88');
 });

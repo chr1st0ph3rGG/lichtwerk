@@ -624,6 +624,8 @@ async fn preview_settings(AppState(state): AppState<State>) -> Api<Json<Value>> 
     Ok(Json(json!({
         "grid": settings.grid,
         "large": settings.large,
+        "defaults": media::profiles::DEFAULT_SETTINGS,
+        "overrides": state.settings.preview_overrides.view(),
         "persistent_bytes": usage.persistent_bytes,
         "large_bytes": usage.large_bytes,
     })))
