@@ -58,7 +58,7 @@ When a local environment lacks a prerequisite or cannot run a check, report that
 
 ## Rust tests and coverage
 
-Run `cargo test --locked --workspace` for the database-free unit tests. To include integration tests, point `DATABASE_URL` at a disposable PostgreSQL 17 server with permission to create databases and install pg_trgm. SQLx creates an isolated database per test and applies the gallery migrations. The integration tests use generated files in temporary directories. The preview worker tests require FFmpeg, ffprobe, and vipsthumbnail on PATH.
+Run `cargo test --locked --workspace` for the database-free unit tests. To include integration tests, point `DATABASE_URL` at a disposable PostgreSQL 17 server with permission to create databases and install pg_trgm. SQLx creates an isolated database per test and applies the gallery migrations. The integration tests use generated files in temporary directories. The preview worker tests require FFmpeg, ffprobe, and vipsthumbnail on PATH. The integration suite includes Lua scan plugin ordering, namespace-aware classification fallback, empty plugin results, catalog rebuilds, manual assignment preservation, and source outage recovery.
 
 ```bash
 cargo test --locked --workspace --features postgres-tests

@@ -57,22 +57,21 @@ struct TagAssignment {
 
 pub async fn labels(state: &State, target: Target, id: i64) -> sqlx::Result<Labels> {
     match target {
-        Target::Asset => sqlx::query_as!(
-            Labels,
+        Target::Asset => sqlx::query_as::<_, Labels>(
             "SELECT (SELECT (to_jsonb(p) - 'lua_description') ||
                        jsonb_build_object('description', COALESCE(p.description,p.lua_description))
-                     FROM tags p WHERE p.id=a.person_id) AS \"inferred_person: Json<Term>\",
+                     FROM tags p WHERE p.id=a.person_id) AS inferred_person,
              COALESCE((SELECT jsonb_agg((to_jsonb(t) - 'lua_description') ||
                        jsonb_build_object('description', COALESCE(t.description,t.lua_description)) ORDER BY t.name)
                      FROM media_tags m JOIN tags t ON t.id=m.tag_id
-               WHERE m.media_id=a.id AND t.namespace='person' AND NOT m.imported),'[]') AS \"people!: Json<Vec<Term>>\",
+               WHERE m.media_id=a.id AND t.namespace='person' AND (NOT m.imported OR m.lua_managed)),'[]') AS people,
              COALESCE((SELECT jsonb_agg(jsonb_build_object('id',t.id,'name',t.name,
                'namespace',t.namespace,'imported',m.imported) ORDER BY t.namespace,t.name)
                FROM media_tags m JOIN tags t ON t.id=m.tag_id
-               WHERE m.media_id=a.id AND t.namespace<>'person'),'[]') AS \"tags!: Json<Vec<TagAssignment>>\"
+               WHERE m.media_id=a.id AND t.namespace<>'person'),'[]') AS tags
              FROM media a WHERE a.id=$1",
-            id
         )
+        .bind(id)
         .fetch_one(&state.db)
         .await,
         Target::Album => sqlx::query_as!(

@@ -909,7 +909,15 @@ return {
         video
     );
     let labels = g.get(&format!("/api/asset/{second}/label")).await?;
-    assert_eq!(labels["inferred_person"]["name"], "Ada");
+    let people: Vec<_> = labels["people"]
+        .as_array()
+        .expect("people")
+        .iter()
+        .map(|person| person["name"].as_str().expect("person name"))
+        .collect();
+    assert!(people.contains(&"Ada"), "{people:?}");
+    assert!(people.contains(&"Sam"), "{people:?}");
+    assert!(labels["inferred_person"].is_null());
     assert_eq!(
         g.get(&format!("/api/media?album={}", g.album().await?))
             .await?["items"]
@@ -922,7 +930,9 @@ return {
 }
 
 #[sqlx::test]
-async fn lua_imports_only_new_paths_and_retries_previously_skipped_files(db: PgPool) -> Result<()> {
+async fn lua_imports_empty_results_with_fallback_and_only_evaluates_new_paths(
+    db: PgPool,
+) -> Result<()> {
     let mut g = Gallery::new(db).await?;
     let video = g.id("clip.mp4").await?;
     let manual = catalog::create_tag(&g.state, "theme", "Manual").await?.id;
@@ -935,7 +945,7 @@ async fn lua_imports_only_new_paths_and_retries_previously_skipped_files(db: PgP
         .status(),
         200
     );
-    let source = &g.state.settings.source;
+    let source = g.state.settings.source.clone();
     fs::create_dir_all(source.join("New/Album"))?;
     fs::write(source.join("New/Album/01.jpg"), b"new photo")?;
     fs::write(source.join("Ada/Trip/first.jpg"), b"first photo")?;
@@ -959,17 +969,29 @@ async fn lua_imports_only_new_paths_and_retries_previously_skipped_files(db: PgP
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM media")
         .fetch_one(&g.state.db)
         .await?;
-    assert_eq!(count, 6);
+    assert_eq!(count, 7);
     assert_eq!(g.id("clip.mp4").await?, video);
     assert_eq!(
         g.get(&format!("/api/media?tags={manual}")).await?["items"][0]["id"],
         video
     );
-    let new_people: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM tags WHERE namespace='person' AND name='New'")
-            .fetch_one(&g.state.db)
-            .await?;
-    assert_eq!(new_people, 0);
+    let empty = g.id("01.jpg").await?;
+    let labels = g.get(&format!("/api/asset/{empty}/label")).await?;
+    assert_eq!(labels["inferred_person"]["name"], "New");
+    assert!(
+        labels["tags"]
+            .as_array()
+            .expect("tags")
+            .iter()
+            .any(|tag| tag["namespace"] == "album" && tag["name"] == "Album")
+    );
+    assert!(
+        !labels["tags"]
+            .as_array()
+            .expect("tags")
+            .iter()
+            .any(|tag| tag["name"] == "First" || tag["name"] == "Second")
+    );
 
     fs::write(
         g.root.join("first.lua"),
@@ -979,6 +1001,7 @@ async fn lua_imports_only_new_paths_and_retries_previously_skipped_files(db: PgP
         g.root.join("second.lua"),
         "return {api_version=1,tags_for_media=function() return {} end}",
     )?;
+    fs::write(source.join("Ada/Trip/third.jpg"), b"third photo")?;
     g.rescan().await?;
     assert_eq!(g.get("/api/status").await?["state"], "done");
     let accepted = g.get("/api/options?q=rank%3A%3AAccepted").await?["tags"][0]["id"]
@@ -986,7 +1009,7 @@ async fn lua_imports_only_new_paths_and_retries_previously_skipped_files(db: PgP
         .expect("tag ID");
     let accepted_media = g.get(&format!("/api/media?tags={accepted}")).await?;
     assert_eq!(accepted_media["items"].as_array().expect("items").len(), 1);
-    assert_eq!(accepted_media["items"][0]["name"], "01.jpg");
+    assert_eq!(accepted_media["items"][0]["name"], "third.jpg");
     for (tag, file) in [("First", "first.jpg"), ("Second", "second.jpg")] {
         let id = g.get(&format!("/api/options?q=rank%3A%3A{tag}")).await?["tags"][0]["id"]
             .as_i64()
@@ -996,6 +1019,14 @@ async fn lua_imports_only_new_paths_and_retries_previously_skipped_files(db: PgP
             file
         );
     }
+    let empty_labels = g.get(&format!("/api/asset/{empty}/label")).await?;
+    assert!(
+        !empty_labels["tags"]
+            .as_array()
+            .expect("tags")
+            .iter()
+            .any(|tag| tag["name"] == "Accepted")
+    );
     Ok(())
 }
 
@@ -1170,7 +1201,13 @@ async fn lua_descriptions_are_seeded_and_manual_descriptions_take_precedence(
     assert_eq!(g.get(&url).await?["description"], "From Lua");
     let media_id = g.id("2.jpg").await?;
     let labels = g.get(&format!("/api/asset/{media_id}/label")).await?;
-    assert_eq!(labels["inferred_person"]["description"], "Person biography");
+    let ada = labels["people"]
+        .as_array()
+        .expect("people")
+        .iter()
+        .find(|person| person["name"] == "Ada")
+        .expect("plugin person");
+    assert_eq!(ada["description"], "Person biography");
 
     assert_eq!(
         g.post(&url, json!({"description":"Manual"}))
@@ -1494,5 +1531,973 @@ async fn changed_plugin_order_aborts_resuming_scan_before_reconciliation(db: PgP
         g.get("/api/media?kind=video").await?["items"][0]["name"],
         "clip.mp4"
     );
+    Ok(())
+}
+
+async fn tag_id(g: &Gallery, namespace: &str, name: &str) -> Result<Option<i64>> {
+    Ok(
+        sqlx::query_scalar(
+            "SELECT id FROM tags WHERE namespace=$1 AND name=$2 ORDER BY id LIMIT 1",
+        )
+        .bind(namespace)
+        .bind(name)
+        .fetch_optional(&g.state.db)
+        .await?,
+    )
+}
+
+async fn assignment_names(g: &Gallery, file: &str, namespace: &str) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT t.name FROM media_tags r
+         JOIN media m ON m.id=r.media_id JOIN tags t ON t.id=r.tag_id
+         WHERE m.name=$1 AND t.namespace=$2 ORDER BY t.name",
+    )
+    .bind(file)
+    .bind(namespace)
+    .fetch_all(&g.state.db)
+    .await?)
+}
+
+async fn album_source_paths(g: &Gallery, name: &str) -> Result<Vec<Option<String>>> {
+    Ok(sqlx::query_scalar(
+        "SELECT source_path FROM tags WHERE namespace='album' AND name=$1
+         ORDER BY source_path NULLS LAST, id",
+    )
+    .bind(name)
+    .fetch_all(&g.state.db)
+    .await?)
+}
+
+#[sqlx::test]
+async fn lua_namespace_fallback_matrix_is_evaluated_per_media(db: PgPool) -> Result<()> {
+    let mut g = Gallery::new(db).await?;
+    let source = g.state.settings.source.clone();
+    fs::create_dir_all(source.join("NoPlugins/Album"))?;
+    fs::write(source.join("NoPlugins/Album/no.jpg"), b"no plugins")?;
+    g.rescan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    assert_eq!(
+        assignment_names(&g, "no.jpg", "person").await?,
+        ["NoPlugins"]
+    );
+    assert_eq!(assignment_names(&g, "no.jpg", "album").await?, ["Album"]);
+    assert_eq!(
+        album_source_paths(&g, "Album").await?,
+        [Some("NoPlugins/Album".into())]
+    );
+
+    for folder in [
+        "Empty",
+        "CustomOnly",
+        "PersonOnly",
+        "AlbumOnly",
+        "Both",
+        "PersonCustom",
+        "AlbumCustom",
+        "All",
+        "Multiple",
+    ] {
+        fs::create_dir_all(source.join(folder).join("Album"))?;
+    }
+    for (folder, file) in [
+        ("Empty", "empty.jpg"),
+        ("CustomOnly", "custom.jpg"),
+        ("PersonOnly", "person.jpg"),
+        ("AlbumOnly", "album.jpg"),
+        ("Both", "both.jpg"),
+        ("PersonCustom", "person-custom.jpg"),
+        ("AlbumCustom", "album-custom.jpg"),
+        ("All", "all.jpg"),
+        ("Multiple", "multiple.jpg"),
+    ] {
+        fs::write(source.join(folder).join("Album").join(file), b"photo")?;
+    }
+    install_tag_script(
+        &mut g,
+        r#"
+return {api_version=1,tags_for_media=function(media)
+    local n=media.name
+    if n=="custom.jpg" then return {"theme::Only"} end
+    if n=="person.jpg" then return {"person::PluginPerson"} end
+    if n=="album.jpg" then return {"album::PluginAlbum"} end
+    if n=="both.jpg" then return {"person::BothPerson","album::BothAlbum"} end
+    if n=="person-custom.jpg" then return {"person::CustomPerson","theme::Share"} end
+    if n=="album-custom.jpg" then return {"album::CustomAlbum","theme::Share"} end
+    if n=="all.jpg" then return {"person::AllPerson","album::AllAlbum","theme::Share"} end
+    if n=="multiple.jpg" then return {"person::One","person::Two","album::First","album::Second"} end
+    return {}
+end}
+"#,
+    )?;
+    g.rescan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+
+    let cases = [
+        (
+            "empty.jpg",
+            "Empty",
+            &["Empty"][..],
+            &["Album"][..],
+            &[][..],
+        ),
+        (
+            "custom.jpg",
+            "CustomOnly",
+            &["CustomOnly"],
+            &["Album"],
+            &["Only"],
+        ),
+        (
+            "person.jpg",
+            "PersonOnly",
+            &["PluginPerson"],
+            &["Album"],
+            &[],
+        ),
+        (
+            "album.jpg",
+            "AlbumOnly",
+            &["AlbumOnly"],
+            &["PluginAlbum"],
+            &[],
+        ),
+        ("both.jpg", "Both", &["BothPerson"], &["BothAlbum"], &[]),
+        (
+            "person-custom.jpg",
+            "PersonCustom",
+            &["CustomPerson"],
+            &["Album"],
+            &["Share"],
+        ),
+        (
+            "album-custom.jpg",
+            "AlbumCustom",
+            &["AlbumCustom"],
+            &["CustomAlbum"],
+            &["Share"],
+        ),
+        ("all.jpg", "All", &["AllPerson"], &["AllAlbum"], &["Share"]),
+        (
+            "multiple.jpg",
+            "Multiple",
+            &["One", "Two"],
+            &["First", "Second"],
+            &[],
+        ),
+    ];
+    for (file, folder, people, albums, tags) in cases {
+        let id = g.id(file).await?;
+        let labels = g.get(&format!("/api/asset/{id}/label")).await?;
+        assert_eq!(
+            assignment_names(&g, file, "person").await?,
+            people,
+            "{file}"
+        );
+        assert_eq!(assignment_names(&g, file, "album").await?, albums, "{file}");
+        assert_eq!(assignment_names(&g, file, "theme").await?, tags, "{file}");
+        let built_in_person = !people.iter().any(|name| *name != folder);
+        if built_in_person {
+            assert_eq!(labels["inferred_person"]["name"], folder, "{file}");
+        } else {
+            assert!(labels["inferred_person"].is_null(), "{file}");
+        }
+    }
+    assert_eq!(
+        album_source_paths(&g, "Album").await?,
+        [
+            Some("CustomOnly/Album".into()),
+            Some("Empty/Album".into()),
+            Some("NoPlugins/Album".into()),
+            Some("PersonCustom/Album".into()),
+            Some("PersonOnly/Album".into()),
+        ]
+    );
+    for suppressed_person in ["PersonOnly", "Both", "PersonCustom", "All", "Multiple"] {
+        assert_eq!(
+            tag_id(&g, "person", suppressed_person).await?,
+            None,
+            "{suppressed_person}"
+        );
+    }
+    for suppressed_album in [
+        "AlbumOnly/Album",
+        "Both/Album",
+        "AlbumCustom/Album",
+        "All/Album",
+        "Multiple/Album",
+    ] {
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tags WHERE source_path=$1")
+            .bind(suppressed_album)
+            .fetch_one(&g.state.db)
+            .await?;
+        assert_eq!(count, 0, "{suppressed_album}");
+    }
+    for fixture_album in [
+        "Empty/Album",
+        "CustomOnly/Album",
+        "PersonOnly/Album",
+        "PersonCustom/Album",
+    ] {
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tags WHERE source_path=$1")
+            .bind(fixture_album)
+            .fetch_one(&g.state.db)
+            .await?;
+        assert_eq!(count, 1, "{fixture_album}");
+    }
+    for plugin_album in [
+        "PluginAlbum",
+        "BothAlbum",
+        "CustomAlbum",
+        "AllAlbum",
+        "First",
+        "Second",
+    ] {
+        assert!(
+            !album_source_paths(&g, plugin_album)
+                .await?
+                .iter()
+                .any(Option::is_some),
+            "{plugin_album}"
+        );
+    }
+
+    let plugin_person = tag_id(&g, "person", "PluginPerson").await?.expect("person");
+    let page = g.get(&format!("/api/media?person={plugin_person}")).await?;
+    assert_eq!(page["items"].as_array().expect("items").len(), 1);
+    assert_eq!(page["items"][0]["name"], "person.jpg");
+    let albums = g
+        .get(&format!("/api/albums?person={plugin_person}"))
+        .await?;
+    assert_eq!(albums["items"][0]["name"], "Album");
+    assert_eq!(albums["items"][0]["source_path"], "PersonOnly/Album");
+
+    let album_person = tag_id(&g, "person", "AlbumOnly").await?.expect("person");
+    let albums = g.get(&format!("/api/albums?person={album_person}")).await?;
+    assert_eq!(albums["items"][0]["name"], "PluginAlbum");
+    assert!(albums["items"][0]["source_path"].is_null());
+    let person_option = g.get("/api/tags?scope=person&q=AlbumOnly").await?;
+    assert_eq!(person_option["items"][0]["album_count"], 1);
+
+    let custom_person = tag_id(&g, "person", "CustomPerson").await?.expect("person");
+    assert_eq!(
+        g.get(&format!("/api/albums?person={custom_person}"))
+            .await?["items"][0]["source_path"],
+        "PersonCustom/Album"
+    );
+    let album_custom_person = tag_id(&g, "person", "AlbumCustom").await?.expect("person");
+    assert_eq!(
+        g.get(&format!("/api/albums?person={album_custom_person}"))
+            .await?["items"][0]["name"],
+        "CustomAlbum"
+    );
+
+    for person in ["One", "Two"] {
+        let id = tag_id(&g, "person", person).await?.expect("person");
+        let media = g.get(&format!("/api/media?person={id}")).await?;
+        assert_eq!(media["items"].as_array().expect("items").len(), 1);
+        assert_eq!(media["items"][0]["name"], "multiple.jpg");
+        let person_albums = g.get(&format!("/api/albums?person={id}")).await?;
+        let mut names: Vec<_> = person_albums["items"]
+            .as_array()
+            .expect("albums")
+            .iter()
+            .map(|album| album["name"].as_str().expect("album name"))
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["First", "Second"]);
+    }
+    for album in ["First", "Second"] {
+        let id = tag_id(&g, "album", album).await?.expect("album");
+        let media = g.get(&format!("/api/media?album={id}")).await?;
+        assert_eq!(media["items"][0]["name"], "multiple.jpg");
+        let gallery = g.get(&format!("/api/media?gallery={id}")).await?;
+        assert_eq!(gallery["items"][0]["name"], "multiple.jpg");
+        let multiple = g.id("multiple.jpg").await?;
+        assert_eq!(
+            tag_media::automatic_cover(&g.state, id).await?,
+            Some((multiple, 1))
+        );
+    }
+    let one_id = tag_id(&g, "person", "One").await?.expect("person");
+    assert!(
+        tag_media::automatic_cover(&g.state, one_id)
+            .await?
+            .is_some()
+    );
+    Ok(())
+}
+
+#[sqlx::test]
+async fn lua_plugins_accumulate_in_order_and_deduplicate_tags(db: PgPool) -> Result<()> {
+    let mut g = Gallery::new(db).await?;
+    let source = g.state.settings.source.clone();
+    fs::create_dir_all(source.join("Order/Album"))?;
+    for file in ["one.jpg", "two.jpg", "three.jpg", "four.jpg"] {
+        fs::write(source.join("Order/Album").join(file), b"photo")?;
+    }
+    fs::write(
+        g.root.join("first.lua"),
+        r#"
+return {api_version=1,tags_for_media=function(media)
+    local n=media.name
+    if n=="two.jpg" then return {"person::Earlier"} end
+    if n=="three.jpg" then return {"person::FromFirst","theme::Earlier"} end
+    if n=="four.jpg" then return {"theme::Dup","person::Shared"} end
+    return {}
+end}
+"#,
+    )?;
+    fs::write(
+        g.root.join("second.lua"),
+        r#"
+return {api_version=1,tags_for_media=function(media)
+    local n=media.name
+    if n=="one.jpg" then return {"person::Later","theme::OnlyLater"} end
+    if n=="two.jpg" then return {"album::LaterAlbum"} end
+    if n=="three.jpg" then
+        for _,tag in ipairs(media.tags) do
+            if tag=="person::FromFirst" then return {"album::FromSecond"} end
+        end
+    end
+    if n=="four.jpg" then return {"Theme::dup","person::shared","theme::Extra"} end
+    return {}
+end}
+"#,
+    )?;
+    install_plugin_config(&mut g, &["first.lua", "second.lua"])?;
+    g.rescan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+
+    assert_eq!(assignment_names(&g, "one.jpg", "person").await?, ["Later"]);
+    assert_eq!(assignment_names(&g, "one.jpg", "album").await?, ["Album"]);
+    assert_eq!(
+        assignment_names(&g, "one.jpg", "theme").await?,
+        ["OnlyLater"]
+    );
+    assert_eq!(
+        assignment_names(&g, "two.jpg", "person").await?,
+        ["Earlier"]
+    );
+    assert_eq!(
+        assignment_names(&g, "two.jpg", "album").await?,
+        ["LaterAlbum"]
+    );
+    assert_eq!(
+        assignment_names(&g, "three.jpg", "person").await?,
+        ["FromFirst"]
+    );
+    assert_eq!(
+        assignment_names(&g, "three.jpg", "album").await?,
+        ["FromSecond"]
+    );
+    assert_eq!(
+        assignment_names(&g, "three.jpg", "theme").await?,
+        ["Earlier"]
+    );
+    assert_eq!(
+        assignment_names(&g, "four.jpg", "person").await?,
+        ["Shared"]
+    );
+    assert_eq!(assignment_names(&g, "four.jpg", "album").await?, ["Album"]);
+    let four_tags = assignment_names(&g, "four.jpg", "theme").await?;
+    assert_eq!(four_tags.len(), 2, "{four_tags:?}");
+    assert!(four_tags.contains(&"Extra".into()));
+    assert_eq!(
+        four_tags
+            .iter()
+            .filter(|tag| tag.eq_ignore_ascii_case("dup"))
+            .count(),
+        1
+    );
+    assert_eq!(tag_id(&g, "person", "Order").await?, None);
+    let later = tag_id(&g, "person", "Later").await?.expect("person");
+    assert_eq!(
+        g.get(&format!("/api/albums?person={later}")).await?["items"][0]["source_path"],
+        "Order/Album"
+    );
+    let earlier = tag_id(&g, "person", "Earlier").await?.expect("person");
+    assert_eq!(
+        g.get(&format!("/api/albums?person={earlier}")).await?["items"][0]["name"],
+        "LaterAlbum"
+    );
+    let built_in_album =
+        sqlx::query_scalar::<_, i64>("SELECT id FROM tags WHERE source_path='Order/Album'")
+            .fetch_one(&g.state.db)
+            .await?;
+    let assigned = g.get(&format!("/api/media?album={built_in_album}")).await?;
+    let names: Vec<_> = assigned["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(names, ["four.jpg", "one.jpg"]);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn lua_mixed_fallbacks_in_one_batch_keep_relationships_separate(db: PgPool) -> Result<()> {
+    let mut g = Gallery::new(db).await?;
+    let source = g.state.settings.source.clone();
+    fs::create_dir_all(source.join("Mixed/Album"))?;
+    for file in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] {
+        fs::write(source.join("Mixed/Album").join(file), b"photo")?;
+    }
+    install_tag_script(
+        &mut g,
+        r#"
+return {api_version=1,tags_for_media=function(media)
+    if media.name=="a.jpg" then return {"person::Visitor","theme::Custom"} end
+    if media.name=="b.jpg" then return {"album::Public"} end
+    if media.name=="d.jpg" then return {"person::Guest","album::Special"} end
+    return {}
+end}
+"#,
+    )?;
+    g.rescan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+
+    assert_eq!(assignment_names(&g, "a.jpg", "person").await?, ["Visitor"]);
+    assert_eq!(assignment_names(&g, "a.jpg", "album").await?, ["Album"]);
+    assert_eq!(assignment_names(&g, "a.jpg", "theme").await?, ["Custom"]);
+    assert_eq!(assignment_names(&g, "b.jpg", "person").await?, ["Mixed"]);
+    assert_eq!(assignment_names(&g, "b.jpg", "album").await?, ["Public"]);
+    assert_eq!(assignment_names(&g, "c.jpg", "person").await?, ["Mixed"]);
+    assert_eq!(assignment_names(&g, "c.jpg", "album").await?, ["Album"]);
+    assert_eq!(assignment_names(&g, "d.jpg", "person").await?, ["Guest"]);
+    assert_eq!(assignment_names(&g, "d.jpg", "album").await?, ["Special"]);
+
+    let mixed = tag_id(&g, "person", "Mixed").await?.expect("person");
+    let visitor = tag_id(&g, "person", "Visitor").await?.expect("person");
+    let guest = tag_id(&g, "person", "Guest").await?.expect("person");
+    let built_in_album =
+        sqlx::query_scalar::<_, i64>("SELECT id FROM tags WHERE source_path='Mixed/Album'")
+            .fetch_one(&g.state.db)
+            .await?;
+    let public = tag_id(&g, "album", "Public").await?.expect("album");
+    let special = tag_id(&g, "album", "Special").await?.expect("album");
+
+    let album_for = |person: i64| {
+        let g = &g;
+        async move {
+            let page = g.get(&format!("/api/albums?person={person}")).await?;
+            let mut ids: Vec<i64> = page["items"]
+                .as_array()
+                .expect("albums")
+                .iter()
+                .filter_map(|album| album["id"].as_i64())
+                .collect();
+            ids.sort_unstable();
+            Ok::<_, anyhow::Error>(ids)
+        }
+    };
+    let mut mixed_albums = album_for(mixed).await?;
+    let mut expected_mixed = vec![built_in_album, public];
+    expected_mixed.sort_unstable();
+    mixed_albums.retain(|id| *id == built_in_album || *id == public);
+    assert_eq!(mixed_albums, expected_mixed);
+    assert_eq!(album_for(visitor).await?, [built_in_album]);
+    assert_eq!(album_for(guest).await?, [special]);
+
+    let album_media = g.get(&format!("/api/media?album={built_in_album}")).await?;
+    let names: Vec<_> = album_media["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(names, ["a.jpg", "c.jpg"]);
+    for (file, expected_people, expected_inferred) in [
+        ("a.jpg", vec!["Visitor"], None),
+        ("b.jpg", vec![], Some("Mixed")),
+        ("c.jpg", vec![], Some("Mixed")),
+        ("d.jpg", vec!["Guest"], None),
+    ] {
+        let id = g.id(file).await?;
+        let labels = g.get(&format!("/api/asset/{id}/label")).await?;
+        let people: Vec<_> = labels["people"]
+            .as_array()
+            .expect("people")
+            .iter()
+            .map(|person| person["name"].as_str().expect("name"))
+            .collect();
+        assert_eq!(people, expected_people, "{file}");
+        assert_eq!(
+            labels["inferred_person"]["name"].as_str(),
+            expected_inferred,
+            "{file}"
+        );
+    }
+    let counts = g.get("/api/tags?scope=person&q=Mixed").await?;
+    assert_eq!(counts["items"][0]["album_count"], 2);
+    let counts = g.get("/api/tags?scope=person&q=Visitor").await?;
+    assert_eq!(counts["items"][0]["album_count"], 1);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn lua_fallback_handles_nested_directories_and_multiple_mounts(db: PgPool) -> Result<()> {
+    let mut g = Gallery::unconfigured(db).await?;
+    let mountinfo = g.root.join("mountinfo");
+    Arc::get_mut(&mut g.state.settings)
+        .expect("fixture owns settings")
+        .mountinfo = Some(mountinfo.clone());
+    let source = g.state.settings.source.clone();
+    fs::create_dir_all(source.join("m1/Ada/Trip/Nested"))?;
+    fs::write(source.join("m1/Ada/Trip/Nested/deep.jpg"), b"deep")?;
+    fs::write(source.join("m1/root.jpg"), b"mounted root")?;
+    fs::create_dir_all(source.join("m2/Ada/Trip"))?;
+    fs::write(source.join("m2/Ada/Trip/second.jpg"), b"second")?;
+    fs::write(source.join("m2/Ada/direct.jpg"), b"direct")?;
+    fs::create_dir_all(source.join("m2/Sam/Trip"))?;
+    fs::write(source.join("m2/Sam/Trip/same.jpg"), b"same")?;
+    let mount = |name| {
+        format!(
+            "1 0 0:1 /{name} {}/{name} ro - ext4 /dev/example ro\n",
+            source.display()
+        )
+    };
+    fs::write(&mountinfo, format!("{}{}", mount("m1"), mount("m2")))?;
+    install_tag_script(
+        &mut g,
+        r#"
+return {api_version=1,tags_for_media=function(media)
+    if media.name=="deep.jpg" then return {"person::NestedPerson"} end
+    if media.name=="second.jpg" then return {"album::MountAlbum"} end
+    if media.name=="root.jpg" then return {"theme::Root"} end
+    return {}
+end}
+"#,
+    )?;
+    assert_eq!(g.post("/api/setup", json!({})).await?.status(), 200);
+    tick(&g.state).await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+
+    assert_eq!(
+        assignment_names(&g, "deep.jpg", "person").await?,
+        ["NestedPerson"]
+    );
+    assert_eq!(assignment_names(&g, "deep.jpg", "album").await?, ["Trip"]);
+    let deep_album = sqlx::query_scalar::<_, String>(
+        "SELECT a.source_path FROM media_tags r JOIN media m ON m.id=r.media_id
+         JOIN tags a ON a.id=r.tag_id AND a.namespace='album' WHERE m.name='deep.jpg'",
+    )
+    .fetch_one(&g.state.db)
+    .await?;
+    assert_eq!(deep_album, "m1/Ada/Trip");
+    assert_eq!(assignment_names(&g, "second.jpg", "person").await?, ["Ada"]);
+    assert_eq!(
+        assignment_names(&g, "second.jpg", "album").await?,
+        ["MountAlbum"]
+    );
+    assert_eq!(assignment_names(&g, "direct.jpg", "person").await?, ["Ada"]);
+    assert!(
+        assignment_names(&g, "direct.jpg", "album")
+            .await?
+            .is_empty()
+    );
+    assert_eq!(assignment_names(&g, "same.jpg", "person").await?, ["Sam"]);
+    assert_eq!(assignment_names(&g, "same.jpg", "album").await?, ["Trip"]);
+    assert_eq!(assignment_names(&g, "root.jpg", "theme").await?, ["Root"]);
+    assert!(assignment_names(&g, "root.jpg", "person").await?.is_empty());
+    assert!(assignment_names(&g, "root.jpg", "album").await?.is_empty());
+
+    let paths = album_source_paths(&g, "Trip").await?;
+    assert_eq!(
+        paths,
+        [Some("m1/Ada/Trip".into()), Some("m2/Sam/Trip".into())]
+    );
+    let mount_album = tag_id(&g, "album", "MountAlbum").await?.expect("album");
+    let albums = g
+        .get(&format!(
+            "/api/albums?person={}",
+            tag_id(&g, "person", "Ada").await?.expect("person")
+        ))
+        .await?;
+    let ids: Vec<_> = albums["items"]
+        .as_array()
+        .expect("albums")
+        .iter()
+        .filter_map(|album| album["id"].as_i64())
+        .collect();
+    assert!(ids.contains(&mount_album));
+    let nested_person = tag_id(&g, "person", "NestedPerson").await?.expect("person");
+    let albums = g
+        .get(&format!("/api/albums?person={nested_person}"))
+        .await?;
+    assert_eq!(albums["items"][0]["source_path"], "m1/Ada/Trip");
+    Ok(())
+}
+
+#[sqlx::test]
+async fn lua_root_and_person_directory_files_use_available_structure(db: PgPool) -> Result<()> {
+    let mut g = Gallery::new(db).await?;
+    let source = g.state.settings.source.clone();
+    fs::create_dir_all(source.join("Direct"))?;
+    for file in ["direct.jpg", "album.jpg", "person.jpg"] {
+        fs::write(source.join("Direct").join(file), b"photo")?;
+    }
+    for file in ["root-empty.jpg", "root-person.jpg", "root-album.jpg"] {
+        fs::write(source.join(file), b"photo")?;
+    }
+    install_tag_script(
+        &mut g,
+        r#"
+return {api_version=1,tags_for_media=function(media)
+    if media.name=="album.jpg" then return {"album::Solo"} end
+    if media.name=="person.jpg" then return {"person::Other"} end
+    if media.name=="root-person.jpg" then return {"person::RootP"} end
+    if media.name=="root-album.jpg" then return {"album::RootA","theme::Root"} end
+    return {}
+end}
+"#,
+    )?;
+    g.rescan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+
+    assert_eq!(
+        assignment_names(&g, "direct.jpg", "person").await?,
+        ["Direct"]
+    );
+    assert!(
+        assignment_names(&g, "direct.jpg", "album")
+            .await?
+            .is_empty()
+    );
+    assert_eq!(
+        assignment_names(&g, "album.jpg", "person").await?,
+        ["Direct"]
+    );
+    assert_eq!(assignment_names(&g, "album.jpg", "album").await?, ["Solo"]);
+    assert_eq!(
+        assignment_names(&g, "person.jpg", "person").await?,
+        ["Other"]
+    );
+    assert!(
+        assignment_names(&g, "person.jpg", "album")
+            .await?
+            .is_empty()
+    );
+    assert!(
+        assignment_names(&g, "root-empty.jpg", "person")
+            .await?
+            .is_empty()
+    );
+    assert!(
+        assignment_names(&g, "root-empty.jpg", "album")
+            .await?
+            .is_empty()
+    );
+    assert_eq!(
+        assignment_names(&g, "root-person.jpg", "person").await?,
+        ["RootP"]
+    );
+    assert_eq!(
+        assignment_names(&g, "root-album.jpg", "album").await?,
+        ["RootA"]
+    );
+    assert_eq!(
+        assignment_names(&g, "root-album.jpg", "theme").await?,
+        ["Root"]
+    );
+
+    let direct = tag_id(&g, "person", "Direct").await?.expect("person");
+    let direct_media = g.get(&format!("/api/media?person={direct}")).await?;
+    let mut names: Vec<_> = direct_media["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["name"].as_str().expect("name"))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["album.jpg", "direct.jpg"]);
+    let solo = tag_id(&g, "album", "Solo").await?.expect("album");
+    assert_eq!(
+        g.get(&format!("/api/albums?person={direct}")).await?["items"][0]["id"],
+        solo
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM tags WHERE source_path='Direct/Album'")
+            .fetch_one(&g.state.db)
+            .await?,
+        0
+    );
+    let root_album = tag_id(&g, "album", "RootA").await?.expect("album");
+    let page = g.get(&format!("/api/media?gallery={root_album}")).await?;
+    assert_eq!(page["items"][0]["name"], "root-album.jpg");
+    Ok(())
+}
+
+#[sqlx::test]
+async fn lua_plugins_preserve_existing_manual_assignments(db: PgPool) -> Result<()> {
+    let mut g = Gallery::new(db).await?;
+    let existing = g.id("2.jpg").await?;
+    let manual_person = catalog::create_person(&g.state, "Manual Person").await?.id;
+    let manual_tag = catalog::create_tag(&g.state, "theme", "Manual").await?.id;
+    assert_eq!(
+        g.post(
+            &format!("/api/asset/{existing}/label"),
+            json!({"person_id":manual_person,"tag_id":manual_tag})
+        )
+        .await?
+        .status(),
+        200
+    );
+    let album = g.album().await?;
+    let album_guest = catalog::create_person(&g.state, "Album Guest").await?.id;
+    assert_eq!(
+        g.post(
+            &format!("/api/album/{album}/label"),
+            json!({"person_id":album_guest,"tag":"theme::Album Manual"})
+        )
+        .await?
+        .status(),
+        200
+    );
+    let source = g.state.settings.source.clone();
+    fs::write(source.join("Ada/Trip/plugin.jpg"), b"plugin photo")?;
+    install_tag_script(
+        &mut g,
+        r#"
+return {api_version=1,tags_for_media=function(media)
+    if media.name=="plugin.jpg" then
+        return {"person::Visitor","album::PluginTrip","theme::PluginTag"}
+    end
+    return {}
+end}
+"#,
+    )?;
+    g.rescan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+
+    let labels = g.get(&format!("/api/asset/{existing}/label")).await?;
+    let people: Vec<_> = labels["people"]
+        .as_array()
+        .expect("people")
+        .iter()
+        .map(|person| person["id"].as_i64().expect("id"))
+        .collect();
+    assert!(people.contains(&manual_person));
+    assert!(
+        labels["tags"]
+            .as_array()
+            .expect("tags")
+            .iter()
+            .any(|tag| tag["id"].as_i64() == Some(manual_tag))
+    );
+    let album_labels = g.get(&format!("/api/album/{album}/label")).await?;
+    let album_people: Vec<_> = album_labels["people"]
+        .as_array()
+        .expect("people")
+        .iter()
+        .map(|person| person["id"].as_i64().expect("id"))
+        .collect();
+    assert!(album_people.contains(&album_guest));
+    assert!(
+        album_labels["tags"]
+            .as_array()
+            .expect("tags")
+            .iter()
+            .any(|tag| tag["name"] == "Album Manual")
+    );
+
+    let plugin_media = g.id("plugin.jpg").await?;
+    assert_eq!(
+        assignment_names(&g, "plugin.jpg", "person").await?,
+        ["Visitor"]
+    );
+    assert_eq!(
+        assignment_names(&g, "plugin.jpg", "album").await?,
+        ["PluginTrip"]
+    );
+    assert_eq!(
+        assignment_names(&g, "plugin.jpg", "theme").await?,
+        ["PluginTag"]
+    );
+    let labels = g.get(&format!("/api/asset/{plugin_media}/label")).await?;
+    assert!(labels["inferred_person"].is_null());
+    let visitor = tag_id(&g, "person", "Visitor").await?.expect("person");
+    assert_eq!(
+        g.post(
+            &format!("/api/asset/{plugin_media}/label"),
+            json!({"person_id":visitor,"remove":true})
+        )
+        .await?
+        .status(),
+        200
+    );
+    g.rescan().await?;
+    assert!(
+        assignment_names(&g, "plugin.jpg", "person")
+            .await?
+            .is_empty()
+    );
+    assert_eq!(
+        assignment_names(&g, "plugin.jpg", "album").await?,
+        ["PluginTrip"]
+    );
+    Ok(())
+}
+
+#[sqlx::test]
+async fn lua_plugin_runtime_errors_fail_the_scan_without_reconciliation(db: PgPool) -> Result<()> {
+    let mut g = Gallery::new(db).await?;
+    let source = g.state.settings.source.clone();
+    fs::create_dir_all(source.join("Errors/Album"))?;
+    fs::write(source.join("Errors/Album/new.jpg"), b"new photo")?;
+    fs::remove_file(source.join("Ada/clip.mp4"))?;
+    install_tag_script(
+        &mut g,
+        r#"
+return {api_version=1,tags_for_media=function(media)
+    if media.name=="new.jpg" then error("plugin execution failed") end
+    return {}
+end}
+"#,
+    )?;
+    g.rescan().await?;
+    let status = g.get("/api/status").await?;
+    assert_eq!(status["state"], "failed", "{status}");
+    assert!(
+        status["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("plugin execution failed")),
+        "{status}"
+    );
+    assert_eq!(
+        g.get("/api/media?kind=video").await?["items"][0]["name"],
+        "clip.mp4"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM media WHERE name='new.jpg'")
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!(count, 0);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn lua_rebuild_applies_namespace_fallback_and_imports_empty_results(
+    db: PgPool,
+) -> Result<()> {
+    let mut g = Gallery::new(db).await?;
+    let old_id = g.id("2.jpg").await?;
+    install_tag_script(
+        &mut g,
+        r#"
+return {api_version=1,tags_for_media=function(media)
+    if media.name=="10.jpg" then return {"person::RebuildP","album::RebuildA"} end
+    if media.name=="50%_off.jpg" then return {"person::RebuildOnly"} end
+    if media.name=="clip.mp4" then return {"theme::Video"} end
+    return {}
+end}
+"#,
+    )?;
+    let request = json!({"confirmed":true,"confirmation":"REBUILD"});
+    assert_eq!(g.post("/api/scan/rebuild", request).await?.status(), 200);
+    tick(&g.state).await?;
+    let status = g.get("/api/status").await?;
+    assert_eq!(status["state"], "done", "{status}");
+    assert_eq!(status["rebuild"], true);
+    assert_ne!(g.id("2.jpg").await?, old_id);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM media")
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!(count, 4);
+    assert_eq!(assignment_names(&g, "2.jpg", "person").await?, ["Ada"]);
+    assert_eq!(assignment_names(&g, "2.jpg", "album").await?, ["Trip"]);
+    assert_eq!(
+        assignment_names(&g, "10.jpg", "person").await?,
+        ["RebuildP"]
+    );
+    assert_eq!(assignment_names(&g, "10.jpg", "album").await?, ["RebuildA"]);
+    assert_eq!(
+        assignment_names(&g, "50%_off.jpg", "person").await?,
+        ["RebuildOnly"]
+    );
+    assert_eq!(
+        assignment_names(&g, "50%_off.jpg", "album").await?,
+        ["Trip"]
+    );
+    assert_eq!(assignment_names(&g, "clip.mp4", "person").await?, ["Ada"]);
+    assert_eq!(assignment_names(&g, "clip.mp4", "theme").await?, ["Video"]);
+    assert!(assignment_names(&g, "clip.mp4", "album").await?.is_empty());
+    assert_eq!(tag_id(&g, "person", "Sam").await?, None);
+    assert_eq!(
+        album_source_paths(&g, "Trip").await?,
+        [Some("Ada/Trip".into()), Some("Sam/Trip".into())]
+    );
+    let rebuild_person = tag_id(&g, "person", "RebuildP").await?.expect("person");
+    let albums = g
+        .get(&format!("/api/albums?person={rebuild_person}"))
+        .await?;
+    assert_eq!(albums["items"][0]["name"], "RebuildA");
+    let rebuild_only = tag_id(&g, "person", "RebuildOnly").await?.expect("person");
+    assert_eq!(
+        g.get(&format!("/api/albums?person={rebuild_only}")).await?["items"][0]["source_path"],
+        "Sam/Trip"
+    );
+    Ok(())
+}
+
+#[sqlx::test]
+async fn lua_plugin_assignments_survive_source_outage_and_recovery(db: PgPool) -> Result<()> {
+    let mut g = Gallery::new(db).await?;
+    let source = g.state.settings.source.clone();
+    fs::create_dir_all(source.join("Outage/Album"))?;
+    fs::write(source.join("Outage/Album/plugin.jpg"), b"plugin photo")?;
+    install_tag_script(
+        &mut g,
+        r#"
+return {api_version=1,tags_for_media=function(media)
+    if media.name=="plugin.jpg" then return {"person::OutageP","album::OutageA"} end
+    return {}
+end}
+"#,
+    )?;
+    g.rescan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    let id = g.id("plugin.jpg").await?;
+    assert_eq!(
+        assignment_names(&g, "plugin.jpg", "person").await?,
+        ["OutageP"]
+    );
+    assert_eq!(
+        assignment_names(&g, "plugin.jpg", "album").await?,
+        ["OutageA"]
+    );
+    let offline = g.root.join("offline");
+    fs::rename(&source, &offline)?;
+    fs::create_dir(&source)?;
+    g.rescan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "failed");
+    assert_eq!(g.get("/api/status").await?["source_online"], false);
+    assert_eq!(g.id("plugin.jpg").await?, id);
+    assert_eq!(
+        assignment_names(&g, "plugin.jpg", "person").await?,
+        ["OutageP"]
+    );
+    assert_eq!(
+        assignment_names(&g, "plugin.jpg", "album").await?,
+        ["OutageA"]
+    );
+    fs::remove_dir(&source)?;
+    fs::rename(&offline, &source)?;
+    fs::write(source.join("Outage/Album/fallback.jpg"), b"fallback photo")?;
+    g.rescan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    assert_eq!(g.id("plugin.jpg").await?, id);
+    assert_eq!(
+        assignment_names(&g, "fallback.jpg", "person").await?,
+        ["Outage"]
+    );
+    assert_eq!(
+        assignment_names(&g, "fallback.jpg", "album").await?,
+        ["Album"]
+    );
+    let outage_person = tag_id(&g, "person", "OutageP").await?.expect("person");
+    let albums = g
+        .get(&format!("/api/albums?person={outage_person}"))
+        .await?;
+    assert_eq!(albums["items"][0]["name"], "OutageA");
     Ok(())
 }

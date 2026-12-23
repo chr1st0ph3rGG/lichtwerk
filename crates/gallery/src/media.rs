@@ -172,34 +172,42 @@ pub async fn preview(state: &State, id: i64, version: i64, variant: Variant) -> 
 pub(crate) async fn reconcile_scan_batch(
     connection: &mut PgConnection,
     scan: i64,
-    person: Option<i64>,
-    album: Option<i64>,
+    persons: &[i64],
+    albums: &[i64],
     files: &[scan::FileEntry],
 ) -> sqlx::Result<()> {
+    debug_assert_eq!(persons.len(), files.len());
+    debug_assert_eq!(albums.len(), files.len());
     let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
     let names: Vec<String> = files.iter().map(|file| file.name.clone()).collect();
-    let kinds: Vec<_> = files.iter().map(|file| file.kind).collect();
+    let kinds: Vec<String> = files
+        .iter()
+        .map(|file| file.kind.as_str().to_owned())
+        .collect();
     let sizes: Vec<_> = files.iter().map(|file| file.bytes).collect();
     let keys: Vec<_> = files
         .iter()
         .map(|file| crate::filename::sort_key(&file.name))
         .collect();
     let times: Vec<_> = files.iter().map(|file| file.modified).collect();
-    sqlx::query!(
+    // Tag IDs start at 1; 0 encodes no built-in fallback assignment.
+    sqlx::query(
         "WITH imported AS (
            INSERT INTO media(path,name,kind,size,modified_ns,filename_order,person_id,album_id,last_scan)
-           SELECT path,name,kind,size,mtime,filename_order,$7,$8,$9
-           FROM unnest($1::text[],$2::text[],$3::text[],$4::bigint[],$5::bigint[],$6::bytea[]) AS source(path,name,kind,size,mtime,filename_order)
+           SELECT path,name,kind,size,mtime,filename_order,NULLIF(person,0),NULLIF(album,0),$9
+           FROM unnest($1::text[],$2::text[],$3::text[],$4::bigint[],$5::bigint[],$6::bytea[],$7::bigint[],$8::bigint[])
+             AS source(path,name,kind,size,mtime,filename_order,person,album)
            ON CONFLICT(path) DO UPDATE SET
              version=media.version+CASE WHEN (media.size,media.modified_ns)<>(excluded.size,excluded.modified_ns) THEN 1 ELSE 0 END,
              video_metadata=CASE WHEN (media.size,media.modified_ns)<>(excluded.size,excluded.modified_ns)
                                  THEN NULL ELSE media.video_metadata END,
              size=excluded.size, modified_ns=excluded.modified_ns, last_scan=excluded.last_scan, available=true
-           RETURNING id,version,kind
+           RETURNING id,version,kind,person_id,album_id
          ), memberships AS (
            INSERT INTO media_tags(media_id,tag_id,imported)
-           SELECT id,t.tag,true FROM imported CROSS JOIN (VALUES ($7::bigint),($8::bigint)) t(tag)
-           WHERE t.tag IS NOT NULL AND NOT EXISTS (SELECT 1 FROM media m WHERE m.id=imported.id)
+           SELECT i.id,t.tag,true FROM imported i
+           CROSS JOIN LATERAL (VALUES (i.person_id),(i.album_id)) t(tag)
+           WHERE t.tag IS NOT NULL AND NOT EXISTS (SELECT 1 FROM media m WHERE m.id=i.id)
            ON CONFLICT DO NOTHING
          ), obsolete AS (
            DELETE FROM previews p USING imported i WHERE p.media_id=i.id AND p.version<>i.version
@@ -208,16 +216,16 @@ pub(crate) async fn reconcile_scan_batch(
          SELECT id,version,CASE WHEN kind='video' THEN 'video-start' ELSE 'grid' END FROM imported i
          WHERE NOT EXISTS (SELECT 1 FROM media m WHERE m.id=i.id AND m.version=i.version)
          ON CONFLICT DO NOTHING",
-        &paths,
-        &names,
-        &kinds as _,
-        &sizes,
-        &times,
-        &keys,
-        person,
-        album,
-        scan
     )
+    .bind(&paths)
+    .bind(&names)
+    .bind(&kinds)
+    .bind(&sizes)
+    .bind(&times)
+    .bind(&keys)
+    .bind(persons)
+    .bind(albums)
+    .bind(scan)
     .execute(connection)
     .await?;
     Ok(())
