@@ -298,19 +298,87 @@ async fn next(state: &State) -> Result<bool> {
     .fetch_optional(&state.db)
     .await?;
     let Some(job) = job else { return Ok(false) };
-    let profile = profiles::profile(&state.db, job.variant.profile()).await?;
+    let profile = match profiles::profile(&state.db, job.variant.profile()).await {
+        Ok(profile) => profile,
+        Err(error) => return fail_job(state, &job, &lease, error.into()).await,
+    };
     let suffix = profile.file_suffix();
     let output = preview_path(state, job.media_id, job.version, job.variant, &suffix);
     let temporary = output.with_extension(format!("{lease}.part.{}", profile.format.extension()));
+    match publish_job(state, &job, &lease, &profile, &suffix, &output, &temporary).await {
+        Ok(()) => Ok(true),
+        Err(error) => {
+            let _ = fs::remove_file(&temporary).await;
+            fail_job(state, &job, &lease, error).await
+        }
+    }
+}
+
+async fn fail_job(state: &State, job: &Job, lease: &str, error: anyhow::Error) -> Result<bool> {
+    let online = scan::check_media_source_live(state, &job.path)
+        .await
+        .is_ok();
+    let attempts = job.attempts + i16::from(online);
+    let delay = f64::from(15 * (job.attempts + 1));
+    let message: String = format!("{error:#}").chars().take(500).collect();
+    let mut transaction = state.db.begin().await?;
+    // Only record the failure if this worker still owns the lease.
+    let locked: Option<bool> = sqlx::query_scalar!(
+        "SELECT true AS \"locked!\" FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3 AND lease=$4 FOR UPDATE",
+        job.media_id,
+        job.version,
+        job.variant as _,
+        lease
+    )
+    .fetch_optional(&mut *transaction)
+    .await?;
+    if locked.is_some() {
+        record_failure(&mut transaction, job, attempts, Some(message), delay).await?;
+        transaction.commit().await?;
+    }
+    Ok(true)
+}
+
+async fn record_failure(
+    connection: &mut PgConnection,
+    job: &Job,
+    attempts: i16,
+    error: Option<String>,
+    delay: f64,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "UPDATE previews SET attempts=$4,error=$5,lease=NULL,next_at=now()+make_interval(secs=>$6)
+             WHERE media_id=$1 AND version=$2 AND variant=$3",
+        job.media_id,
+        job.version,
+        job.variant as _,
+        attempts,
+        error,
+        delay
+    )
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+async fn publish_job(
+    state: &State,
+    job: &Job,
+    lease: &str,
+    profile: &Profile,
+    suffix: &str,
+    output: &Path,
+    temporary: &Path,
+) -> Result<()> {
     let result = async {
         scan::check_media_source_live(state, &job.path).await?;
-        let metadata = render(state, &job, &profile, &temporary).await?;
+        let metadata = render(state, job, profile, temporary).await?;
         scan::check_media_source_live(state, &job.path).await?;
         Ok::<_, anyhow::Error>(metadata)
     }
     .await;
     let online = if result.is_err() {
-        let _ = fs::remove_file(&temporary).await;
+        let _ = fs::remove_file(temporary).await;
         scan::check_media_source_live(state, &job.path)
             .await
             .is_ok()
@@ -341,13 +409,13 @@ async fn next(state: &State) -> Result<bool> {
         job.media_id,
         job.version,
         job.variant as _,
-        &lease
+        lease
     )
     .fetch_optional(&mut *transaction)
     .await?;
     if locked.is_none() {
-        let _ = fs::remove_file(&temporary).await;
-        return Ok(true);
+        let _ = fs::remove_file(temporary).await;
+        return Ok(());
     }
     if revision != profile.revision || result.is_err() {
         let (attempts, error, delay) = match result {
@@ -358,25 +426,14 @@ async fn next(state: &State) -> Result<bool> {
             ),
             _ => (0, None, 0.0),
         };
-        sqlx::query!(
-            "UPDATE previews SET attempts=$4,error=$5,lease=NULL,next_at=now()+make_interval(secs=>$6)
-             WHERE media_id=$1 AND version=$2 AND variant=$3",
-            job.media_id,
-            job.version,
-            job.variant as _,
-            attempts,
-            error,
-            delay
-        )
-        .execute(&mut *transaction)
-        .await?;
+        record_failure(&mut transaction, job, attempts, error, delay).await?;
         transaction.commit().await?;
-        let _ = fs::remove_file(&temporary).await;
-        return Ok(true);
+        let _ = fs::remove_file(temporary).await;
+        return Ok(());
     }
 
     let bytes = i64::try_from(
-        fs::metadata(&temporary)
+        fs::metadata(temporary)
             .await
             .with_context(|| format!("Could not read temporary preview {}", temporary.display()))?
             .len(),
@@ -418,9 +475,6 @@ async fn next(state: &State) -> Result<bool> {
     )
     .execute(&mut *transaction)
     .await?;
-    fs::rename(&temporary, &output)
-        .await
-        .with_context(|| format!("Could not publish preview {}", output.display()))?;
     sqlx::query!(
         "DELETE FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3",
         job.media_id,
@@ -429,8 +483,15 @@ async fn next(state: &State) -> Result<bool> {
     )
     .execute(&mut *transaction)
     .await?;
-    transaction.commit().await?;
-    Ok(true)
+    fs::rename(temporary, output)
+        .await
+        .with_context(|| format!("Could not publish preview {}", output.display()))?;
+    if let Err(error) = transaction.commit().await {
+        // A rolled-back transaction must not leave a file the catalog cannot find.
+        let _ = fs::remove_file(output).await;
+        return Err(error).context(format!("Could not publish preview {}", output.display()));
+    }
+    Ok(())
 }
 
 async fn render(
