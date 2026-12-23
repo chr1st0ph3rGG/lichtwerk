@@ -21,6 +21,10 @@ use tokio::{
 };
 use uuid::Uuid;
 
+const BACKFILL_BATCH: i64 = 256;
+const LARGE_WARM_BATCH: i64 = 256;
+const WARM_PRIORITY: i16 = 5;
+
 #[derive(FromRow)]
 pub struct Source {
     pub path: String,
@@ -241,6 +245,121 @@ pub async fn retry_previews(state: &State) -> sqlx::Result<u64> {
     )
 }
 
+// Queue missing grid thumbnails for available media in bounded keyset batches.
+// The worker drains jobs between batches so visible requests keep priority.
+async fn backfill(state: &State) -> Result<bool> {
+    let profile = profiles::profile(&state.db, Variant::Grid.profile()).await?;
+    let suffix = profile.file_suffix();
+    let mut transaction = state.db.begin().await?;
+    let progress: Option<(i64, bool)> = sqlx::query_as(
+        "SELECT cursor,complete FROM preview_backfill WHERE singleton FOR UPDATE SKIP LOCKED",
+    )
+    .fetch_optional(&mut *transaction)
+    .await?;
+    let Some((cursor, complete)) = progress else {
+        return Ok(false);
+    };
+    if complete {
+        return Ok(false);
+    }
+    let batch: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM media WHERE id>$1 AND available ORDER BY id LIMIT $2")
+            .bind(cursor)
+            .bind(BACKFILL_BATCH)
+            .fetch_all(&mut *transaction)
+            .await?;
+    if !batch.is_empty() {
+        sqlx::query(
+            "INSERT INTO previews(media_id,version,variant)
+             SELECT m.id,m.version,CASE WHEN m.kind='video' THEN 'video-start' ELSE 'grid' END
+             FROM media m
+             WHERE m.id=ANY($1) AND m.available
+               AND NOT EXISTS (
+                 SELECT 1 FROM cached_previews c
+                 WHERE c.media_id=m.id AND c.version=m.version
+                   AND c.variant=CASE WHEN m.kind='video' THEN 'video-start' ELSE 'grid' END
+                   AND c.file_suffix=$2
+               )
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&batch)
+        .bind(&suffix)
+        .execute(&mut *transaction)
+        .await?;
+    }
+    let scanned = i64::try_from(batch.len())?;
+    let finished = scanned < BACKFILL_BATCH;
+    let next = if finished {
+        0
+    } else {
+        batch.last().copied().unwrap_or(cursor)
+    };
+    sqlx::query("UPDATE preview_backfill SET cursor=$1,complete=$2 WHERE singleton")
+        .bind(next)
+        .bind(finished)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(!batch.is_empty())
+}
+
+/// Queue large previews for the photos of an album while it is being viewed.
+/// Returns `None` when the id is not an album tag.
+pub async fn warm_album(state: &State, album: i64) -> sqlx::Result<Option<u64>> {
+    let namespace: Option<String> = sqlx::query_scalar("SELECT namespace FROM tags WHERE id=$1")
+        .bind(album)
+        .fetch_optional(&state.db)
+        .await?;
+    if namespace.as_deref() != Some("album") {
+        return Ok(None);
+    }
+    let suffix = profiles::profile(&state.db, Variant::Large.profile())
+        .await?
+        .file_suffix();
+    let mut cursor = 0i64;
+    let mut queued = 0i64;
+    loop {
+        let (last, scanned, added): (Option<i64>, i64, i64) = sqlx::query_as(
+            "WITH batch AS (
+               SELECT m.id,m.version
+               FROM media_tags r
+               JOIN media m ON m.id=r.media_id AND m.available AND m.kind='image'
+               WHERE r.tag_id=$1 AND m.id>$2
+               ORDER BY m.id
+               LIMIT $3
+             ), queued AS (
+               INSERT INTO previews(media_id,version,variant,priority)
+               SELECT b.id,b.version,'large',$4 FROM batch b
+               WHERE NOT EXISTS (
+                 SELECT 1 FROM cached_previews c
+                 WHERE c.media_id=b.id AND c.version=b.version
+                   AND c.variant='large' AND c.file_suffix=$5
+               )
+               ON CONFLICT(media_id,version,variant) DO UPDATE
+                 SET priority=excluded.priority
+                 WHERE previews.attempts<3 AND previews.priority<excluded.priority
+               RETURNING media_id
+             )
+             SELECT (SELECT max(id) FROM batch),
+                    (SELECT count(*) FROM batch),
+                    (SELECT count(*) FROM queued)",
+        )
+        .bind(album)
+        .bind(cursor)
+        .bind(LARGE_WARM_BATCH)
+        .bind(WARM_PRIORITY)
+        .bind(&suffix)
+        .fetch_one(&state.db)
+        .await?;
+        queued += added;
+        match last {
+            Some(last) if scanned >= LARGE_WARM_BATCH => cursor = last,
+            _ => break,
+        }
+    }
+    Ok(Some(u64::try_from(queued).unwrap_or(0)))
+}
+
 pub async fn run(state: State) -> Result<()> {
     fs::create_dir_all(&state.settings.cache)
         .await
@@ -265,7 +384,14 @@ async fn work(state: State) {
     loop {
         match next(&state).await {
             Ok(true) => {}
-            Ok(false) => sleep(Duration::from_secs(2)).await,
+            Ok(false) => match backfill(&state).await {
+                Ok(true) => {}
+                Ok(false) => sleep(Duration::from_secs(2)).await,
+                Err(error) => {
+                    tracing::warn!(%error, "Grid thumbnail backfill failed");
+                    sleep(Duration::from_secs(4)).await;
+                }
+            },
             Err(error) => {
                 tracing::warn!(%error, "Preview queue processing failed");
                 sleep(Duration::from_secs(4)).await;

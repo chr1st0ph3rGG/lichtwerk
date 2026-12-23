@@ -48,6 +48,7 @@ function mockProfile() {
         case '/api/media':
           return Response.json({ items: [], next: null });
         default:
+          if (/^\/api\/albums\/\d+\/previews$/.test(pathname)) return Response.json({ queued: 0 });
           throw Error(`Unexpected request ${path}`);
       }
     })

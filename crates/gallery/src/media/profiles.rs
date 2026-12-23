@@ -196,7 +196,7 @@ pub enum CacheGroup {
 }
 
 pub async fn clear_cache(state: &State, group: CacheGroup) -> sqlx::Result<()> {
-    let (profile_variant, variants): (Variant, &[Variant]) = match group {
+    let (profile_variant, variants, clear_grid): (Variant, &[Variant], bool) = match group {
         CacheGroup::Grid => (
             Variant::Grid,
             &[
@@ -206,8 +206,9 @@ pub async fn clear_cache(state: &State, group: CacheGroup) -> sqlx::Result<()> {
                 Variant::VideoEnd,
                 Variant::Animated,
             ],
+            true,
         ),
-        CacheGroup::Large => (Variant::Large, &[Variant::Large]),
+        CacheGroup::Large => (Variant::Large, &[Variant::Large], false),
     };
     let variants: Vec<_> = variants.iter().map(|variant| variant.as_str()).collect();
     let mut tx = state.db.begin().await?;
@@ -219,6 +220,11 @@ pub async fn clear_cache(state: &State, group: CacheGroup) -> sqlx::Result<()> {
     )
     .execute(&mut *tx)
     .await?;
+    if clear_grid {
+        sqlx::query("UPDATE preview_backfill SET cursor=0,complete=false WHERE singleton")
+            .execute(&mut *tx)
+            .await?;
+    }
     sqlx::query!("DELETE FROM previews WHERE variant=ANY($1)", &variants as _)
         .execute(&mut *tx)
         .await?;
@@ -246,6 +252,11 @@ pub async fn save(state: &State, settings: &Settings) -> sqlx::Result<()> {
     let mut tx = state.db.begin().await?;
     let grid = update(&mut tx, "grid", &settings.grid).await?;
     let large = update(&mut tx, "large", &settings.large).await?;
+    if grid.is_some() {
+        sqlx::query("UPDATE preview_backfill SET cursor=0,complete=false WHERE singleton")
+            .execute(&mut *tx)
+            .await?;
+    }
     if grid.is_some() || large.is_some() {
         sqlx::query!(
             "UPDATE previews SET attempts=0,next_at=now(),error=NULL,lease=NULL

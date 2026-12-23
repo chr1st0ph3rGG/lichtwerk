@@ -128,6 +128,7 @@ pub(crate) fn router(state: State) -> Router {
         .route("/media/labels", post(bulk_labels))
         .route("/albums", get(list_albums))
         .route("/albums/{id}/tags", get(album_tags))
+        .route("/albums/{id}/previews", post(warm_album_previews))
         .route("/people", post(create_person))
         .route("/options", get(options))
         .route("/tags", get(list_tags).post(create_tag))
@@ -300,6 +301,14 @@ async fn album_tags(
     Path(id): Path<i64>,
 ) -> Api<Json<Vec<catalog::AlbumTagGroup>>> {
     Ok(Json(catalog::album_tags(&state, id).await?))
+}
+
+async fn warm_album_previews(
+    AppState(state): AppState<State>,
+    Path(id): Path<i64>,
+) -> Api<Json<Value>> {
+    let queued = media::warm_album(&state, id).await?.ok_or_else(missing)?;
+    Ok(Json(json!({ "queued": queued })))
 }
 
 async fn options(
