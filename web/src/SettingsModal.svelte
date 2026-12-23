@@ -27,6 +27,19 @@
     },
   ];
   const formatLabels = { webp: 'WebP', avif: 'AVIF', jpeg: 'JPEG' };
+  const defaultPreviews = {
+    grid: { format: 'webp', quality: 80 },
+    large: { format: 'webp', quality: 88 },
+  };
+  const previewEnvNames = {
+    grid: { format: 'GALLERY_PREVIEW_GRID_FORMAT', quality: 'GALLERY_PREVIEW_GRID_QUALITY' },
+    large: { format: 'GALLERY_PREVIEW_LARGE_FORMAT', quality: 'GALLERY_PREVIEW_LARGE_QUALITY' },
+  };
+  const allLocked = $derived(
+    !!previews && previewProfiles.every(({ key }) =>
+      ['format', 'quality'].every(field => previews.overrides?.[key]?.[field])
+    )
+  );
 
   const modeLabels = { light: text.modeLight, dark: text.modeDark };
   const modeIcons = { light: Sun, dark: Moon };
@@ -73,6 +86,33 @@
     } finally {
       busy = false;
     }
+  }
+
+  async function resetPreviews() {
+    if (busy) return;
+    busy = true;
+    notice = '';
+    error = '';
+    try {
+      const defaults = previews.defaults ?? defaultPreviews;
+      previews = await api('/preview-settings', {
+        body: { grid: defaults.grid, large: defaults.large },
+      });
+      confirmClear = null;
+      notice = text.previewSettingsReset;
+    } catch (cause) {
+      error = cause.message;
+    } finally {
+      busy = false;
+    }
+  }
+
+  function overrideHint(key, locks) {
+    const names = previewEnvNames[key];
+    const vars = [locks.format && names.format, locks.quality && names.quality]
+      .filter(Boolean)
+      .join(', ');
+    return text.previewEnvOverride.replace('{vars}', vars);
   }
 
   async function clearCache(profile) {
@@ -140,6 +180,8 @@
           <div class="preview-cards">
             {#each previewProfiles as profile (profile.key)}
               {@const { key, label, icon: Icon, hint, bytes, formats } = profile}
+              {@const locks = previews.overrides?.[key] ?? {}}
+              {@const locked = locks.format === true || locks.quality === true}
               <fieldset class="preview-card" aria-labelledby={'profile-title-' + key} disabled={busy}>
                 <header class="preview-card-header">
                   <span class="preview-card-icon"><Icon size={18} aria-hidden="true" /></span>
@@ -148,10 +190,13 @@
                     <p>{hint}</p>
                   </div>
                 </header>
-                <div class="preview-fields">
+                {#if locked}
+                  <p class="preview-env-note" role="note">{overrideHint(key, locks)}</p>
+                {/if}
+                <div class="preview-fields" class:locked>
                   <label>
                     {text.previewFormat}
-                    <select bind:value={previews[key].format}>
+                    <select bind:value={previews[key].format} disabled={busy || locks.format === true}>
                       {#each formats as format (format)}
                         <option value={format}>{formatLabels[format]}</option>
                       {/each}
@@ -159,7 +204,7 @@
                   </label>
                   <label>
                     {text.previewQuality}
-                    <input type="number" min="1" max="100" required bind:value={previews[key].quality} />
+                    <input type="number" min="1" max="100" required bind:value={previews[key].quality} disabled={busy || locks.quality === true} />
                   </label>
                 </div>
                 <div class="preview-card-footer">
@@ -189,6 +234,7 @@
           </div>
           <div class="preview-settings-actions">
             {#if notice}<span class="preview-notice" role="status"><Check size={16} aria-hidden="true" />{notice}</span>{/if}
+            <button type="button" class="secondary" disabled={busy || allLocked} onclick={resetPreviews}>{text.resetPreviewSettings}</button>
             <button type="submit" class="primary" disabled={busy}>{text.savePreviewSettings}</button>
           </div>
         </form>
@@ -235,6 +281,8 @@
   .preview-card-header h4 { margin: 0 0 3px; font-size: 14px; font-weight: 700; }
   .preview-card-header p { color: var(--muted); font-size: 12px; line-height: 1.4; }
   .preview-fields { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 10px; margin: 14px 0; }
+  .preview-env-note { margin: 8px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+  .preview-fields.locked { opacity: 0.55; }
   .preview-fields label { display: grid; gap: 5px; font-size: 12px; font-weight: 650; }
   .preview-fields select, .preview-fields input {
     width: 100%;
@@ -247,6 +295,11 @@
     border-radius: 8px;
     font-size: 14px;
     font-weight: 500;
+  }
+  .preview-fields select:disabled, .preview-fields input:disabled {
+    color: var(--muted);
+    background: var(--surface-2);
+    cursor: not-allowed;
   }
   .preview-card-footer {
     display: flex;

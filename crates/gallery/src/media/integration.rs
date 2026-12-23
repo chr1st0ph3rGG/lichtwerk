@@ -2,7 +2,7 @@ use super::{
     Format, Preview, Variant, evict, next, preview, preview_path, profiles, remove_expired_parts,
     remove_retired_previews, run_tool,
 };
-use crate::scan::integration::Gallery;
+use crate::scan::integration::{Gallery, decode};
 use anyhow::Result;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -229,6 +229,70 @@ async fn encoding_changes_replace_saved_thumbnails_and_regenerate_large_previews
     remove_retired_previews(&g.state).await?;
     assert!(!old.exists() && !old_grid.exists() && !old_large.exists());
     assert!(new_grid.exists() && new_large.exists());
+    Ok(())
+}
+
+#[sqlx::test]
+async fn environment_overrides_lock_preview_options_and_win_over_saves(db: PgPool) -> Result<()> {
+    let mut g = gallery_with_empty_queue(db).await?;
+    Arc::get_mut(&mut g.state.settings)
+        .expect("fixture owns settings")
+        .preview_overrides = profiles::EnvOverrides {
+        grid: profiles::FieldOverrides {
+            format: Some(Format::Jpeg),
+            quality: Some(72),
+        },
+        large: profiles::FieldOverrides {
+            format: None,
+            quality: Some(65),
+        },
+    };
+    profiles::apply_env(&g.state).await?;
+    let initial = g.get("/api/preview-settings").await?;
+    assert_eq!(initial["grid"], json!({"format": "jpeg", "quality": 72}));
+    assert_eq!(initial["large"], json!({"format": "webp", "quality": 65}));
+    assert_eq!(
+        initial["defaults"],
+        json!({
+            "grid": {"format": "webp", "quality": 80},
+            "large": {"format": "webp", "quality": 88},
+        })
+    );
+    assert_eq!(
+        initial["overrides"],
+        json!({
+            "grid": {"format": true, "quality": true},
+            "large": {"format": false, "quality": true},
+        })
+    );
+
+    let response = g
+        .post(
+            "/api/preview-settings",
+            json!({
+                "grid": {"format": "avif", "quality": 90},
+                "large": {"format": "avif", "quality": 75},
+            }),
+        )
+        .await?;
+    assert_eq!(response.status(), 200);
+    let saved = decode(response).await?;
+    assert_eq!(saved["grid"], json!({"format": "jpeg", "quality": 72}));
+    assert_eq!(saved["large"], json!({"format": "avif", "quality": 65}));
+
+    let response = g
+        .post(
+            "/api/preview-settings",
+            json!({
+                "grid": initial["defaults"]["grid"],
+                "large": initial["defaults"]["large"],
+            }),
+        )
+        .await?;
+    assert_eq!(response.status(), 200);
+    let reset = decode(response).await?;
+    assert_eq!(reset["grid"], json!({"format": "jpeg", "quality": 72}));
+    assert_eq!(reset["large"], json!({"format": "webp", "quality": 65}));
     Ok(())
 }
 

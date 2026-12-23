@@ -34,6 +34,7 @@ struct Settings {
     tag_script: Option<PathBuf>,
     scan_plugins_config: Option<PathBuf>,
     scan_excludes: Vec<String>,
+    preview_overrides: media::profiles::EnvOverrides,
     workers: usize,
 }
 
@@ -100,11 +101,13 @@ async fn start(role: &str, read: impl Fn(&str) -> Result<String, env::VarError>)
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from),
             scan_excludes: parse_scan_excludes(&read("GALLERY_SCAN_EXCLUDES").unwrap_or_default())?,
+            preview_overrides: parse_preview_overrides(&read)?,
             workers: setting("GALLERY_WORKERS", "2")
                 .parse::<usize>()?
                 .clamp(1, 16),
         }),
     };
+    media::profiles::apply_env(&state).await?;
     match role {
         "web" => http::run(state, &setting("GALLERY_BIND", "0.0.0.0:3000")).await,
         "indexer" => scan::run(state).await,
@@ -129,6 +132,63 @@ fn parse_scan_excludes(value: &str) -> Result<Vec<String>> {
         }
     }
     Ok(excludes)
+}
+
+fn env_value(
+    read: &impl Fn(&str) -> std::result::Result<String, env::VarError>,
+    name: &str,
+) -> Result<Option<String>> {
+    match read(name) {
+        Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
+        Ok(_) | Err(env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("Could not read {name}")),
+    }
+}
+
+fn parse_preview_overrides(
+    read: &impl Fn(&str) -> std::result::Result<String, env::VarError>,
+) -> Result<media::profiles::EnvOverrides> {
+    use media::profiles::{
+        EnvOverrides, FieldOverrides, Format, GRID_FORMAT_ENV, GRID_QUALITY_ENV, LARGE_FORMAT_ENV,
+        LARGE_QUALITY_ENV,
+    };
+    let format_env = |name: &str| -> Result<Option<Format>> {
+        env_value(read, name)?
+            .map(|value| {
+                value
+                    .trim()
+                    .parse::<Format>()
+                    .map_err(|()| anyhow::anyhow!("{name} must be jpeg, webp, or avif"))
+            })
+            .transpose()
+    };
+    let quality_env = |name: &str| -> Result<Option<i16>> {
+        env_value(read, name)?
+            .map(|value| {
+                value
+                    .trim()
+                    .parse::<i16>()
+                    .ok()
+                    .filter(|quality| (1..=100).contains(quality))
+                    .ok_or_else(|| anyhow::anyhow!("{name} must be an integer from 1 to 100"))
+            })
+            .transpose()
+    };
+    let large_format = format_env(LARGE_FORMAT_ENV)?;
+    ensure!(
+        large_format != Some(Format::Jpeg),
+        "{LARGE_FORMAT_ENV} must be webp or avif"
+    );
+    Ok(EnvOverrides {
+        grid: FieldOverrides {
+            format: format_env(GRID_FORMAT_ENV)?,
+            quality: quality_env(GRID_QUALITY_ENV)?,
+        },
+        large: FieldOverrides {
+            format: large_format,
+            quality: quality_env(LARGE_QUALITY_ENV)?,
+        },
+    })
 }
 
 fn parse_secure_cookie(value: &str) -> Result<bool> {
@@ -160,6 +220,52 @@ fn skips_configured_directory_names_and_rejects_paths() -> Result<()> {
     assert!(!excludes.iter().any(|name| name.is_empty()));
     let error = parse_scan_excludes("Private/sub").expect_err("path exclude");
     assert!(error.to_string().contains("GALLERY_SCAN_EXCLUDES"));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn preview_env_parses_supported_overrides_and_rejects_invalid_values() -> Result<()> {
+    use media::profiles::{
+        Format, GRID_FORMAT_ENV, GRID_QUALITY_ENV, LARGE_FORMAT_ENV, LARGE_QUALITY_ENV,
+    };
+    let values = |name: &str| -> Result<String, env::VarError> {
+        match name {
+            GRID_FORMAT_ENV => Ok(" JPEG ".into()),
+            GRID_QUALITY_ENV => Ok("85".into()),
+            LARGE_FORMAT_ENV => Ok("avif".into()),
+            LARGE_QUALITY_ENV => Ok("75".into()),
+            _ => Err(env::VarError::NotPresent),
+        }
+    };
+    let overrides = parse_preview_overrides(&values)?;
+    assert_eq!(overrides.grid.format, Some(Format::Jpeg));
+    assert_eq!(overrides.grid.quality, Some(85));
+    assert_eq!(overrides.large.format, Some(Format::Avif));
+    assert_eq!(overrides.large.quality, Some(75));
+    let empty = |_: &str| Ok(String::new());
+    let none = parse_preview_overrides(&empty)?;
+    assert_eq!(none.grid.format, None);
+    assert_eq!(none.large.quality, None);
+    for (name, value) in [
+        (GRID_FORMAT_ENV, "gif"),
+        (GRID_QUALITY_ENV, "0"),
+        (LARGE_FORMAT_ENV, "jpeg"),
+        (LARGE_QUALITY_ENV, "101"),
+    ] {
+        let invalid = |key: &str| {
+            Ok(if key == name {
+                value.into()
+            } else {
+                String::new()
+            })
+        };
+        let error = parse_preview_overrides(&invalid).expect_err("invalid preview env");
+        assert!(error.to_string().contains(name), "{error}");
+    }
+    let unreadable = |_: &str| Err(env::VarError::NotUnicode(std::ffi::OsString::from("bad")));
+    let error = parse_preview_overrides(&unreadable).expect_err("unreadable preview env");
+    assert!(error.to_string().contains("Could not read"), "{error}");
     Ok(())
 }
 
