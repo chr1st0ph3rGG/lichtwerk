@@ -1,14 +1,25 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import LabelEditor from '../src/LabelEditor.svelte';
+import { resetTagStore, tagStore } from '../src/tagStore.svelte.js';
 
 const emptyLabels = { inferred_person: null, people: [], tags: [] };
 const ada = { id: 21, name: 'Ada', namespace: 'person', description: null, source_path: null, manual_order: false };
 const travel = { id: 12, name: 'Travel', namespace: 'theme', imported: false };
 const trip = { id: 13, name: 'Trip', namespace: 'album', imported: false };
 
+beforeEach(() => resetTagStore());
+
 afterEach(() => vi.unstubAllGlobals());
+
+function setOptions(people = [], allTags = []) {
+  tagStore.options = {
+    people,
+    tags: allTags.filter((tag) => tag.namespace !== 'album'),
+    albums: allTags.filter((tag) => tag.namespace === 'album')
+  };
+}
 
 function mockLabels(initial, { update = (labels) => labels, tags = () => ({ items: [], next: null }) } = {}) {
   let current = initial;
@@ -18,6 +29,9 @@ function mockLabels(initial, { update = (labels) => labels, tags = () => ({ item
     vi.fn(async (path, init) => {
       requests.push({ path, init });
       const url = new URL(path, 'http://localhost');
+      if (url.pathname === '/api/options') {
+        return Response.json({ people: [], tags: [], albums: [] });
+      }
       if (url.pathname === '/api/tags') {
         return Response.json(await tags(url.searchParams));
       }
@@ -55,8 +69,9 @@ test('shows people and tags in one cloud and lets an imported album be removed f
       update: (_, labels) => ({ ...labels, tags: [travel] })
     }
   );
+  setOptions([ada], [travel, trip]);
   const { container } = render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [ada], allTags: [travel, trip], onupdate: vi.fn() }
+    props: { target: 'asset', id: 8 }
   });
 
   await screen.findByRole('heading', { name: 'Tags' });
@@ -83,8 +98,9 @@ test('offers namespaces first, then tags in the chosen namespace', async () => {
     update: (body) => (body.tag_id === ada.id ? { ...emptyLabels, people: [ada] } : emptyLabels),
     tags: fromTags([ada])
   });
+  setOptions([ada], [travel, trip]);
   render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [ada], allTags: [travel, trip], onupdate: vi.fn() }
+    props: { target: 'asset', id: 8 }
   });
   await screen.findByRole('heading', { name: 'Tags' });
   const user = userEvent.setup();
@@ -123,7 +139,7 @@ test('adds a typed tag that does not exist yet', async () => {
     tags: fromTags([ada])
   });
   render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [ada], allTags: [], onupdate: vi.fn() }
+    props: { target: 'asset', id: 8 }
   });
   await screen.findByRole('heading', { name: 'Tags' });
   const user = userEvent.setup();
@@ -146,7 +162,7 @@ test('creates a general tag when Enter submits a name without a namespace', asyn
     tags: fromTags([outdoor])
   });
   render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [], allTags: [], onupdate: vi.fn() }
+    props: { target: 'asset', id: 8 }
   });
   await screen.findByRole('heading', { name: 'Tags' });
   const user = userEvent.setup();
@@ -167,7 +183,7 @@ test('navigates suggestions with the keyboard and closes the input with Escape',
     tags: fromTags([travel])
   });
   render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [], allTags: [travel], onupdate: vi.fn() }
+    props: { target: 'asset', id: 8 }
   });
   await screen.findByRole('heading', { name: 'Tags' });
   const user = userEvent.setup();
@@ -193,7 +209,7 @@ test('navigates suggestions with the keyboard and closes the input with Escape',
 test('hides suggestions while the tag input is not focused', async () => {
   mockLabels(emptyLabels, { tags: fromTags([ada]) });
   render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [ada], allTags: [], onupdate: vi.fn() }
+    props: { target: 'asset', id: 8 }
   });
   await screen.findByRole('heading', { name: 'Tags' });
   const user = userEvent.setup();
@@ -223,7 +239,7 @@ test('loads more suggestions when scrolling to the bottom', async () => {
     }
   });
   render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [], allTags: [], onupdate: vi.fn() }
+    props: { target: 'asset', id: 8 }
   });
   await screen.findByRole('heading', { name: 'Tags' });
   const user = userEvent.setup();
@@ -256,7 +272,7 @@ test('searches all matching tags on the server as the user types', async () => {
     }
   });
   render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [ada], allTags: [], onupdate: vi.fn() }
+    props: { target: 'asset', id: 8 }
   });
   await screen.findByRole('heading', { name: 'Tags' });
   const user = userEvent.setup();

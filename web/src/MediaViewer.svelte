@@ -2,12 +2,13 @@
   import { onMount } from 'svelte';
   import { ChevronLeft, ChevronRight, Download, X } from 'lucide-svelte';
   import { text, mediaTitle } from './i18n.js';
+  import { bumpCover } from './tagStore.svelte.js';
   import AssignThumbnail from './AssignThumbnail.svelte';
   import LabelEditor from './LabelEditor.svelte';
   import PhotoActions from './PhotoActions.svelte';
   import Preview from './Preview.svelte';
 
-  let { item, people, allTags, onupdate, onclose, onopen, onthumbnailsaved, onstep, previous, next } = $props();
+  let { item, onclose, onopen, onstep, previous, next } = $props();
   let dialog;
   let closeButton;
   let failedVideo = $state(null);
@@ -108,7 +109,7 @@
           {text.downloadOriginal}
         </a>
         {#key item.id}
-          <LabelEditor target="asset" id={item.id} {people} {allTags} {onupdate} {onopen} />
+          <LabelEditor target="asset" id={item.id} {onopen} />
         {/key}
       </div>
     </div>
@@ -124,9 +125,5 @@
 </dialog>
 
 {#if thumbnailAsset}
-  <AssignThumbnail
-    asset={thumbnailAsset}
-    onclose={() => (thumbnailAsset = null)}
-    onsaved={() => onthumbnailsaved?.()}
-  />
+  <AssignThumbnail asset={thumbnailAsset} onclose={() => (thumbnailAsset = null)} onsaved={bumpCover} />
 {/if}

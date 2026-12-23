@@ -3,10 +3,11 @@
   import { Search, X } from 'lucide-svelte';
   import { countLabel, text } from './i18n.js';
   import { api } from './api.svelte.js';
+  import { tagStore } from './tagStore.svelte.js';
   import TagLabel from './TagLabel.svelte';
   import { tagTone } from './tagAppearance.js';
 
-  let { ids, options, onclose, onapplied } = $props();
+  let { ids, onclose, onapplied } = $props();
   let dialog = $state();
   let search = $state('');
   let matches = $state(null);
@@ -15,7 +16,7 @@
   let busy = $state(false);
   let error = $state('');
 
-  const shown = $derived(matches ?? options);
+  const shown = $derived(matches ?? tagStore.options);
   const candidates = $derived([...shown.tags, ...shown.people, ...shown.albums]);
   const count = $derived(countLabel(text.selectionCount, ids.length));
 

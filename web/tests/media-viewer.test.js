@@ -20,12 +20,8 @@ beforeEach(() => {
 function viewerProps(overrides = {}) {
   return {
     item: image,
-    people: [],
-    allTags: [],
-    onupdate: vi.fn(),
     onclose: vi.fn(),
     onopen: vi.fn(),
-    onthumbnailsaved: vi.fn(),
     onstep: vi.fn(),
     previous,
     next,

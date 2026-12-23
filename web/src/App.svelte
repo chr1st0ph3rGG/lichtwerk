@@ -28,6 +28,7 @@
   import { createScanMonitor } from './scan.svelte.js';
   import { createSelection } from './selection.svelte.js';
   import { route, navigate, pagePath, patch } from './router.svelte.js';
+  import { tagStore, refreshOptions, remember, bumpCover, startTagStore } from './tagStore.svelte.js';
   import GalleryGrid from './GalleryGrid.svelte';
   import AlbumTags from './AlbumTags.svelte';
   import TagLabel from './TagLabel.svelte';
@@ -52,7 +53,6 @@
     { id: 'import', label: text.import, icon: Database }
   ];
   const states = text.scanState;
-  const blankOptions = { people: [], albums: [], tags: [] };
   const auth = $derived(session.status);
   const authRequired = $derived(session.required);
   const page = $derived(route.page);
@@ -60,9 +60,12 @@
   let loginError = $state('');
   let loginBusy = $state(false);
   // Tags by id back the header of the album, person, or tag the URL names.
-  // Lists and directories fill it while browsing; a shared link that names an
-  // unseen tag resolves it through /tags/{id}. A failed lookup stores null.
-  let known = $state({});
+  // Lists and directories fill the cache while browsing; a shared link that
+  // names an unseen tag resolves it through /tags/{id}. A failed lookup stores
+  // null.
+  const known = $derived(tagStore.known);
+  const options = $derived(tagStore.options);
+  const coverRevision = $derived(tagStore.coverRevision);
   const album = $derived(route.album === null ? null : (known[route.album] ?? null));
   const profile = $derived(route.person === null ? null : (known[route.person] ?? null));
   const openedTag = $derived(route.tag === null ? null : (known[route.tag] ?? null));
@@ -73,14 +76,12 @@
   const pending = $derived(namedIds().some((id) => known[id] === undefined));
   const missing = $derived([route.album, route.person, route.tag].some((id) => id !== null && known[id] === null));
   const resolving = new Set();
-  let coverRevision = $state(0);
   let scanRevision = $state(0);
   let reordering = $state(false);
   let moving = $state(false);
   let bulkMessage = $state('');
   let filters = $state(false);
   let filterSearch = $state('');
-  let options = $state(blankOptions);
   let filterOptions = $state(null);
   let error = $state('');
   let overlay = $state(null);
@@ -95,9 +96,9 @@
     showFailures: () => page === 'import',
     onComplete: (previous, current) => {
       scanRevision += 1;
-      coverRevision += 1;
+      bumpCover();
       if (current.rebuild) {
-        known = {};
+        tagStore.known = {};
         resetPeopleDirectory();
         resetProfileView();
         selection.stop();
@@ -110,6 +111,7 @@
   });
   const scan = $derived(monitor.status);
   const setupComplete = $derived(scan?.setup_complete === true);
+  startTagStore(setError);
   const gallery = createGallery({
     enabled: () => auth === 'active' && setupComplete && !pending && !missing,
     activeTag: () => activeTag,
@@ -154,15 +156,6 @@
       { media: text.allMedia, albums: text.albums, people: text.people, tags: text.tags, import: text.import }[page]
   );
   const displayedOptions = $derived(filterOptions ?? options);
-
-  function remember(...tags) {
-    for (const tag of tags) {
-      if (!tag) continue;
-      const existing = known[tag.id];
-      // Label chips omit the term fields; keep the full term when one is known.
-      if ('manual_order' in tag || !('imported' in tag) || existing) known[tag.id] = { ...existing, ...tag };
-    }
-  }
 
   function goToParent() {
     if (route.album !== null) {
@@ -214,15 +207,6 @@
     }
   }
 
-  async function refreshOptions() {
-    options = await api('/options');
-    remember(...options.people, ...options.tags, ...options.albums);
-  }
-
-  $effect(() => {
-    if (auth === 'active') refreshOptions().catch((cause) => setError(cause.message));
-  });
-
   // Another view leaves selection mode and closes overlays. This also covers
   // the browser buttons, which change the route without calling a handler.
   $effect(() => {
@@ -244,7 +228,7 @@
         .catch((cause) => {
           if (!namedIds().includes(id)) return;
           error = cause.message;
-          if (route.album === id || route.person === id || route.tag === id) known[id] = null;
+          if (route.album === id || route.person === id || route.tag === id) tagStore.known[id] = null;
           else if (route.personFilter === id) patch({ person: null });
           else if (route.tags.includes(id)) patch({ tags: route.tags.filter((entry) => entry !== id) });
         })
@@ -311,7 +295,7 @@
     bulkMessage = countLabel(text.bulkChanged, changed);
     overlay = null;
     selection.clear();
-    coverRevision += 1;
+    bumpCover();
     await gallery.load(false);
     refreshOptions().catch((cause) => (error = cause.message));
   }
@@ -384,12 +368,6 @@
     const tag = await api('/tags', { body: { name } });
     openDirectoryTag(tag);
     refreshOptions().catch((cause) => (error = cause.message));
-  }
-
-  async function updateTag(tag) {
-    remember(tag);
-    coverRevision += 1;
-    await refreshOptions();
   }
 
   async function moveItem(item, direction) {
@@ -814,19 +792,15 @@
   </main>
 
   {#if overlay?.type === 'bulk'}
-    <BulkTagEditor ids={overlay.ids} {options} onclose={() => (overlay = null)} onapplied={bulkApplied} />
+    <BulkTagEditor ids={overlay.ids} onclose={() => (overlay = null)} onapplied={bulkApplied} />
   {/if}
 
   {#if overlay?.type === 'asset'}
     <MediaViewer
       item={overlay.item}
-      people={options.people}
-      allTags={[...options.tags, ...options.albums]}
-      onupdate={refreshOptions}
       onclose={() => (overlay = null)}
       onstep={stepMedia}
       onopen={openDirectoryTag}
-      onthumbnailsaved={() => (coverRevision += 1)}
       previous={mediaIndex > 0}
       next={mediaIndex >= 0 && (mediaIndex < viewerItems.length - 1 || !!next)}
     />
@@ -846,16 +820,9 @@
           </div>
           {#key overlay.type + overlay.item.id}
             {#if overlay.type === 'tag'}
-              <TagEditor tag={overlay.item} onupdate={updateTag} revision={coverRevision} />
+              <TagEditor tag={overlay.item} revision={coverRevision} />
             {:else}
-              <LabelEditor
-                target={overlay.type}
-                id={overlay.item.id}
-                people={options.people}
-                allTags={[...options.tags, ...options.albums]}
-                onupdate={refreshOptions}
-                onopen={openDirectoryTag}
-              />
+              <LabelEditor target={overlay.type} id={overlay.item.id} onopen={openDirectoryTag} />
             {/if}
           {/key}
         </div>

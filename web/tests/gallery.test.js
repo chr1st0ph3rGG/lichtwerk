@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { session } from '../src/api.svelte.js';
+import { resetTagStore } from '../src/tagStore.svelte.js';
 import { navigate } from '../src/router.svelte.js';
 
 const first = { id: 8, name: 'first.jpg', kind: 'image', version: 1 };
@@ -19,6 +20,7 @@ const options = {
 // on the media page just like a fresh browser load.
 beforeEach(() => {
   navigate('/media', { replace: true });
+  resetTagStore();
   session.status = 'loading';
 });
 
