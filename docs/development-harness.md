@@ -133,9 +133,11 @@ For a runtime check, copy `compose.yaml` to `compose.test.yaml` and use a separa
 docker compose -f compose.test.yaml -p lichtwerk-test --env-file .env.test up -d --pull missing
 ```
 
-## Docker Hub publishing
+## Container image publishing
 
-The Publish workflow publishes to `chr1st0ph3rgg/lichtwerk` after the API, frontend, and Docker checks pass (or an identical Git tree was already fully validated) on a push to `main` or a version tag such as `v0.1.0`. Maintain a GitHub Actions repository secret named `DOCKERHUB_TOKEN` with write access to that Docker Hub repository. A manual Publish run on `main` also validates and publishes, which allows bootstrapping after setting the secret. A manual CI run only validates.
+The Publish workflow publishes to `ghcr.io/lichtwerk-gallery/lichtwerk` after the API, frontend, and Docker checks pass (or an identical Git tree was already fully validated) on a push to `main` or a version tag such as `v0.1.0`. Transfer the repository to the `lichtwerk-gallery` organization before merging the registry migration. The GHCR build and manifest jobs use the automatically issued `GITHUB_TOKEN` with `packages: write`; no personal access token is required. After the first successful upload, set the package visibility to Public and confirm the linked repository has Actions access. A manual Publish run on `main` validates and publishes; a manual CI run only validates.
+
+During the transition, a separate mirror job copies the exact published GHCR manifest and both architectures to `docker.io/chr1st0ph3rgg/lichtwerk` by digest using Skopeo, without rebuilding. Keep the existing `DOCKERHUB_TOKEN` repository secret available to that job. Set the repository Actions variable `MIRROR_DOCKERHUB` to `false` when the transition is complete, then remove the obsolete secret. Existing Docker Hub tags remain available. Existing Compose users can change only `x-app.image` to the new GHCR reference once it is public.
 
 The workflow publishes both Linux AMD64 and ARM64 in one image reference. A successful `main` run updates `latest` and publishes a commit SHA tag. Version tags publish the version without the leading `v`. Pull request workflows run the checks with local build output.
 
