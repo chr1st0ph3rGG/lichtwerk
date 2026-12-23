@@ -3,6 +3,7 @@
   import { Check, Grid2X2, Image, Moon, Sun, Trash2, X } from 'lucide-svelte';
   import { api } from './api.svelte.js';
   import { text } from './i18n.js';
+  import PerformanceDiagnostics from './PerformanceDiagnostics.svelte';
   import { ACCENTS, MODES, saveTheme, storedTheme } from './theme.js';
 
   let { onclose } = $props();
@@ -189,6 +190,7 @@
         </div>
       </section>
     </div>
+    <PerformanceDiagnostics />
     <section class="preview-section" aria-labelledby="preview-settings-title">
       <h3 id="preview-settings-title">{text.previewSettings}</h3>
       {#if previews}

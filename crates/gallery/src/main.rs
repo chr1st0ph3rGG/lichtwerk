@@ -3,6 +3,7 @@ mod catalog;
 mod filename;
 mod http;
 mod media;
+mod performance;
 mod scan;
 mod tag_media;
 

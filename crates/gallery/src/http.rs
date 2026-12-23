@@ -175,6 +175,7 @@ pub(crate) fn router(state: State) -> Router {
         .route("/{target}/{id}/label", get(labels).post(label))
         .route("/preview/{id}/{version}/{variant}", get(preview))
         .route("/original/{id}", get(original))
+        .route_layer(middleware::from_fn(crate::performance::measure))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::authenticate,

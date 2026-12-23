@@ -84,6 +84,36 @@ async fn same_named_albums_keep_separate_memberships(db: PgPool) -> Result<()> {
 }
 
 #[sqlx::test]
+async fn catalog_timings_are_returned_only_for_authenticated_list_requests(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    for path in [
+        "/api/albums",
+        "/api/tags?scope=person",
+        "/api/sites",
+        "/api/media",
+    ] {
+        let response = g
+            .request(
+                Request::get(path)
+                    .header("cookie", &g.cookie)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), 200);
+        let timings = response.headers()["server-timing"].to_str()?;
+        for key in ["server;dur=", "pool;dur=", "db;dur="] {
+            assert!(timings.contains(key), "{path}: {timings}");
+        }
+    }
+    let response = g
+        .request(Request::get("/api/albums").body(Body::empty())?)
+        .await?;
+    assert_eq!(response.status(), 401);
+    assert!(!response.headers().contains_key("server-timing"));
+    Ok(())
+}
+
+#[sqlx::test]
 async fn album_cursor_follows_numeric_order(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     let path = format!("/api/media?album={}&limit=1", g.album().await?);
