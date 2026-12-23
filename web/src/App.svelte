@@ -36,7 +36,6 @@
   import IconCount from './IconCount.svelte';
   import BulkTagEditor from './BulkTagEditor.svelte';
   import LabelEditor from './LabelEditor.svelte';
-  import AssignThumbnail from './AssignThumbnail.svelte';
   import MediaViewer from './MediaViewer.svelte';
   import SettingsModal from './SettingsModal.svelte';
   import RebuildCatalogDialog from './RebuildCatalogDialog.svelte';
@@ -78,19 +77,14 @@
   let scanRevision = $state(0);
   let reordering = $state(false);
   let moving = $state(false);
-  let bulkEditorIds = $state(null);
   let bulkMessage = $state('');
   let filters = $state(false);
   let filterSearch = $state('');
   let options = $state(blankOptions);
   let filterOptions = $state(null);
   let error = $state('');
-  let selected = $state(null);
-  let dialog = $state();
-  let thumbnailAsset = $state(null);
+  let overlay = $state(null);
   let mobileMenu = $state(false);
-  let settingsOpen = $state(false);
-  let rebuildOpen = $state(false);
   const selection = createSelection();
   const selecting = $derived(selection.active);
   const selectedIds = $derived(selection.ids);
@@ -107,9 +101,7 @@
         resetPeopleDirectory();
         resetProfileView();
         selection.stop();
-        selected = null;
-        thumbnailAsset = null;
-        bulkEditorIds = null;
+        overlay = null;
       }
       refreshOptions().catch((cause) => setError(cause.message));
       if (previous.setup_complete && isGallery && !selecting && !pending && !missing) gallery.load(false);
@@ -134,7 +126,7 @@
   const isGallery = $derived(gallery.visible);
   const viewerItems = $derived(gallery.viewerItems);
   const mediaIndex = $derived(
-    selected?.target === 'asset' ? viewerItems.findIndex((item) => item.id === selected.id) : -1
+    overlay?.type === 'asset' ? viewerItems.findIndex((item) => item.id === overlay.item.id) : -1
   );
   const parentLabel = $derived(
     route.album !== null && route.person !== null
@@ -215,9 +207,7 @@
     try {
       await api('/logout', { body: {} });
       session.status = 'signed-out';
-      selected = null;
-      thumbnailAsset = null;
-      rebuildOpen = false;
+      overlay = null;
       selection.stop();
     } catch (cause) {
       error = cause.message;
@@ -241,10 +231,7 @@
     bulkMessage = '';
     reordering = false;
     filterSearch = '';
-    bulkEditorIds = null;
-    selected = null;
-    thumbnailAsset = null;
-    rebuildOpen = false;
+    overlay = null;
   });
 
   $effect(() => {
@@ -317,12 +304,12 @@
   }
 
   function selectionKeys(event) {
-    if (!bulkEditorIds && !selected && !thumbnailAsset && !loading) selection.handleKey(event, items);
+    if (!overlay && !loading) selection.handleKey(event, items);
   }
 
   async function bulkApplied(changed) {
     bulkMessage = countLabel(text.bulkChanged, changed);
-    bulkEditorIds = null;
+    overlay = null;
     selection.clear();
     coverRevision += 1;
     await gallery.load(false);
@@ -351,32 +338,29 @@
       );
       window.scrollTo(0, 0);
     } else {
-      show({ ...(item.video ?? item), target: 'asset' });
+      showAsset(item.video ?? item);
     }
   }
 
-  async function show(item) {
-    selected = item;
-    if (item.target === 'asset') return;
-    await tick();
-    if (dialog && !dialog.open) dialog.showModal();
+  function showAsset(item) {
+    overlay = { type: 'asset', item: { ...item } };
+  }
+
+  function showEditor(type, item) {
+    overlay = { type, item };
   }
 
   async function stepMedia(direction) {
     if (mediaIndex < 0) return;
-    const current = selected;
+    const current = overlay;
     const index = mediaIndex + direction;
     if (index === viewerItems.length && next) {
       if (loading) return;
       await gallery.load(true);
-      if (selected !== current || thumbnailAsset) return;
+      if (overlay !== current) return;
     }
     const item = viewerItems[index];
-    if (item) show({ ...item, target: 'asset' });
-  }
-
-  function thumbnailSaved() {
-    coverRevision += 1;
+    if (item) showAsset(item.video ?? item);
   }
 
   function openTags(tag) {
@@ -438,6 +422,10 @@
       patch({ tags: [...route.tags, tag.id] });
     }
   }
+
+  function openModal(node) {
+    node.showModal();
+  }
 </script>
 
 <svelte:window onkeydown={selectionKeys} />
@@ -496,7 +484,7 @@
         title={text.settings}
         aria-label={text.openSettings}
         aria-haspopup="dialog"
-        onclick={() => (settingsOpen = true)}
+        onclick={() => (overlay = { type: 'settings' })}
       >
         <Settings size={18} />
       </button>
@@ -565,18 +553,22 @@
       </div>
       {#if activeTag}
         <div class="heading-actions">
-          {#if album}<button class="secondary" onclick={() => show({ ...album, target: 'album' })}>
+          {#if album}<button class="secondary" onclick={() => showEditor('album', album)}>
               <Tag size={17} />
               {text.assignments}
             </button>{/if}
-          <button class="secondary" onclick={() => show({ ...activeTag, target: 'tag' })}>
+          <button class="secondary" onclick={() => showEditor('tag', activeTag)}>
             <Settings2 size={17} />
             {text.editTag}
           </button>
         </div>
       {:else if page === 'import'}
         <div class="heading-actions">
-          <button class="secondary" onclick={() => (rebuildOpen = true)} disabled={monitor.busy || monitor.active}>
+          <button
+            class="secondary"
+            onclick={() => (overlay = { type: 'rebuild' })}
+            disabled={monitor.busy || monitor.active}
+          >
             <Database size={17} />
             {text.rebuildCatalog}
           </button>
@@ -720,7 +712,7 @@
             </button>
             <button
               class="primary"
-              onclick={() => (bulkEditorIds = [...selectedIds])}
+              onclick={() => (overlay = { type: 'bulk', ids: [...selectedIds] })}
               disabled={!selectedIds.size || loading}
             >
               {text.tagSelection}
@@ -821,38 +813,44 @@
     {/if}
   </main>
 
-  {#if bulkEditorIds}
-    <BulkTagEditor ids={bulkEditorIds} {options} onclose={() => (bulkEditorIds = null)} onapplied={bulkApplied} />
+  {#if overlay?.type === 'bulk'}
+    <BulkTagEditor ids={overlay.ids} {options} onclose={() => (overlay = null)} onapplied={bulkApplied} />
   {/if}
 
-  {#if selected?.target === 'asset'}
+  {#if overlay?.type === 'asset'}
     <MediaViewer
-      item={selected}
+      item={overlay.item}
       people={options.people}
       allTags={[...options.tags, ...options.albums]}
       onupdate={refreshOptions}
-      onclose={() => (selected = null)}
+      onclose={() => (overlay = null)}
       onstep={stepMedia}
       onopen={openDirectoryTag}
-      onthumbnail={(item) => (thumbnailAsset = item)}
+      onthumbnailsaved={() => (coverRevision += 1)}
       previous={mediaIndex > 0}
       next={mediaIndex >= 0 && (mediaIndex < viewerItems.length - 1 || !!next)}
     />
-  {:else if selected}
-    <dialog bind:this={dialog} onclose={() => (selected = null)} aria-labelledby="dialog-title">
+  {:else if overlay?.type === 'tag' || overlay?.type === 'album'}
+    <dialog use:openModal onclose={() => (overlay = null)} aria-labelledby="dialog-title">
       <div class="album-dialog">
         <div class="dialog-panel">
           <div class="dialog-heading">
-            <h2 id="dialog-title">{selected.name}</h2>
-            <button class="icon-button" aria-label={text.close} onclick={() => dialog.close()}><X size={20} /></button>
+            <h2 id="dialog-title">{overlay.item.name}</h2>
+            <button
+              class="icon-button"
+              aria-label={text.close}
+              onclick={(event) => event.currentTarget.closest('dialog').close()}
+            >
+              <X size={20} />
+            </button>
           </div>
-          {#key selected.target + selected.id}
-            {#if selected.target === 'tag'}
-              <TagEditor tag={selected} onupdate={updateTag} revision={coverRevision} />
+          {#key overlay.type + overlay.item.id}
+            {#if overlay.type === 'tag'}
+              <TagEditor tag={overlay.item} onupdate={updateTag} revision={coverRevision} />
             {:else}
               <LabelEditor
-                target={selected.target}
-                id={selected.id}
+                target={overlay.type}
+                id={overlay.item.id}
                 people={options.people}
                 allTags={[...options.tags, ...options.albums]}
                 onupdate={refreshOptions}
@@ -864,15 +862,12 @@
       </div>
     </dialog>
   {/if}
-  {#if thumbnailAsset}
-    <AssignThumbnail asset={thumbnailAsset} onclose={() => (thumbnailAsset = null)} onsaved={thumbnailSaved} />
+  {#if overlay?.type === 'settings'}
+    <SettingsModal onclose={() => (overlay = null)} />
   {/if}
-  {#if settingsOpen}
-    <SettingsModal onclose={() => (settingsOpen = false)} />
-  {/if}
-  {#if page === 'import' && rebuildOpen}
+  {#if page === 'import' && overlay?.type === 'rebuild'}
     <RebuildCatalogDialog
-      onclose={() => (rebuildOpen = false)}
+      onclose={() => (overlay = null)}
       onrebuild={monitor.rebuild}
       disabled={monitor.busy || monitor.active}
     />

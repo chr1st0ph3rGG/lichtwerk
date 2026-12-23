@@ -2,14 +2,16 @@
   import { onMount } from 'svelte';
   import { ChevronLeft, ChevronRight, Download, X } from 'lucide-svelte';
   import { text, mediaTitle } from './i18n.js';
+  import AssignThumbnail from './AssignThumbnail.svelte';
   import LabelEditor from './LabelEditor.svelte';
   import PhotoActions from './PhotoActions.svelte';
   import Preview from './Preview.svelte';
 
-  let { item, people, allTags, onupdate, onclose, onopen, onthumbnail, onstep, previous, next } = $props();
+  let { item, people, allTags, onupdate, onclose, onopen, onthumbnailsaved, onstep, previous, next } = $props();
   let dialog;
   let closeButton;
   let failedVideo = $state(null);
+  let thumbnailAsset = $state(null);
   let pointerOutside = false;
 
   onMount(() => {
@@ -85,7 +87,7 @@
           />
           {#if item.kind === 'video'}<p class="video-fallback">{text.videoUnsupported}</p>{/if}
         {/if}
-        {#if item.kind === 'image'}<PhotoActions onchoose={() => onthumbnail(item)} />{/if}
+        {#if item.kind === 'image'}<PhotoActions onchoose={() => (thumbnailAsset = item)} />{/if}
       {/key}
       {#if previous}
         <button class="icon-button viewer-previous" aria-label={text.previousMedia} onclick={() => step(-1)}>
@@ -120,3 +122,11 @@
     </button>
   </div>
 </dialog>
+
+{#if thumbnailAsset}
+  <AssignThumbnail
+    asset={thumbnailAsset}
+    onclose={() => (thumbnailAsset = null)}
+    onsaved={() => onthumbnailsaved?.()}
+  />
+{/if}
