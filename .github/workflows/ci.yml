@@ -40,9 +40,9 @@ jobs:
       - name: Look for a completed validation of this exact tree
         id: reuse
         env:
-          GH_TOKEN: ${{ inputs.reuse_verified_tree == true && github.event_name == 'push' && github.token || '' }}
+          GH_TOKEN: ${{ (github.event_name == 'merge_group' || (inputs.reuse_verified_tree == true && github.event_name == 'push')) && github.token || '' }}
           TREE: ${{ steps.tree.outputs.tree }}
-          REUSE: ${{ inputs.reuse_verified_tree == true && github.event_name == 'push' }}
+          REUSE: ${{ github.event_name == 'merge_group' || (inputs.reuse_verified_tree == true && github.event_name == 'push') }}
         run: python3 .github/scripts/reuse_ci.py
 
   test:
@@ -75,12 +75,27 @@ jobs:
       - run: cargo check --features postgres-tests --locked --workspace --all-targets
       - run: cargo clippy --features postgres-tests --locked --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@cargo-llvm-cov
-      - name: Install PostgreSQL and media tools
+      - name: Configure PostgreSQL package repository
+        timeout-minutes: 3
         run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-common
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-17 ffmpeg libvips-tools libheif-plugin-aomenc
+          sudo tee /etc/apt/apt.conf.d/99lichtwerk-ci >/dev/null <<'APT'
+          Acquire::Retries "2";
+          Acquire::http::Timeout "30";
+          Acquire::https::Timeout "30";
+          DPkg::Lock::Timeout "30";
+          APT
+          if [[ ! -x /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh ]]; then
+            sudo apt-get update
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y postgresql-common
+          fi
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+      - name: Install PostgreSQL and media tools
+        timeout-minutes: 5
+        run: |
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y postgresql-17 ffmpeg libvips-tools libheif-plugin-aomenc
+          "$PG_BIN/postgres" --version
+          ffmpeg -version
+          command -v vipsthumbnail
       - name: Run Rust tests and report coverage
         env:
           DATABASE_URL: postgres://postgres:test-only-password@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
