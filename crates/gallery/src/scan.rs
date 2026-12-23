@@ -567,6 +567,8 @@ pub(crate) struct FileEntry {
     pub(crate) bytes: i64,
     pub(crate) modified: i64,
     lua_tags: Option<Vec<Tag>>,
+    has_plugin_person: bool,
+    has_plugin_album: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -660,9 +662,7 @@ fn join_path(parent: &str, name: &str) -> String {
 async fn flush_batch(
     connection: &mut PgConnection,
     scan: i64,
-    path: &str,
-    mounted_roots: bool,
-    identity: &mut Option<(Option<i64>, Option<i64>)>,
+    directory: &mut DirectoryClassification,
     batch: &mut Batch,
     script: Option<&TagScripts>,
 ) -> Result<i64> {
@@ -677,34 +677,52 @@ async fn flush_batch(
             .collect()
     };
 
-    let mut has_new_files = false;
+    let folder = directory.folder.clone();
+    let mut new_paths = Vec::new();
+    let mut need_person = false;
+    let mut need_album = false;
+    let mut needs_links = false;
     for file in &mut batch.files {
         // A catalog entry at this path, even if unavailable, already owns
         // its assignments. Only a new path is eligible for Lua import.
         if existing.contains(&file.path) {
             continue;
         }
-        if let Some(script) = script {
-            file.lua_tags = Some(
-                script
-                    .tags(&file.path, &file.name, file.kind)
-                    .await
-                    .with_context(|| format!("Could not evaluate Lua tags for {}", file.path))?,
-            );
+        let tags = if let Some(script) = script {
+            script
+                .tags(&file.path, &file.name, file.kind)
+                .await
+                .with_context(|| format!("Could not evaluate Lua tags for {}", file.path))?
+        } else {
+            Vec::new()
+        };
+        file.has_plugin_person = tags.iter().any(|tag| tag.namespace == "person");
+        file.has_plugin_album = tags.iter().any(|tag| tag.namespace == "album");
+        if script.is_some() {
+            file.lua_tags = Some(tags);
         }
-        has_new_files |= file.lua_tags.as_ref().is_none_or(|tags| !tags.is_empty());
+        need_person |= !file.has_plugin_person && folder.person.is_some();
+        need_album |= !file.has_plugin_album && folder.album.is_some();
+        needs_links |= file.has_plugin_person || file.has_plugin_album;
+        new_paths.push(file.path.clone());
     }
-    batch
-        .files
-        .retain(|file| file.lua_tags.as_ref().is_none_or(|tags| !tags.is_empty()));
 
     if batch.files.is_empty() && batch.directories.is_empty() {
         return Ok(0);
     }
     let mut tx = connection.begin().await?;
-    if has_new_files && identity.is_none() {
-        *identity = Some(classify(&mut tx, path, mounted_roots).await?);
-    }
+    // Resolve folder identities only for namespaces that at least one media
+    // file in this batch needs to take from the built-in fallback.
+    let resolved_person = if need_person {
+        directory.ensure_person(&mut tx).await?
+    } else {
+        directory.person_cached()
+    };
+    let resolved_album = if need_album {
+        directory.ensure_album(&mut tx, resolved_person).await?
+    } else {
+        directory.album_cached()
+    };
     if !batch.directories.is_empty() {
         sqlx::query!(
             "INSERT INTO scan_dirs SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING",
@@ -715,10 +733,41 @@ async fn flush_batch(
         .await?;
     }
     if !batch.files.is_empty() {
-        let (person, album) = identity.unwrap_or((None, None));
-        media::reconcile_scan_batch(&mut tx, scan, person, album, &batch.files).await?;
+        let persons: Vec<i64> = batch
+            .files
+            .iter()
+            .map(|file| {
+                if !existing.contains(&file.path)
+                    && folder.person.is_some()
+                    && !file.has_plugin_person
+                {
+                    resolved_person.unwrap_or(0)
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let albums: Vec<i64> = batch
+            .files
+            .iter()
+            .map(|file| {
+                if !existing.contains(&file.path)
+                    && folder.album.is_some()
+                    && !file.has_plugin_album
+                {
+                    resolved_album.unwrap_or(0)
+                } else {
+                    0
+                }
+            })
+            .collect();
+        media::reconcile_scan_batch(&mut tx, scan, &persons, &albums, &batch.files).await?;
+        let has_new_files = !new_paths.is_empty();
         if has_new_files && script.is_some() {
             apply_lua_tags(&mut tx, scan, &batch.files).await?;
+        }
+        if needs_links {
+            link_scan_assignments(&mut tx, &new_paths).await?;
         }
     }
     tx.commit().await?;
@@ -754,7 +803,7 @@ async fn visit(
         }
     };
     let mut batch = Batch::new();
-    let mut identity: Option<(Option<i64>, Option<i64>)> = None;
+    let mut directory = DirectoryClassification::new(path, mounted_roots);
     let mut count = 0i64;
 
     loop {
@@ -825,32 +874,16 @@ async fn visit(
                 bytes: i64::try_from(metadata.len())?,
                 modified: i64::try_from(nanos)?,
                 lua_tags: None,
+                has_plugin_person: false,
+                has_plugin_album: false,
             });
         }
         if batch.full() {
-            count += flush_batch(
-                connection,
-                id,
-                path,
-                mounted_roots,
-                &mut identity,
-                &mut batch,
-                script,
-            )
-            .await?;
+            count += flush_batch(connection, id, &mut directory, &mut batch, script).await?;
             batch.clear();
         }
     }
-    count += flush_batch(
-        connection,
-        id,
-        path,
-        mounted_roots,
-        &mut identity,
-        &mut batch,
-        script,
-    )
-    .await?;
+    count += flush_batch(connection, id, &mut directory, &mut batch, script).await?;
     sqlx::query!(
         "WITH removed AS (DELETE FROM scan_dirs WHERE scan_id=$1 AND path=$2 RETURNING scan_id)
          UPDATE scans SET files=files+$3,directories=directories+1 WHERE id IN (SELECT scan_id FROM removed)",
@@ -863,74 +896,230 @@ async fn visit(
     Ok(())
 }
 
-async fn classify(
-    connection: &mut PgConnection,
-    path: &str,
-    mounted_roots: bool,
-) -> Result<(Option<i64>, Option<i64>)> {
-    let relative = if mounted_roots {
-        path.split_once('/').map_or("", |(_, relative)| relative)
-    } else {
-        path
-    };
-    if relative.is_empty() {
-        return Ok((None, None));
+// Folder-derived classification identity for a directory. The database tags
+// are resolved lazily and cached within that directory's scan context.
+#[derive(Clone)]
+struct FolderPerson {
+    name: String,
+    key: String,
+}
+
+#[derive(Clone)]
+struct FolderAlbum {
+    name: String,
+    path: String,
+}
+
+#[derive(Clone)]
+struct Folder {
+    person: Option<FolderPerson>,
+    album: Option<FolderAlbum>,
+}
+
+impl Folder {
+    fn from_path(path: &str, mounted_roots: bool) -> Self {
+        let relative = if mounted_roots {
+            path.split_once('/').map_or("", |(_, relative)| relative)
+        } else {
+            path
+        };
+        if relative.is_empty() {
+            return Self {
+                person: None,
+                album: None,
+            };
+        }
+        let mut names = relative.split('/');
+        let Some(person) = names.next().filter(|name| !name.is_empty()) else {
+            return Self {
+                person: None,
+                album: None,
+            };
+        };
+        let key = format!("name:{}", person.to_lowercase());
+        let album = names.next().filter(|name| !name.is_empty()).map(|album| {
+            let path = if mounted_roots {
+                let mount = path.split_once('/').map_or("", |(mount, _)| mount);
+                format!("{mount}/{person}/{album}")
+            } else {
+                format!("{person}/{album}")
+            };
+            FolderAlbum {
+                name: album.to_owned(),
+                path,
+            }
+        });
+        Self {
+            person: Some(FolderPerson {
+                name: person.to_owned(),
+                key,
+            }),
+            album,
+        }
     }
-    let mut names = relative.split('/');
-    let person = names.next().context("Person directory is missing")?;
+}
+
+struct DirectoryClassification {
+    folder: Folder,
+    person: Option<Option<i64>>,
+    album: Option<Option<i64>>,
+    album_linked: Option<i64>,
+}
+
+impl DirectoryClassification {
+    fn new(path: &str, mounted_roots: bool) -> Self {
+        let folder = Folder::from_path(path, mounted_roots);
+        Self {
+            person: folder.person.is_none().then_some(None),
+            album: folder.album.is_none().then_some(None),
+            album_linked: None,
+            folder,
+        }
+    }
+
+    fn person_cached(&self) -> Option<i64> {
+        self.person.flatten()
+    }
+
+    fn album_cached(&self) -> Option<i64> {
+        self.album.flatten()
+    }
+
+    async fn ensure_person(&mut self, connection: &mut PgConnection) -> sqlx::Result<Option<i64>> {
+        if let Some(id) = self.person {
+            return Ok(id);
+        }
+        let Some(folder) = self.folder.person.clone() else {
+            self.person = Some(None);
+            return Ok(None);
+        };
+        let id = resolve_person(connection, &folder).await?;
+        self.person = Some(Some(id));
+        Ok(Some(id))
+    }
+
+    async fn ensure_album(
+        &mut self,
+        connection: &mut PgConnection,
+        person: Option<i64>,
+    ) -> sqlx::Result<Option<i64>> {
+        let id = match self.album {
+            Some(id) => id,
+            None => {
+                let Some(folder) = self.folder.album.clone() else {
+                    self.album = Some(None);
+                    return Ok(None);
+                };
+                let id = resolve_album(connection, &folder, person).await?;
+                self.album = Some(Some(id));
+                Some(id)
+            }
+        };
+        if let (Some(album), Some(person)) = (id, person)
+            && self.album_linked != Some(person)
+        {
+            link_album_person(connection, album, person).await?;
+            self.album_linked = Some(person);
+        }
+        Ok(id)
+    }
+}
+
+async fn resolve_person(connection: &mut PgConnection, person: &FolderPerson) -> sqlx::Result<i64> {
     // Lowercase tag keys merge folders such as "Anna" and "anna" into one
     // person. source_key keeps that folder identity when the display name is
     // renamed later, so a scan resolves the renamed tag again.
-    let key = format!("name:{}", person.to_lowercase());
-    let existing: Option<i64> = sqlx::query_scalar!(
+    let existing: Option<i64> = sqlx::query_scalar(
         "SELECT id FROM tags
          WHERE namespace='person' AND (source_key=$1 OR tag_key=$1)
          ORDER BY (source_key=$1) DESC, id LIMIT 1",
-        key.as_str()
     )
+    .bind(&person.key)
     .fetch_optional(&mut *connection)
     .await?;
-    let person_id = if let Some(id) = existing {
-        sqlx::query_scalar!(
+    if let Some(id) = existing {
+        sqlx::query_scalar(
             "UPDATE tags SET source_key=COALESCE(source_key,$2) WHERE id=$1 RETURNING id",
-            id,
-            key.as_str()
         )
+        .bind(id)
+        .bind(&person.key)
         .fetch_one(&mut *connection)
-        .await?
+        .await
     } else {
-        sqlx::query_scalar!(
+        sqlx::query_scalar(
             "INSERT INTO tags(namespace,name,tag_key,source_key) VALUES('person',$1,$2,$2)
              ON CONFLICT(namespace,tag_key) DO UPDATE
                SET source_key=COALESCE(tags.source_key,EXCLUDED.source_key)
              RETURNING id",
-            person,
-            key.as_str()
         )
+        .bind(&person.name)
+        .bind(&person.key)
         .fetch_one(&mut *connection)
-        .await?
-    };
-    let Some(album) = names.next() else {
-        return Ok((Some(person_id), None));
-    };
-    let album_end = path.len() - relative.len() + person.len() + 1 + album.len();
-    let album_id = sqlx::query_scalar!(
-        "INSERT INTO tags(namespace,tag_key,source_path,name,source_person_id) VALUES('album','path:'||$1,$1,$2,$3)
-         ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key RETURNING id",
-        &path[..album_end],
-        album,
-        person_id
+        .await
+    }
+}
+
+async fn resolve_album(
+    connection: &mut PgConnection,
+    album: &FolderAlbum,
+    person: Option<i64>,
+) -> sqlx::Result<i64> {
+    let key = format!("path:{}", album.path);
+    sqlx::query_scalar(
+        "INSERT INTO tags(namespace,tag_key,source_path,name,source_person_id)
+         VALUES('album',$1,$2,$3,$4)
+         ON CONFLICT(namespace,tag_key) DO UPDATE SET tag_key=excluded.tag_key
+         RETURNING id",
     )
+    .bind(&key)
+    .bind(&album.path)
+    .bind(&album.name)
+    .bind(person)
     .fetch_one(&mut *connection)
-    .await?;
-    sqlx::query!(
-        "INSERT INTO tag_links(owner_tag_id,tag_id,imported) VALUES($1,$2,true) ON CONFLICT DO NOTHING",
-        album_id,
-        person_id
+    .await
+}
+
+async fn link_album_person(
+    connection: &mut PgConnection,
+    album: i64,
+    person: i64,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO tag_links(owner_tag_id,tag_id,imported) VALUES($1,$2,true)
+         ON CONFLICT DO NOTHING",
     )
-    .execute(connection)
+    .bind(album)
+    .bind(person)
+    .execute(&mut *connection)
     .await?;
-    Ok((Some(person_id), Some(album_id)))
+    Ok(())
+}
+
+// Link every resolved album to every resolved person for newly imported media,
+// including plugin and folder-derived combinations. Existing manual links keep
+// their imported flag.
+async fn link_scan_assignments(
+    connection: &mut PgConnection,
+    paths: &[String],
+) -> sqlx::Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO tag_links(owner_tag_id,tag_id,imported)
+         SELECT DISTINCT album.tag_id,person.tag_id,true
+         FROM media m
+         JOIN media_tags album ON album.media_id=m.id
+         JOIN tags a ON a.id=album.tag_id AND a.namespace='album'
+         JOIN media_tags person ON person.media_id=m.id
+         JOIN tags p ON p.id=person.tag_id AND p.namespace='person'
+         WHERE m.path=ANY($1)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(paths)
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
 }
 
 async fn apply_lua_tags(
@@ -954,6 +1143,9 @@ async fn apply_lua_tags(
             })
         })
         .collect();
+    if assignments.is_empty() {
+        return Ok(());
+    }
     sqlx::query!(
         "WITH input AS (
            SELECT * FROM jsonb_to_recordset($1::jsonb) AS a(path text,namespace text,name text,key text,image text,description text,plugin_priority integer)
@@ -1038,7 +1230,30 @@ pub async fn status(state: &State) -> Result<serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MediaKind, default_excludes, is_excluded, kind};
+    use super::{Folder, MediaKind, default_excludes, is_excluded, kind};
+
+    #[test]
+    fn resolves_folder_identity_for_people_albums_nested_directories_and_mounts() {
+        let root = Folder::from_path("", false);
+        assert!(root.person.is_none() && root.album.is_none());
+
+        let person = Folder::from_path("Ada", false);
+        assert_eq!(person.person.expect("person").key, "name:ada");
+        assert!(person.album.is_none());
+
+        let album = Folder::from_path("Ada/Trip/Extras", false);
+        assert_eq!(album.person.expect("person").name, "Ada");
+        let album = album.album.expect("album");
+        assert_eq!(album.name, "Trip");
+        assert_eq!(album.path, "Ada/Trip");
+
+        let mounted = Folder::from_path("m1/Ada/Trip/Extras", true);
+        assert_eq!(mounted.person.expect("person").name, "Ada");
+        assert_eq!(mounted.album.expect("album").path, "m1/Ada/Trip");
+
+        let mount_root = Folder::from_path("m1", true);
+        assert!(mount_root.person.is_none() && mount_root.album.is_none());
+    }
 
     #[test]
     fn classifies_supported_extensions_case_insensitively() {
