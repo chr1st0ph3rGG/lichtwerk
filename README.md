@@ -17,7 +17,7 @@ Lichtwerk is a self-hosted gallery for photos and videos in an existing media li
 
 ## Deploy with Docker Compose
 
-Compose pulls `ghcr.io/lichtwerk-gallery/lichtwerk:latest` for the web service, indexer, and preview worker. The image is published for Linux AMD64 and ARM64. [GitHub Container Registry](https://github.com/lichtwerk-gallery/lichtwerk/pkgs/container/lichtwerk). The old [Docker Hub repository](https://hub.docker.com/r/chr1st0ph3rgg/lichtwerk) is temporarily mirrored for existing installations.
+Compose pulls `ghcr.io/lichtwerk-gallery/lichtwerk:latest` for the web service, indexer, and preview worker. The image is published for Linux AMD64 and ARM64. [GitHub Container Registry](https://github.com/lichtwerk-gallery/lichtwerk/pkgs/container/lichtwerk).
 
 1. Download [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example) into the same directory on the Docker host.
 2. Copy `.env.example` to `.env` and set `GALLERY_DB_PASSWORD`. Set `GALLERY_ADMIN_PASSWORD` if you want a login. Leave it empty for direct access on your private network. Use `.env` for application settings and credentials. Configure Docker images, ports, users, and host paths in `compose.yaml`.
@@ -74,7 +74,7 @@ docker compose up -d
 
 If your Compose file still bind-mounts the preview cache, copy the `x-cache` and top-level `volumes` sections from the current example to switch to the Docker-managed cache. Lichtwerk regenerates previews as needed. If jobs already failed, use **Import → Preview failures → Retry** once after recreating the containers.
 
-If your existing Compose file uses `chr1st0ph3rgg/lichtwerk:latest`, change only `x-app.image` to `ghcr.io/lichtwerk-gallery/lichtwerk:latest` after the new package is public. Keep your database and media bind mounts, environment file, and Compose project name unchanged. Set `x-app.image` in `compose.yaml` to an exact version or digest to control which image Compose pulls. GitHub Actions publishes `latest` after CI passes on `main`. Version tags such as `v0.1.0` publish images tagged `0.1.0`.
+Docker Hub images are no longer updated. If your existing Compose file still uses `chr1st0ph3rgg/lichtwerk:latest`, change only `x-app.image` to `ghcr.io/lichtwerk-gallery/lichtwerk:latest`. Keep your database and media bind mounts, environment file, and Compose project name unchanged. Set `x-app.image` in `compose.yaml` to an exact version or digest to control which image Compose pulls. GitHub Actions publishes `latest` after CI passes on `main`. Version tags such as `v0.1.0` publish images tagged `0.1.0`.
 
 ## Organize your library
 
