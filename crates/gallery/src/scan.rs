@@ -33,6 +33,17 @@ const SCAN_LOCK: i64 = 709_470_041;
 const BATCH: usize = 256;
 const MAX_SCAN_FAILURES: i32 = 3;
 const DEFAULT_EXCLUDES: &[&str] = &["lost+found", "@eaDir"];
+const CATALOG_TABLES: &[&str] = &[
+    "media",
+    "tags",
+    "media_tags",
+    "tag_links",
+    "tag_covers",
+    "previews",
+    "cached_previews",
+    "scan_lua_covers",
+    "scan_lua_descriptions",
+];
 
 pub(crate) fn default_excludes() -> Vec<String> {
     DEFAULT_EXCLUDES
@@ -169,6 +180,9 @@ pub(crate) async fn tick(state: &State) -> Result<()> {
             )
             .execute(&mut connection)
             .await?;
+            if let Err(cleanup) = drop_rebuild_schemas(&mut connection, None).await {
+                tracing::warn!(%cleanup, "Could not drop rebuild catalog schemas");
+            }
         }
     }
     Ok(())
@@ -223,38 +237,178 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
         "Scan plugins changed during an interrupted scan. Start a new scan."
     );
     if pinned.rebuild {
-        // Keep the previous catalog visible until the rebuild publishes.
-        // Interrupted rebuilds roll back the catalog and all directory progress.
-        let mut tx = connection.begin().await?;
-        reset_catalog(&mut tx).await?;
-        scan_catalog(state, &mut tx, id, &mounts, &scripts, true).await?;
-        tx.commit().await?;
+        // Scan into a staging catalog so the previous catalog stays writable
+        // while a rebuild runs, then swap both catalogs atomically at publish.
+        let schema = prepare_rebuild(connection, id).await?;
+        scan_catalog(state, connection, id, &mounts, &scripts, Some(&schema)).await?;
     } else {
-        scan_catalog(state, connection, id, &mounts, &scripts, false).await?;
+        scan_catalog(state, connection, id, &mounts, &scripts, None).await?;
     }
     Ok(())
 }
 
-async fn reset_catalog(connection: &mut PgConnection) -> sqlx::Result<()> {
-    // Exclude catalog writes while readers continue to see the old catalog.
-    sqlx::query!(
-        "LOCK TABLE media, tags, media_tags, tag_links, tag_covers, previews, cached_previews
-         IN EXCLUSIVE MODE"
+fn quote_identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn catalog_table(schema: &str, table: &str) -> String {
+    format!("{}.{}", quote_identifier(schema), quote_identifier(table))
+}
+
+async fn drop_rebuild_schemas(
+    connection: &mut PgConnection,
+    keep: Option<&str>,
+) -> sqlx::Result<()> {
+    let schemas: Vec<String> = sqlx::query_scalar(
+        "SELECT nspname FROM pg_namespace
+         WHERE nspname ~ '^rebuild_catalog_(old_)?[0-9]+$' ORDER BY nspname",
     )
-    .execute(&mut *connection)
+    .fetch_all(&mut *connection)
     .await?;
-    sqlx::query!(
-        "INSERT INTO retired_previews (media_id,version,variant,file_suffix)
-         SELECT media_id,version,variant,file_suffix FROM cached_previews
-         ON CONFLICT DO NOTHING"
-    )
-    .execute(&mut *connection)
-    .await?;
-    sqlx::query!("DELETE FROM media")
+    for schema in schemas {
+        if keep == Some(schema.as_str()) {
+            continue;
+        }
+        sqlx::query(&format!(
+            "DROP SCHEMA IF EXISTS {} CASCADE",
+            quote_identifier(&schema)
+        ))
         .execute(&mut *connection)
         .await?;
-    sqlx::query!("DELETE FROM tags").execute(connection).await?;
-    // Keep the identity sequences so old preview URLs cannot resolve to new files.
+    }
+    Ok(())
+}
+
+async fn prepare_rebuild(connection: &mut PgConnection, scan: i64) -> sqlx::Result<String> {
+    let schema = format!("rebuild_catalog_{scan}");
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1)")
+            .bind(&schema)
+            .fetch_one(&mut *connection)
+            .await?;
+    if !exists {
+        let table_names: Vec<String> = CATALOG_TABLES
+            .iter()
+            .map(|table| (*table).to_owned())
+            .collect();
+        let mut transaction = connection.begin().await?;
+        sqlx::query(&format!("CREATE SCHEMA {}", quote_identifier(&schema)))
+            .execute(&mut *transaction)
+            .await?;
+        for table in CATALOG_TABLES {
+            sqlx::query(&format!(
+                "CREATE TABLE {} (LIKE public.{} INCLUDING ALL)",
+                catalog_table(&schema, table),
+                quote_identifier(table)
+            ))
+            .execute(&mut *transaction)
+            .await?;
+        }
+        // LIKE copies checks, indexes, and defaults but not foreign keys.
+        // Read their definitions with an empty search_path so every reference
+        // is schema-qualified, then point references at the staging tables.
+        sqlx::query("SET LOCAL search_path = ''")
+            .execute(&mut *transaction)
+            .await?;
+        let constraints: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT c.relname, con.conname, pg_get_constraintdef(con.oid)
+             FROM pg_constraint con
+             JOIN pg_class c ON c.oid = con.conrelid
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'public' AND con.contype = 'f'
+               AND c.relname = ANY($1)
+             ORDER BY c.relname, con.conname",
+        )
+        .bind(&table_names)
+        .fetch_all(&mut *transaction)
+        .await?;
+        for (table, name, mut definition) in constraints {
+            for cloned in CATALOG_TABLES {
+                definition = definition.replace(
+                    &format!("REFERENCES public.{cloned}"),
+                    &format!("REFERENCES {}.{cloned}", schema),
+                );
+            }
+            sqlx::query(&format!(
+                "ALTER TABLE {} ADD CONSTRAINT {} {}",
+                catalog_table(&schema, &table),
+                quote_identifier(&name),
+                definition
+            ))
+            .execute(&mut *transaction)
+            .await?;
+        }
+        // Keep IDs ahead of the visible catalog so old preview URLs and cache
+        // entries cannot resolve to new files after the swap.
+        for table in ["media", "tags"] {
+            let sequence = format!("{schema}.{table}_id_seq");
+            let _: i64 = sqlx::query_scalar(&format!(
+                "SELECT setval($1::regclass,
+                    COALESCE((SELECT last_value + CASE WHEN is_called THEN 1 ELSE 0 END
+                              FROM public.{table}_id_seq), 1), false)"
+            ))
+            .bind(sequence)
+            .fetch_one(&mut *transaction)
+            .await?;
+        }
+        transaction.commit().await?;
+    }
+    sqlx::query(&format!(
+        "SET search_path TO {}, public",
+        quote_identifier(&schema)
+    ))
+    .execute(&mut *connection)
+    .await?;
+    drop_rebuild_schemas(connection, Some(&schema)).await?;
+    Ok(schema)
+}
+
+async fn publish_rebuild_catalog(
+    connection: &mut PgConnection,
+    scan: i64,
+    schema: &str,
+) -> sqlx::Result<()> {
+    let old_schema = format!("rebuild_catalog_old_{scan}");
+    sqlx::query(&format!("CREATE SCHEMA {}", quote_identifier(&old_schema)))
+        .execute(&mut *connection)
+        .await?;
+    let mut locked = Vec::with_capacity(CATALOG_TABLES.len() * 2);
+    for table in CATALOG_TABLES {
+        locked.push(catalog_table("public", table));
+        locked.push(catalog_table(schema, table));
+    }
+    sqlx::query(&format!(
+        "LOCK TABLE {} IN ACCESS EXCLUSIVE MODE",
+        locked.join(", ")
+    ))
+    .execute(&mut *connection)
+    .await?;
+    // Retirement runs under the same lock so previews written during the scan
+    // are scheduled for deletion with the rest of the old cache rows.
+    sqlx::query(
+        "INSERT INTO public.retired_previews (media_id,version,variant,file_suffix)
+         SELECT media_id,version,variant,file_suffix FROM public.cached_previews
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(&mut *connection)
+    .await?;
+    for table in CATALOG_TABLES {
+        sqlx::query(&format!(
+            "ALTER TABLE {} SET SCHEMA {}",
+            catalog_table("public", table),
+            quote_identifier(&old_schema)
+        ))
+        .execute(&mut *connection)
+        .await?;
+    }
+    for table in CATALOG_TABLES {
+        sqlx::query(&format!(
+            "ALTER TABLE {} SET SCHEMA public",
+            catalog_table(schema, table)
+        ))
+        .execute(&mut *connection)
+        .await?;
+    }
     Ok(())
 }
 
@@ -264,7 +418,7 @@ async fn scan_catalog(
     id: i64,
     mounts: &Mounts,
     scripts: &TagScripts,
-    rebuild: bool,
+    staging: Option<&str>,
 ) -> Result<()> {
     let mounted_roots = !mounts.contains_key("");
     let script = scripts.active().then_some(scripts);
@@ -292,7 +446,7 @@ async fn scan_catalog(
             .await
             .with_context(|| format!("Could not finish scanning directory {path}"))?;
     }
-    if rebuild
+    if staging.is_some()
         && let Some(skipped) = sqlx::query!(
             "SELECT path,error FROM scan_skips WHERE scan_id=$1 ORDER BY path LIMIT 1",
             id
@@ -342,7 +496,15 @@ async fn scan_catalog(
     .bind(mounts_json)
     .execute(&mut *tx)
     .await?;
+    if let Some(schema) = staging {
+        publish_rebuild_catalog(&mut tx, id, schema).await?;
+    }
     tx.commit().await?;
+    if staging.is_some()
+        && let Err(error) = drop_rebuild_schemas(connection, None).await
+    {
+        tracing::warn!(%error, "Could not drop rebuild catalog schemas");
+    }
     Ok(())
 }
 
