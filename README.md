@@ -132,7 +132,7 @@ The historical baseline below used two million entries, 400 people, and 8,000 al
 
 | Path | Responsibility |
 | --- | --- |
-| `crates/gallery/src/catalog.rs` | Queries, filters, and assignments |
+| `crates/gallery/src/catalog/` | Queries, filters, and assignments |
 | `crates/gallery/src/scan.rs` | Media scans, recovery, and file reconciliation |
 | `crates/gallery/src/media.rs` | Preview jobs, FFmpeg, libvips, and cache |
 | `crates/gallery/src/http.rs` | Authentication, HTTP API, and original-file streaming |
