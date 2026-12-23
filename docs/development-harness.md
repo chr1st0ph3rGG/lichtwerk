@@ -140,6 +140,25 @@ The Publish workflow publishes to `ghcr.io/lichtwerk-gallery/lichtwerk` after th
 
 The workflow publishes both Linux AMD64 and ARM64 in one image reference. A successful `main` run updates `latest` and publishes a commit SHA tag. Version tags publish the version without the leading `v`. Pull request workflows run the checks with local build output.
 
+## Experimental catalog v2 contract
+
+The [candidate schema](catalog-v2.md) is not applied by the application. CI
+runs its isolated SQL contract against the existing PostgreSQL 17 service.
+To run that contract and the optional large query-plan fixture locally, point
+`DATABASE_URL` at a disposable PostgreSQL 17 database:
+
+```bash
+psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f tests/catalog-v2.sql
+psql -X -v ON_ERROR_STOP=1 -v media_rows=2000000 "$DATABASE_URL" -f tests/catalog-v2-scale.sql
+```
+
+The contract checks optional sites, same-name scoped albums, cross-scope
+constraints, independent label assignments, repeat import, cover isolation,
+tag intersection and bounded page queries. Both scripts roll back their
+isolated schema. The scale fixture prints query plans and timings and is
+deliberately not part of routine CI. Results describe the candidate SQL
+only, not the current HTTP endpoints.
+
 ## Catalog performance diagnostics
 
 Open Settings > Performance diagnostics after opening a slow library page. The latest requests in that browser session show browser and server duration, the wait for a PostgreSQL connection, and the main page query duration. Run checks loads the normal first pages of Albums, People, Sites, and Media sequentially without requesting thumbnails. Sort and pagination mode are shown; search terms, media names, raw SQL, and IDs are not retained. The server duration includes additional catalog queries and response construction, while the database and pool columns cover the main list query. All data is read-only and the history is bounded in browser memory.
