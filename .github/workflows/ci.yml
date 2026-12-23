@@ -173,9 +173,18 @@ jobs:
           cache-from: type=gha,scope=lichtwerk-amd64
           cache-to: type=gha,scope=lichtwerk-amd64,mode=max
 
+  tree:
+    name: Verified tree ${{ needs.inspect.outputs.tree }}
+    needs: [inspect, test, frontend, docker]
+    if: needs.inspect.outputs.reused != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "All checks passed for this exact Git tree."
+
   passed:
     name: CI passed
-    needs: [inspect, test, frontend, docker]
+    needs: [inspect, test, frontend, docker, tree]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -187,20 +196,12 @@ jobs:
           TEST: ${{ needs.test.result }}
           FRONTEND: ${{ needs.frontend.result }}
           DOCKER: ${{ needs.docker.result }}
+          TREE: ${{ needs.tree.result }}
         run: |
           set -eu
           [[ "$INSPECT" == success ]]
           if [[ "$REUSED" == true ]]; then
-            [[ "$TEST" == skipped && "$FRONTEND" == skipped && "$DOCKER" == skipped ]]
+            [[ "$TEST" == skipped && "$FRONTEND" == skipped && "$DOCKER" == skipped && "$TREE" == skipped ]]
           else
-            [[ "$TEST" == success && "$FRONTEND" == success && "$DOCKER" == success ]]
+            [[ "$TEST" == success && "$FRONTEND" == success && "$DOCKER" == success && "$TREE" == success ]]
           fi
-
-  tree:
-    name: Verified tree ${{ needs.inspect.outputs.tree }}
-    needs: [inspect, passed]
-    if: needs.inspect.outputs.reused != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - run: echo "All checks passed for this exact Git tree."

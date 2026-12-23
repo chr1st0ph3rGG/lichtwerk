@@ -52,7 +52,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
         run: |
           if [[ "${OWNER,,}" != lichtwerk-gallery ]]; then
-            echo "::error::Transfer Lichtwerk to the lichtwerk-gallery organization before publishing."
+            echo "::error::Only the lichtwerk-gallery organization can publish Lichtwerk images."
             exit 1
           fi
       - uses: docker/login-action@v3
@@ -112,9 +112,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    outputs:
-      digest: ${{ steps.manifest.outputs.digest }}
-      tags: ${{ steps.image.outputs.tags }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -141,7 +138,6 @@ jobs:
             type=sha,format=long,enable={{is_default_branch}}
             type=semver,pattern={{version}}
       - name: Publish multi-platform manifest
-        id: manifest
         shell: bash
         env:
           IMAGE: ${{ env.GHCR_IMAGE }}
@@ -170,51 +166,4 @@ jobs:
           docker buildx imagetools create --metadata-file "$RUNNER_TEMP/manifest.json" "${tag_args[@]}" "${refs[@]}"
           digest="$(jq -er '."containerimage.descriptor".digest' "$RUNNER_TEMP/manifest.json")"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
           docker buildx imagetools inspect "$IMAGE@$digest"
-
-  mirror:
-    name: Mirror validated GHCR image to Docker Hub
-    needs: [publish]
-    if: vars.MIRROR_DOCKERHUB != 'false'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      packages: read
-    steps:
-      - name: Install Skopeo
-        run: |
-          if ! command -v skopeo >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y skopeo
-          fi
-      - name: Copy both architectures without rebuilding
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GHCR_USER: ${{ github.actor }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-          DIGEST: ${{ needs.publish.outputs.digest }}
-          TAGS: ${{ needs.publish.outputs.tags }}
-          DESTINATION: docker.io/chr1st0ph3rgg/lichtwerk
-        run: |
-          set -euo pipefail
-          if [[ -z "$DOCKERHUB_TOKEN" ]]; then
-            echo "::error::Set DOCKERHUB_TOKEN for the temporary mirror, or set MIRROR_DOCKERHUB=false."
-            exit 1
-          fi
-          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          authfile="$RUNNER_TEMP/registry-auth.json"
-          trap 'rm -f "$authfile"' EXIT
-          printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$authfile" --username "$GHCR_USER" --password-stdin ghcr.io
-          printf '%s' "$DOCKERHUB_TOKEN" | skopeo login --authfile "$authfile" --username chr1st0ph3rgg --password-stdin docker.io
-          count=0
-          while IFS= read -r ref; do
-            [[ -z "$ref" ]] && continue
-            [[ "$ref" == "$GHCR_IMAGE:"* ]]
-            tag="${ref##*:}"
-            [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]
-            skopeo copy --all --preserve-digests --retry-times 3 --authfile "$authfile" \
-              "docker://$GHCR_IMAGE@$DIGEST" "docker://$DESTINATION:$tag"
-            count=$((count + 1))
-          done <<< "$TAGS"
-          (( count > 0 ))
