@@ -5,10 +5,13 @@
 
 <label class="sort-select">
   <span>{text.sortBy}</span>
-  <select value={value || 'default'} onchange={event => {
-    const selection = event.currentTarget.value;
-    onchange(selection === 'default' ? '' : selection);
-  }}>
+  <select
+    value={value || 'default'}
+    onchange={(event) => {
+      const selection = event.currentTarget.value;
+      onchange(selection === 'default' ? '' : selection);
+    }}
+  >
     <option value="default">{text.sortDefault}</option>
     <option value="name_asc">{text.sortNameAsc}</option>
     <option value="name_desc">{text.sortNameDesc}</option>

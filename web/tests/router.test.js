@@ -4,8 +4,15 @@ import { route, navigate, patch, pagePath } from '../src/router.svelte.js';
 test('parses views, nested paths, and filters while ignoring malformed segments', () => {
   navigate('/people/7/albums/3?view=media&kind=image&q=a+b&tags=1,x,2&person=9&sort=name_asc', { replace: true });
   expect(route).toMatchObject({
-    page: 'people', person: 7, album: 3, view: 'media', kind: 'image',
-    query: 'a b', tags: [1, 2], personFilter: 9, sort: 'name_asc',
+    page: 'people',
+    person: 7,
+    album: 3,
+    view: 'media',
+    kind: 'image',
+    query: 'a b',
+    tags: [1, 2],
+    personFilter: 9,
+    sort: 'name_asc'
   });
   navigate('/albums/abc', { replace: true });
   expect(route).toMatchObject({ page: 'albums', album: null });

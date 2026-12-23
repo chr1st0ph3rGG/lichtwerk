@@ -14,7 +14,9 @@
     revision;
     groups = [];
     api(`/albums/${albumId}/tags`, { signal: controller.signal })
-      .then(result => { if (!controller.signal.aborted) groups = result; })
+      .then((result) => {
+        if (!controller.signal.aborted) groups = result;
+      })
       .catch(() => {});
     return () => controller.abort();
   });
@@ -36,7 +38,7 @@
         <div class="chips">
           {#each group.tags as tag (tag.id)}
             <button class="chip" data-tag-tone={tagTone(group.namespace)} onclick={() => onopen(tag)}>
-              <TagLabel tag={tag} icon={Tag} showNamespace={!label(group.namespace)} />
+              <TagLabel {tag} icon={Tag} showNamespace={!label(group.namespace)} />
             </button>
           {/each}
         </div>

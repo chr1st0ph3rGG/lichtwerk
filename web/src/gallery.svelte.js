@@ -9,10 +9,14 @@ export function createGallery({ enabled, activeTag, onReload, setError, onProfil
   let loading = $state(false);
   let controller;
 
-  const albumMode = $derived((route.page === 'albums' && route.album === null)
-    || (route.page === 'people' && route.person !== null && route.album === null && route.view === 'albums'));
-  const visible = $derived(route.page === 'media' || route.page === 'albums' || route.person !== null || route.tag !== null);
-  const viewerItems = $derived(albumMode ? items.flatMap(item => item.video ? [item.video] : []) : items);
+  const albumMode = $derived(
+    (route.page === 'albums' && route.album === null) ||
+      (route.page === 'people' && route.person !== null && route.album === null && route.view === 'albums')
+  );
+  const visible = $derived(
+    route.page === 'media' || route.page === 'albums' || route.person !== null || route.tag !== null
+  );
+  const viewerItems = $derived(albumMode ? items.flatMap((item) => (item.video ? [item.video] : [])) : items);
 
   function pathFor(append) {
     const params = new URLSearchParams();
@@ -34,7 +38,10 @@ export function createGallery({ enabled, activeTag, onReload, setError, onProfil
     controller = current;
     loading = true;
     setError('');
-    if (!append) { items = []; next = null; }
+    if (!append) {
+      items = [];
+      next = null;
+    }
     try {
       const result = await api(path, { signal: current.signal });
       if (!current.signal.aborted) {
@@ -83,13 +90,25 @@ export function createGallery({ enabled, activeTag, onReload, setError, onProfil
   }
 
   return {
-    get items() { return items; },
-    get next() { return next; },
-    get loading() { return loading; },
-    get visible() { return visible; },
-    get albumMode() { return albumMode; },
-    get viewerItems() { return viewerItems; },
+    get items() {
+      return items;
+    },
+    get next() {
+      return next;
+    },
+    get loading() {
+      return loading;
+    },
+    get visible() {
+      return visible;
+    },
+    get albumMode() {
+      return albumMode;
+    },
+    get viewerItems() {
+      return viewerItems;
+    },
     load,
-    rememberProfile,
+    rememberProfile
   };
 }

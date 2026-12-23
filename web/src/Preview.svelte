@@ -12,9 +12,12 @@
 
   $effect(() => {
     if (!element || !id) return;
-    const observer = new IntersectionObserver(([record]) => {
-      active = record.isIntersecting;
-    }, { rootMargin: '350px' });
+    const observer = new IntersectionObserver(
+      ([record]) => {
+        active = record.isIntersecting;
+      },
+      { rootMargin: '350px' }
+    );
     observer.observe(element);
     return () => observer.disconnect();
   });

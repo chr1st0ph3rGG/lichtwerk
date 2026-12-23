@@ -7,7 +7,7 @@ export const peopleDirectory = $state({
   entries: [],
   next: null,
   scanRevision: -1,
-  scroll: null,
+  scroll: null
 });
 
 export function resetPeopleDirectory() {
@@ -18,6 +18,6 @@ export function resetPeopleDirectory() {
     entries: [],
     next: null,
     scanRevision: -1,
-    scroll: null,
+    scroll: null
   });
 }

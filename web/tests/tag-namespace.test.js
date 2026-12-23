@@ -20,7 +20,7 @@ test.each([
   [{ id: 21, name: 'Release', namespace: 'releasedate' }, 'Release date', 'blue', 'lucide-calendar-clock'],
   [{ id: 22, name: 'Example', namespace: 'site' }, 'Site', 'violet', 'lucide-globe'],
   [{ id: 23, name: 'Ada', namespace: 'person' }, 'Person', 'amber', 'lucide-user'],
-  [{ id: 24, name: '1990s', namespace: 'age' }, 'Age', 'rose', 'lucide-cake'],
+  [{ id: 24, name: '1990s', namespace: 'age' }, 'Age', 'rose', 'lucide-cake']
 ])('renders the %s namespace with its icon, label, and tone', (tag, labelText, tone, iconClass) => {
   const { container } = render(TagLabel, { tag });
   const label = container.querySelector('.tag-label');
@@ -39,9 +39,12 @@ test('keeps the namespace prefix for namespaces without custom styling', () => {
 });
 
 test('styles album tag chips in the label editor', async () => {
-  vi.stubGlobal('fetch', vi.fn(() => Response.json({ inferred_person: null, people: [], tags: [album] })));
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => Response.json({ inferred_person: null, people: [], tags: [album] }))
+  );
   render(LabelEditor, {
-    props: { target: 'asset', id: 8, people: [], allTags: [album, travel], onupdate: vi.fn() },
+    props: { target: 'asset', id: 8, people: [], allTags: [album, travel], onupdate: vi.fn() }
   });
 
   const chip = await screen.findByRole('button', { name: 'Album Trip' });
@@ -51,9 +54,15 @@ test('styles album tag chips in the label editor', async () => {
 });
 
 test('shows album tags with the album icon in the bulk tag editor', async () => {
-  vi.stubGlobal('fetch', vi.fn(() => Response.json({ changed: 1 })));
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => Response.json({ changed: 1 }))
+  );
   render(BulkTagEditor, {
-    ids: [7], options: { people: [], albums: [], tags: [album] }, onapplied: vi.fn(), onclose: vi.fn(),
+    ids: [7],
+    options: { people: [], albums: [], tags: [album] },
+    onapplied: vi.fn(),
+    onclose: vi.fn()
   });
 
   const choice = screen.getByRole('checkbox', { name: 'Album Trip' });

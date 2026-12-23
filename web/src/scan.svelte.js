@@ -8,7 +8,7 @@ import { api } from './api.svelte.js';
 const pollInterval = 3500;
 const maxIdleInterval = 30000;
 /** @param {ScanStatus | null} status */
-const isActive = status => status?.state === 'queued' || status?.state === 'running';
+const isActive = (status) => status?.state === 'queued' || status?.state === 'running';
 
 /**
  * @param {{
@@ -50,8 +50,8 @@ export function createScanMonitor({ enabled, showFailures, onComplete, setError 
       const previous = status;
       status = result;
       // A scan started elsewhere can finish between two idle polls.
-      if (result.state === 'done' && previous
-        && (isActive(previous) || previous.id !== result.id)) onComplete(previous, result);
+      if (result.state === 'done' && previous && (isActive(previous) || previous.id !== result.id))
+        onComplete(previous, result);
       if (showFailures()) {
         const entries = await api('/failures', { signal: current.signal });
         if (!current.signal.aborted) failures = entries;
@@ -112,15 +112,23 @@ export function createScanMonitor({ enabled, showFailures, onComplete, setError 
   }
 
   return {
-    get status() { return status; },
-    get failures() { return failures; },
-    get busy() { return busy; },
-    get active() { return isActive(status); },
+    get status() {
+      return status;
+    },
+    get failures() {
+      return failures;
+    },
+    get busy() {
+      return busy;
+    },
+    get active() {
+      return isActive(status);
+    },
     refresh,
     setup: () => action('/setup'),
     start: () => action('/scan'),
     /** @param {string} confirmation */
-    rebuild: confirmation => action('/scan/rebuild', true, { confirmed: true, confirmation }),
-    retry: () => action('/retry-previews', false),
+    rebuild: (confirmation) => action('/scan/rebuild', true, { confirmed: true, confirmation }),
+    retry: () => action('/retry-previews', false)
   };
 }

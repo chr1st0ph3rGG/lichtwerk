@@ -4,14 +4,14 @@ export const ACCENTS = [
   { id: 'red', sample: '#7a2b24' },
   { id: 'blue', sample: '#1f4a7d' },
   { id: 'gray', sample: '#454e52' },
-  { id: 'orange', sample: '#8f4a13' },
+  { id: 'orange', sample: '#8f4a13' }
 ];
 
 const MODE_KEY = 'lichtwerk.mode';
 const ACCENT_KEY = 'lichtwerk.accent';
 const THEME_COLORS = { light: '#f6f6f6', dark: '#171717' };
 
-const allowed = (entries, value) => entries.some(entry => entry.id === value) ? value : null;
+const allowed = (entries, value) => (entries.some((entry) => entry.id === value) ? value : null);
 
 export function storedTheme() {
   let mode = null;
@@ -24,7 +24,7 @@ export function storedTheme() {
   }
   return {
     mode: allowed(MODES, mode) ?? 'light',
-    accent: allowed(ACCENTS, accent) ?? 'green',
+    accent: allowed(ACCENTS, accent) ?? 'green'
   };
 }
 
@@ -34,8 +34,7 @@ export function applyTheme({ mode, accent } = {}) {
   const root = document.documentElement;
   root.dataset.theme = next.mode;
   root.dataset.accent = next.accent;
-  document.querySelector('meta[name="theme-color"]')
-    ?.setAttribute('content', THEME_COLORS[next.mode]);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLORS[next.mode]);
   return next;
 }
 

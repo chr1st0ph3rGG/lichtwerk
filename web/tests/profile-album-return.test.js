@@ -22,29 +22,39 @@ afterEach(() => {
 
 function mockProfile() {
   const requests = [];
-  vi.stubGlobal('fetch', vi.fn(async path => {
-    const { pathname, searchParams } = new URL(path, 'http://localhost');
-    requests.push({ pathname, searchParams });
-    switch (pathname) {
-      case '/api/session': return Response.json({ authenticated: true, auth_required: true });
-      case '/api/options': return Response.json({ people: [person], tags: [], albums: [trip, autumn] });
-      case '/api/status': return Response.json({ state: 'done', setup_complete: true, source_online: true });
-      case '/api/tags/11': return Response.json({ ...person, manual_order: false });
-      case '/api/tags/3': return Response.json({ ...trip, manual_order: false });
-      case '/api/albums': {
-        if (searchParams.get('q')) return Response.json({ items: [trip], next: null });
-        if (searchParams.get('cursor') === 'c1') return Response.json({ items: [autumn], next: null });
-        return Response.json({ items: [trip], next: 'c1' });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (path) => {
+      const { pathname, searchParams } = new URL(path, 'http://localhost');
+      requests.push({ pathname, searchParams });
+      switch (pathname) {
+        case '/api/session':
+          return Response.json({ authenticated: true, auth_required: true });
+        case '/api/options':
+          return Response.json({ people: [person], tags: [], albums: [trip, autumn] });
+        case '/api/status':
+          return Response.json({ state: 'done', setup_complete: true, source_online: true });
+        case '/api/tags/11':
+          return Response.json({ ...person, manual_order: false });
+        case '/api/tags/3':
+          return Response.json({ ...trip, manual_order: false });
+        case '/api/albums': {
+          if (searchParams.get('q')) return Response.json({ items: [trip], next: null });
+          if (searchParams.get('cursor') === 'c1') return Response.json({ items: [autumn], next: null });
+          return Response.json({ items: [trip], next: 'c1' });
+        }
+        case '/api/media':
+          return Response.json({ items: [], next: null });
+        default:
+          throw Error(`Unexpected request ${path}`);
       }
-      case '/api/media': return Response.json({ items: [], next: null });
-      default: throw Error(`Unexpected request ${path}`);
-    }
-  }));
+    })
+  );
   return requests;
 }
 
-const button = name => screen.getByRole('button', { name, exact: true });
-const albumFetchCount = requests => requests.filter(entry => entry.pathname === '/api/albums').length;
+const button = (name) => screen.getByRole('button', { name, exact: true });
+const albumFetchCount = (requests) => requests.filter((entry) => entry.pathname === '/api/albums').length;
 
 test('restores the profile albums, loaded pages, and scroll position after viewing an album', async () => {
   const requests = mockProfile();
@@ -81,8 +91,11 @@ test('restores the profile search filter when returning from an album', async ()
   const search = await screen.findByRole('searchbox', { name: 'Search albums' });
   await screen.findByRole('button', { name: 'Open Trip', exact: true });
   await user.type(search, 'Trip');
-  await waitFor(() => expect(requests.some(({ pathname, searchParams }) =>
-    pathname === '/api/albums' && searchParams.get('q') === 'Trip')).toBe(true));
+  await waitFor(() =>
+    expect(
+      requests.some(({ pathname, searchParams }) => pathname === '/api/albums' && searchParams.get('q') === 'Trip')
+    ).toBe(true)
+  );
   await user.click(await screen.findByRole('button', { name: 'Open Trip', exact: true }));
   await screen.findByRole('heading', { name: 'Trip', exact: true });
 

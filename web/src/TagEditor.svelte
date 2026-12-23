@@ -13,12 +13,14 @@
     const request = new AbortController();
     descriptionReady = false;
     api(`/tags/${tag.id}`, { signal: request.signal })
-      .then(result => {
+      .then((result) => {
         if (request.signal.aborted) return;
         description = result.description ?? '';
         descriptionReady = true;
       })
-      .catch(cause => { if (!request.signal.aborted) error = cause.message; });
+      .catch((cause) => {
+        if (!request.signal.aborted) error = cause.message;
+      });
     return () => request.abort();
   });
 
@@ -28,7 +30,9 @@
     error = '';
     try {
       await onupdate(await api(`/tags/${tag.id}`, { body: { description } }));
-    } catch (cause) { error = cause.message; }
+    } catch (cause) {
+      error = cause.message;
+    }
   }
 
   async function reset() {
@@ -43,7 +47,8 @@
 
 <form class="tag-description-editor" onsubmit={saveDescription}>
   <label for="tag-description">{text.description}</label>
-  <textarea id="tag-description" rows="3" maxlength="4000" bind:value={description} disabled={!descriptionReady}></textarea>
+  <textarea id="tag-description" rows="3" maxlength="4000" bind:value={description} disabled={!descriptionReady}
+  ></textarea>
   <button class="secondary" disabled={!descriptionReady}>{text.saveDescription}</button>
 </form>
 

@@ -29,10 +29,17 @@ export const session = $state({ status: 'loading', required: true });
  * @returns {Promise<Path extends keyof ScanResponses ? ScanResponses[Path] : unknown>}
  */
 export async function api(path, { body, signal } = {}) {
-  const response = await fetch('/api' + path, body === undefined ? { signal } : {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Gallery-Request': '1' },
-    body: JSON.stringify(body), signal,
-  });
+  const response = await fetch(
+    '/api' + path,
+    body === undefined
+      ? { signal }
+      : {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Gallery-Request': '1' },
+          body: JSON.stringify(body),
+          signal
+        }
+  );
   if (!response.ok) {
     if (response.status === 401 && path !== '/login') session.status = 'signed-out';
     /** @type {{code?: keyof typeof text.errors, error?: string} | null} */

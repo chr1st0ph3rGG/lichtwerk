@@ -8,14 +8,17 @@ const previews = {
   grid: { format: 'webp', quality: 80 },
   large: { format: 'webp', quality: 88 },
   persistent_bytes: 42000,
-  large_bytes: 1800000,
+  large_bytes: 1800000
 };
 
 beforeEach(() => {
   localStorage.clear();
   root().removeAttribute('data-theme');
   root().removeAttribute('data-accent');
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json(previews)));
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json(previews))
+  );
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -88,13 +91,16 @@ test('saves independent formats and qualities for the two preview sizes', async 
   await user.clear(large.getByLabelText('Quality (1–100)'));
   await user.type(large.getByLabelText('Quality (1–100)'), '75');
   await user.click(screen.getByRole('button', { name: 'Save preview settings' }));
-  expect(fetch).toHaveBeenLastCalledWith('/api/preview-settings', expect.objectContaining({
-    method: 'POST',
-    body: JSON.stringify({
-      grid: { format: 'jpeg', quality: 80 },
-      large: { format: 'avif', quality: 75 },
-    }),
-  }));
+  expect(fetch).toHaveBeenLastCalledWith(
+    '/api/preview-settings',
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({
+        grid: { format: 'jpeg', quality: 80 },
+        large: { format: 'avif', quality: 75 }
+      })
+    })
+  );
   expect(await screen.findByText('Preview settings saved')).toBeTruthy();
 });
 
@@ -102,9 +108,11 @@ test('confirms and clears each cache independently without resetting unsaved set
   const user = userEvent.setup();
   fetch.mockImplementation(async (path, options) => {
     if (path === '/api/preview-settings/clear-cache') {
-      return Response.json(JSON.parse(options.body) === 'large'
-        ? { persistent_bytes: 42000, large_bytes: 0 }
-        : { persistent_bytes: 0, large_bytes: 0 });
+      return Response.json(
+        JSON.parse(options.body) === 'large'
+          ? { persistent_bytes: 42000, large_bytes: 0 }
+          : { persistent_bytes: 0, large_bytes: 0 }
+      );
     }
     return Response.json(previews);
   });
@@ -117,8 +125,10 @@ test('confirms and clears each cache independently without resetting unsaved set
   expect(fetch).toHaveBeenCalledTimes(1);
   await user.click(large.getByRole('button', { name: 'Clear previews' }));
   await user.click(large.getByRole('button', { name: 'Clear cache' }));
-  expect(fetch).toHaveBeenLastCalledWith('/api/preview-settings/clear-cache',
-    expect.objectContaining({ method: 'POST', body: '"large"' }));
+  expect(fetch).toHaveBeenLastCalledWith(
+    '/api/preview-settings/clear-cache',
+    expect.objectContaining({ method: 'POST', body: '"large"' })
+  );
   expect(await screen.findByText('Large preview removal queued')).toBeTruthy();
   expect(grid.getByText('42 kB used')).toBeTruthy();
   expect(large.getByText('0 B used')).toBeTruthy();
@@ -126,8 +136,10 @@ test('confirms and clears each cache independently without resetting unsaved set
 
   await user.click(grid.getByRole('button', { name: 'Clear thumbnails' }));
   await user.click(grid.getByRole('button', { name: 'Clear cache' }));
-  expect(fetch).toHaveBeenLastCalledWith('/api/preview-settings/clear-cache',
-    expect.objectContaining({ method: 'POST', body: '"grid"' }));
+  expect(fetch).toHaveBeenLastCalledWith(
+    '/api/preview-settings/clear-cache',
+    expect.objectContaining({ method: 'POST', body: '"grid"' })
+  );
   expect(await screen.findByText('Thumbnail removal queued')).toBeTruthy();
   expect(grid.getByText('0 B used')).toBeTruthy();
 });

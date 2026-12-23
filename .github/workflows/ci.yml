@@ -93,6 +93,8 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci --prefix web
+      - run: npm run lint --prefix web
+      - run: npm run format:check --prefix web
       - run: npm run check --prefix web
       - run: npm run test:coverage --prefix web
       - name: Summarize frontend coverage

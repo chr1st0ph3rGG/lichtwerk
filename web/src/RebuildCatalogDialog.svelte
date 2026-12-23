@@ -24,8 +24,13 @@
   }
 </script>
 
-<dialog class="settings-dialog rebuild-dialog" bind:this={dialog} onclose={onclose}
-  aria-labelledby="rebuild-title" aria-describedby="rebuild-warning">
+<dialog
+  class="settings-dialog rebuild-dialog"
+  bind:this={dialog}
+  {onclose}
+  aria-labelledby="rebuild-title"
+  aria-describedby="rebuild-warning"
+>
   <form class="dialog-panel" onsubmit={submit}>
     <div class="dialog-heading">
       <h2 id="rebuild-title">{text.rebuildCatalog}</h2>

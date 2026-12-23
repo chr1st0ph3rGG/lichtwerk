@@ -24,7 +24,7 @@ function parse(url) {
     query: params.get('q') ?? '',
     tags: (params.get('tags') ?? '').split(',').map(id).filter(Boolean),
     personFilter: params.has('person') ? id(params.get('person')) : null,
-    sort: params.get('sort') ?? '',
+    sort: params.get('sort') ?? ''
   };
 }
 

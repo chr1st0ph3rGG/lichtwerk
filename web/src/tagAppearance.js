@@ -11,11 +11,11 @@ export const tagNamespaces = {
   releasedate: { icon: CalendarClock, labelKey: 'releaseDateTag', tone: 'blue' },
   site: { icon: Globe, labelKey: 'siteTag', tone: 'violet' },
   person: { icon: User, labelKey: 'person', tone: 'amber' },
-  age: { icon: Cake, labelKey: 'ageTag', tone: 'rose' },
+  age: { icon: Cake, labelKey: 'ageTag', tone: 'rose' }
 };
 
 export function tagNamespaceStyle(namespace) {
-  return namespace ? tagNamespaces[namespace.toLowerCase()] ?? null : null;
+  return namespace ? (tagNamespaces[namespace.toLowerCase()] ?? null) : null;
 }
 
 export function tagTone(namespace) {
