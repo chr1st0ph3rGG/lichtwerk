@@ -20,6 +20,12 @@ tables or reconstructed site/album identities.
 - The read-only assignment views expose the single stored Site relationship
   for ordinary tag filters. They do not cache rows or counts.
 
+- Person-filtered album lists resolve the distinct album IDs from the person's
+  actual photo and album edges before paging. Person-specific media filters
+  read the typed edge directly. Site directory counts and explicitly linked
+  album eligibility use bounded photo-existence probes; counts remain exact
+  and reflect catalog changes immediately.
+
 ## Database baseline reset
 
 The initial migration (`0001_init.sql`) creates the current schema directly.

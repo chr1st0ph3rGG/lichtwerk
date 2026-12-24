@@ -1418,6 +1418,13 @@ async fn concrete_site_albums_and_derived_people(db: PgPool) -> Result<()> {
         .await?;
     assert_eq!(explicit.status(), 200);
     assert_eq!(
+        g.get(&format!("/api/albums?person={anna}")).await?["items"]
+            .as_array()
+            .expect("albums")
+            .len(),
+        1
+    );
+    assert_eq!(
         g.get("/api/tags?scope=person&q=Anna").await?["items"][0]["album_count"],
         1
     );
@@ -1467,6 +1474,45 @@ async fn concrete_site_albums_and_derived_people(db: PgPool) -> Result<()> {
     assert_eq!(result.status(), 200);
     assert_eq!(
         g.get("/api/tags?scope=person&q=Anna").await?["items"][0]["album_count"],
+        0
+    );
+    // A reverse direct album label is independent of photo assignment, but
+    // must not expose an empty album or one from a different Site.
+    sqlx::query(
+        "INSERT INTO tag_links(owner_tag_id,tag_id,owner_namespace,tag_namespace)
+         VALUES($1,$2,'person','album')",
+    )
+    .bind(anna)
+    .bind(second)
+    .execute(&g.state.db)
+    .await?;
+    let cards = g.get(&format!("/api/albums?person={anna}")).await?;
+    assert_eq!(cards["items"].as_array().expect("albums").len(), 1);
+    assert_eq!(cards["items"][0]["id"], second);
+    let cards = g.get(&format!("/api/sites/{b}/albums?person={anna}")).await?;
+    assert_eq!(cards["items"][0]["id"], second);
+    assert_eq!(
+        g.get(&format!("/api/sites/{a}/albums?person={anna}")).await?["items"],
+        json!([])
+    );
+    assert_eq!(
+        g.get("/api/sites?q=Site%20B").await?["items"][0]["album_count"],
+        1
+    );
+    sqlx::query("UPDATE media SET available=false WHERE id=$1")
+        .bind(two)
+        .execute(&g.state.db)
+        .await?;
+    assert_eq!(
+        g.get(&format!("/api/albums?person={anna}")).await?["items"],
+        json!([])
+    );
+    assert_eq!(
+        g.get("/api/tags?scope=person&q=Anna").await?["items"][0]["album_count"],
+        0
+    );
+    assert_eq!(
+        g.get("/api/sites?q=Site%20B").await?["items"][0]["album_count"],
         0
     );
     Ok(())

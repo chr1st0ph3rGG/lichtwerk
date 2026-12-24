@@ -242,15 +242,27 @@ fn add_common_filters(builder: &mut QueryBuilder<'_, Postgres>, filter: &Filter,
 }
 
 fn add_filters(builder: &mut QueryBuilder<'_, Postgres>, filter: &Filter, target: Target) {
-    let (_, owner, links) = target.relations();
     add_common_filters(builder, filter, target);
     if let Some(id) = filter.person {
-        builder
-            .push(format!(
-                " AND a.id IN (SELECT {owner} FROM {links} WHERE tag_id="
-            ))
-            .push_bind(id)
-            .push(")");
+        match target {
+            Target::Asset => {
+                // A person is a typed media-tag edge, never a Site. Using the
+                // generic assignment view here needlessly queries media again.
+                builder
+                    .push(
+                        " AND a.id IN (SELECT media_id FROM media_tags
+                         WHERE tag_namespace='person' AND tag_id=",
+                    )
+                    .push_bind(id)
+                    .push(")");
+            }
+            Target::Album => {
+                builder
+                    .push(" AND a.id IN (SELECT owner_tag_id FROM tag_links WHERE tag_id=")
+                    .push_bind(id)
+                    .push(")");
+            }
+        }
     }
 }
 
@@ -261,32 +273,65 @@ pub(super) fn push_album_cards<'a>(
     site: Option<i64>,
     include_standalone: bool,
 ) {
-    builder.push(
-        "cards AS (
-           SELECT a.id AS album_id,a.site_id FROM tags a
-           WHERE a.namespace='album'",
-    );
+    if let Some(person) = person {
+        // Start with this person's actual edges, rather than evaluating a
+        // correlated person-membership test for every album in the catalog.
+        // UNION merges derived photo membership and both direct label paths.
+        builder
+            .push(
+                "person_albums AS MATERIALIZED (
+                   SELECT ar.tag_id AS album_id
+                   FROM media_tags pr
+                   JOIN media m ON m.id=pr.media_id AND m.available AND m.kind='image'
+                   JOIN media_tags ar ON ar.media_id=pr.media_id AND ar.tag_namespace='album'
+                   WHERE pr.tag_namespace='person' AND pr.tag_id=",
+            )
+            .push_bind(person)
+            .push(
+                " UNION
+                  SELECT l.owner_tag_id FROM tag_links l
+                  WHERE l.owner_namespace='album' AND l.tag_id=",
+            )
+            .push_bind(person)
+            .push(
+                " UNION
+                  SELECT l.tag_id FROM tag_links l
+                  WHERE l.tag_namespace='album' AND l.owner_tag_id=",
+            )
+            .push_bind(person)
+            .push(
+                "), cards AS (
+                   SELECT a.id AS album_id,a.site_id FROM person_albums pa
+                   JOIN tags a ON a.id=pa.album_id AND a.namespace='album'
+                   WHERE true",
+            );
+    } else {
+        builder.push(
+            "cards AS (
+               SELECT a.id AS album_id,a.site_id FROM tags a
+               WHERE a.namespace='album'",
+        );
+    }
     if let Some(site) = site {
         builder.push(" AND a.site_id=").push_bind(site);
     } else if !include_standalone {
         builder.push(" AND a.site_id IS NOT NULL");
     }
-    builder.push(
-        " AND EXISTS (
-           SELECT 1 FROM media_tags ar JOIN media m ON m.id=ar.media_id
-           WHERE ar.tag_id=a.id AND m.available AND m.kind='image'",
-    );
-    if let Some(person) = person {
-        builder
-            .push(" AND (EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=a.id AND l.tag_id=")
-            .push_bind(person)
-            .push(") OR EXISTS (SELECT 1 FROM tag_links l WHERE l.owner_tag_id=")
-            .push_bind(person)
-            .push(" AND l.tag_id=a.id) OR EXISTS (SELECT 1 FROM media_tags p WHERE p.media_id=m.id AND p.tag_id=")
-            .push_bind(person)
-            .push("))");
+    if person.is_some() {
+        // Explicitly linked albums must still contain an available photo.
+        // A scalar LIMIT 1 keeps this an indexed existence probe per candidate.
+        builder.push(
+            " AND (SELECT 1 FROM media_tags ar JOIN media m ON m.id=ar.media_id
+                   WHERE ar.tag_id=a.id AND m.available AND m.kind='image' LIMIT 1)=1)",
+        );
+    } else {
+        // Keep the unfiltered first-page path unchanged.
+        builder.push(
+            " AND EXISTS (
+               SELECT 1 FROM media_tags ar JOIN media m ON m.id=ar.media_id
+               WHERE ar.tag_id=a.id AND m.available AND m.kind='image'))",
+        );
     }
-    builder.push("))");
 }
 
 /// Available photo memberships of a concrete album, aliased c.

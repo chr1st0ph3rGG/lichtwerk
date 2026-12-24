@@ -63,10 +63,10 @@ fn push_person_count_ctes(builder: &mut QueryBuilder<'_, Postgres>) {
            WHERE pm.kind='image'
            UNION
            SELECT ea.person_id,ea.album_id FROM explicit_albums ea
-           WHERE EXISTS (
+           CROSS JOIN LATERAL (
              SELECT 1 FROM media_tags r JOIN media m ON m.id=r.media_id
-             WHERE r.tag_id=ea.album_id AND m.available AND m.kind='image'
-           )
+             WHERE r.tag_id=ea.album_id AND m.available AND m.kind='image' LIMIT 1
+           ) photo
          ), person_album_counts AS (
            SELECT person_id,count(*)::bigint AS album_count
            FROM person_albums GROUP BY person_id

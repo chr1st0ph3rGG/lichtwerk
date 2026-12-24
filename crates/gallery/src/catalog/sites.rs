@@ -19,14 +19,18 @@ enum AnchorKey {
     Date(i64),
 }
 
+// Count the current page's albums via the site/album index. A lateral LIMIT
+// 1 proves photo availability without building a catalog-wide media join.
 const SITE_COUNTS: &str = "), counts AS (
-  SELECT a.site_id,count(*)::bigint AS album_count
-  FROM page p JOIN tags a ON a.site_id=p.id AND a.namespace='album'
-  WHERE EXISTS (
-    SELECT 1 FROM media_tags r JOIN media m ON m.id=r.media_id
-    WHERE r.tag_id=a.id AND m.available AND m.kind='image'
-  )
-  GROUP BY a.site_id
+  SELECT p.id AS site_id, (
+    SELECT count(*) FROM tags a
+    CROSS JOIN LATERAL (
+      SELECT 1 FROM media_tags r JOIN media m ON m.id=r.media_id
+      WHERE r.tag_id=a.id AND m.available AND m.kind='image' LIMIT 1
+    ) photo
+    WHERE a.site_id=p.id AND a.namespace='album'
+  ) AS album_count
+  FROM page p
 )";
 
 pub async fn sites(
