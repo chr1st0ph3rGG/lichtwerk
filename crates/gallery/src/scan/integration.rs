@@ -550,6 +550,12 @@ async fn named_album_covers_take_priority_over_an_existing_automatic_cover(
     fs::write(source.join("Sam/Trip/Other-cover.jpg"), b"other album")?;
     g.rescan().await?;
     let clean = g.id("Set-cover-clean.jpg").await?;
+    let selected: Option<i64> =
+        sqlx::query_scalar("SELECT automatic_media_id FROM tag_covers WHERE tag_id=$1")
+            .bind(album)
+            .fetch_one(&g.state.db)
+            .await?;
+    assert_eq!(selected, Some(clean));
     assert_eq!(
         tag_media::automatic_cover(&g.state, album).await?,
         Some((clean, 1))
@@ -572,6 +578,86 @@ async fn named_album_covers_take_priority_over_an_existing_automatic_cover(
         Some((clean, 1))
     );
     assert_ne!(original.0, clean);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn named_people_and_site_covers_are_promoted_when_assignments_change(
+    db: PgPool,
+) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let source = &g.state.settings.source;
+    fs::write(source.join("plain.jpg"), b"plain")?;
+    fs::write(source.join("representative-cover.jpg"), b"named")?;
+    g.rescan().await?;
+    let plain = g.id("plain.jpg").await?;
+    let named = g.id("representative-cover.jpg").await?;
+    let person = catalog::create_person(&g.state, "Cover person").await?.id;
+    let site = catalog::create_tag(&g.state, "site", "Cover site")
+        .await?
+        .id;
+    assert_eq!(
+        g.post(
+            "/api/media/labels",
+            json!({"media_ids":[plain],"tag_ids":[person,site]}),
+        )
+        .await?
+        .status(),
+        200
+    );
+    for tag in [person, site] {
+        assert_eq!(
+            tag_media::automatic_cover(&g.state, tag).await?,
+            Some((plain, 1))
+        );
+    }
+    assert_eq!(
+        g.post(
+            &format!("/api/asset/{named}/label"),
+            json!({"person_id":person}),
+        )
+        .await?
+        .status(),
+        200
+    );
+    assert_eq!(
+        g.post(
+            "/api/media/labels",
+            json!({"media_ids":[named],"tag_ids":[site]}),
+        )
+        .await?
+        .status(),
+        200
+    );
+    for tag in [person, site] {
+        let saved: Option<i64> =
+            sqlx::query_scalar("SELECT automatic_media_id FROM tag_covers WHERE tag_id=$1")
+                .bind(tag)
+                .fetch_one(&g.state.db)
+                .await?;
+        assert_eq!(saved, Some(named));
+        assert_eq!(
+            tag_media::automatic_cover(&g.state, tag).await?,
+            Some((named, 1))
+        );
+    }
+    assert_eq!(
+        g.post(
+            "/api/media/labels",
+            json!({"media_ids":[named],"tag_ids":[site],"remove":true}),
+        )
+        .await?
+        .status(),
+        200
+    );
+    assert_eq!(
+        tag_media::automatic_cover(&g.state, site).await?,
+        Some((plain, 1))
+    );
+    assert_eq!(
+        tag_media::automatic_cover(&g.state, person).await?,
+        Some((named, 1))
+    );
     Ok(())
 }
 

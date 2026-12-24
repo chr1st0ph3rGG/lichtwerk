@@ -1,6 +1,7 @@
 <script>
   import { text } from './i18n.js';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
+  import { invalidatePreviews } from './previewCache.svelte.js';
   import { api, session } from './api.svelte.js';
   import { resetDirectories } from './directoryState.svelte.js';
   import { createScanMonitor } from './scan.svelte.js';
@@ -23,6 +24,7 @@
     onComplete: (previous, current) => {
       scanRevision += 1;
       bumpCover();
+      invalidatePreviews();
       if (current.rebuild) {
         tagStore.known = {};
         resetDirectories();
@@ -35,6 +37,10 @@
   const scan = $derived(monitor.status);
   const setupComplete = $derived(scan?.setup_complete === true);
   startTagStore(setError);
+
+  $effect(() => {
+    if (auth !== 'active') untrack(invalidatePreviews);
+  });
 
   onMount(() => {
     api('/session')

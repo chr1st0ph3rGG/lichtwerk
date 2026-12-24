@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { Check, Grid2X2, Image, Moon, Sun, Trash2, X } from 'lucide-svelte';
   import { api } from './api.svelte.js';
+  import { invalidatePreviews } from './previewCache.svelte.js';
   import { text } from './i18n.js';
   import PerformanceDiagnostics from './PerformanceDiagnostics.svelte';
   import { ACCENTS, MODES, saveTheme, storedTheme } from './theme.js';
@@ -89,6 +90,7 @@
     try {
       const { grid, large } = previews;
       previews = await api('/preview-settings', { body: { grid, large } });
+      invalidatePreviews();
       confirmClear = null;
       notice = text.previewSettingsSaved;
     } catch (cause) {
@@ -108,6 +110,7 @@
       previews = await api('/preview-settings', {
         body: { grid: defaults.grid, large: defaults.large }
       });
+      invalidatePreviews();
       confirmClear = null;
       notice = text.previewSettingsReset;
     } catch (cause) {
@@ -132,6 +135,7 @@
       const { persistent_bytes, large_bytes } = await api('/preview-settings/clear-cache', { body: profile.key });
       previews.persistent_bytes = persistent_bytes;
       previews.large_bytes = large_bytes;
+      invalidatePreviews();
       confirmClear = null;
       notice = profile.queued;
     } catch (cause) {

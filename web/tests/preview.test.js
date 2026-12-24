@@ -1,6 +1,7 @@
 import { render, waitFor } from '@testing-library/svelte';
 import { expect, test, vi } from 'vitest';
 import Preview from '../src/Preview.svelte';
+import { invalidatePreviews } from '../src/previewCache.svelte.js';
 
 function setup(...responses) {
   let observe;
@@ -73,4 +74,20 @@ test('disconnects and aborts an in-flight request on unmount', async () => {
   unmount();
   expect(signal.aborted).toBe(true);
   expect(disconnect).toHaveBeenCalledOnce();
+});
+
+test('reuses a loaded preview across remounts until invalidated', async () => {
+  const first = setup(new Response('preview'), new Response('replacement'));
+  first.enterViewport();
+  await waitFor(() => expect(first.container.querySelector('img')).toBeTruthy());
+  first.unmount();
+
+  const second = render(Preview, { id: 8, version: 3, kind: 'video' });
+  first.enterViewport();
+  await waitFor(() => expect(second.container.querySelector('img')).toBeTruthy());
+  expect(first.fetch).toHaveBeenCalledOnce();
+
+  invalidatePreviews();
+  await waitFor(() => expect(first.fetch).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(second.container.querySelector('img')).toBeTruthy());
 });
