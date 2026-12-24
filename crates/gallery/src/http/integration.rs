@@ -1489,10 +1489,13 @@ async fn concrete_site_albums_and_derived_people(db: PgPool) -> Result<()> {
     let cards = g.get(&format!("/api/albums?person={anna}")).await?;
     assert_eq!(cards["items"].as_array().expect("albums").len(), 1);
     assert_eq!(cards["items"][0]["id"], second);
-    let cards = g.get(&format!("/api/sites/{b}/albums?person={anna}")).await?;
+    let cards = g
+        .get(&format!("/api/sites/{b}/albums?person={anna}"))
+        .await?;
     assert_eq!(cards["items"][0]["id"], second);
     assert_eq!(
-        g.get(&format!("/api/sites/{a}/albums?person={anna}")).await?["items"],
+        g.get(&format!("/api/sites/{a}/albums?person={anna}"))
+            .await?["items"],
         json!([])
     );
     assert_eq!(
