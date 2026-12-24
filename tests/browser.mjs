@@ -11,6 +11,37 @@ const waitForCards = count => page.waitForFunction(
 );
 const issues = [];
 page.on('pageerror', error => issues.push(error.message));
+const cardLook = async (card, hover = false) => {
+  if (hover) {
+    await card.hover();
+    await page.waitForTimeout(200);
+  }
+  const look = await card.evaluate(element => {
+    const style = getComputedStyle(element);
+    const copy = getComputedStyle(element.querySelector('.card-copy'));
+    const title = getComputedStyle(element.querySelector('.card-copy strong'));
+    const badge = getComputedStyle(element.querySelector('.image-icon'));
+    return {
+      border: `${style.borderTopWidth} ${style.borderTopStyle} ${style.borderTopColor}`,
+      radius: style.borderRadius,
+      background: style.backgroundColor,
+      padding: style.padding,
+      shadow: style.boxShadow,
+      copyPadding: copy.padding,
+      copyGap: copy.gap,
+      titleFont: title.font,
+      badge: [
+        badge.bottom, badge.right, badge.height,
+        badge.minWidth, badge.borderRadius, badge.backgroundColor, badge.fontSize,
+      ].join('|'),
+    };
+  });
+  if (hover) {
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(200);
+  }
+  return look;
+};
 try {
   await page.goto(process.env.TEST_URL || 'http://127.0.0.1:3102');
   await page.getByRole('heading', { name: 'Lichtwerk' }).waitFor();
@@ -221,6 +252,8 @@ try {
   }), true);
   assert.equal(await albumCard.locator('.image-icon svg.lucide-images').count(), 1);
   assert.equal(await albumCard.getByRole('img', { name: '4 photos', exact: true }).locator('svg.lucide-images').count(), 1);
+  const albumCardLook = await cardLook(albumCard);
+  const albumCardHoverLook = await cardLook(albumCard, true);
   const albumVideo = page.getByRole('button', { name: 'Open clip.mp4', exact: true });
   const duration = albumVideo.getByRole('img', { name: 'Video duration 0:02', exact: true });
   await duration.waitFor();
@@ -240,7 +273,12 @@ try {
   await albumPhotoCount.waitFor();
   await page.getByRole('button', { name: 'Open album.jpg', exact: true })
     .locator('.card-copy').getByText('album', { exact: true }).waitFor();
-  assert.equal((await page.getByRole('button', { name: 'Open album.jpg', exact: true }).locator('.card-copy').innerText()).trim(), 'album');
+  const albumPhotoCard = page.getByRole('button', { name: 'Open album.jpg', exact: true });
+  assert.equal((await albumPhotoCard.locator('.card-copy').innerText()).trim(), 'album');
+  assert.equal(await albumPhotoCard.locator('.card-image .image-icon svg.lucide-image').count(), 1);
+  assert.equal(await albumPhotoCard.locator('.image-icon .icon-count').count(), 0);
+  assert.deepEqual(await cardLook(albumPhotoCard), albumCardLook);
+  assert.deepEqual(await cardLook(albumPhotoCard, true), albumCardHoverLook);
   assert.equal(await page.getByRole('button', { name: 'Reorder media', exact: true }).count(), 0);
   await page.getByRole('button', { name: 'Assignments' }).click();
   await dialog.getByRole('button', { name: 'Remove Person B assignment' }).waitFor();
@@ -279,6 +317,11 @@ try {
   const videoThumbnail = videoCard.locator('.video-thumbnail');
   const firstFrame = videoThumbnail.locator('.video-frame.visible [data-variant="video-start"] img');
   await firstFrame.waitFor();
+  const mediaDuration = videoCard.getByRole('img', { name: 'Video duration 0:02', exact: true });
+  await mediaDuration.waitFor();
+  assert.equal((await mediaDuration.innerText()).trim(), '0:02');
+  assert.equal(await mediaDuration.locator('svg.lucide-circle-play').count(), 1);
+  assert.deepEqual(await cardLook(videoCard), albumCardLook);
   assert.equal(await videoThumbnail.locator('[data-variant="video-middle"], [data-variant="video-end"]').count(), 0);
   await videoThumbnail.hover();
   await videoThumbnail.locator('.video-frame.visible [data-variant="video-middle"] img').waitFor();
@@ -292,6 +335,45 @@ try {
   assert.equal(await dialog.locator('video').evaluate(video => Boolean(video.currentSrc) || Boolean(video.src)), true);
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 1280, height: 900 });
+  await library.getByRole('button', { name: 'People', exact: true }).click();
+  await page.getByRole('heading', { name: 'People', exact: true }).waitFor();
+  const peopleSearch = page.getByRole('searchbox', { name: 'Search people' });
+  await peopleSearch.fill('Person A');
+  const personACard = page.locator('.person-grid button').filter({ hasText: 'Person A' });
+  await personACard.waitFor();
+  await personACard.click();
+  await page.getByRole('heading', { name: 'Person A', exact: true }).waitFor();
+  await page.locator('.profile-tabs').getByRole('button', { name: 'Media', exact: true }).click();
+  const personPhotoCard = page.getByRole('button', { name: 'Open direct.jpg', exact: true });
+  await personPhotoCard.locator('.card-image img').waitFor();
+  assert.equal(await personPhotoCard.locator('.card-image .image-icon svg.lucide-image').count(), 1);
+  assert.equal(await personPhotoCard.locator('.image-icon .icon-count').count(), 0);
+  assert.equal((await personPhotoCard.locator('.card-copy').innerText()).trim(), 'direct');
+  assert.deepEqual(await cardLook(personPhotoCard), albumCardLook);
+  assert.deepEqual(await cardLook(personPhotoCard, true), albumCardHoverLook);
+  await personPhotoCard.click();
+  await dialog.getByRole('heading', { name: 'direct', exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await library.getByRole('button', { name: 'People', exact: true }).click();
+  await page.getByRole('heading', { name: 'People', exact: true }).waitFor();
+  await peopleSearch.fill('Person B');
+  const personBCard = page.locator('.person-grid button').filter({ hasText: 'Person B' });
+  await personBCard.waitFor();
+  await personBCard.click();
+  await page.getByRole('heading', { name: 'Person B', exact: true }).waitFor();
+  await page.locator('.profile-tabs').getByRole('button', { name: 'Media', exact: true }).click();
+  const personVideoCard = page.getByRole('button', { name: 'Open clip.mp4', exact: true });
+  await personVideoCard.locator('.video-thumbnail').waitFor();
+  const personDuration = personVideoCard.getByRole('img', { name: 'Video duration 0:02', exact: true });
+  await personDuration.waitFor();
+  assert.equal((await personVideoCard.locator('.card-copy').innerText()).trim(), 'clip');
+  assert.equal(await personDuration.locator('svg.lucide-circle-play').count(), 1);
+  assert.deepEqual(await cardLook(personVideoCard), albumCardLook);
+  await personVideoCard.click();
+  await dialog.locator('video').waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
   await library.getByRole('button', { name: 'Tags', exact: true }).click();
   await page.getByRole('heading', { name: 'Tags', exact: true }).waitFor();
   const reviewResponse = page.waitForResponse(response => {

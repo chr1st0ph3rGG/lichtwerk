@@ -1,12 +1,9 @@
 <script>
-  import { text, format, mediaTitle, formatDuration } from './i18n.js';
   import { tick } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
-  import { ArrowDown, ArrowUp, Check, CirclePlay, Globe, Images, Video } from 'lucide-svelte';
-  import IconCount from './IconCount.svelte';
-  import Preview from './Preview.svelte';
-  import VideoPreview from './VideoPreview.svelte';
-  import TagThumbnail from './TagThumbnail.svelte';
+  import AlbumCard from './AlbumCard.svelte';
+  import PhotoCard from './PhotoCard.svelte';
+  import VideoCard from './VideoCard.svelte';
 
   let {
     items,
@@ -20,15 +17,6 @@
   } = $props();
   const durations = new SvelteMap();
 
-  function cardLabel(item) {
-    let name = item.name;
-    if (albumMode) {
-      if (item.site_name) name += ' · ' + item.site_name;
-      if (item.source_path) name += ' · ' + item.source_path;
-    }
-    return format(select ? text.selectItem : text.openItem, { name });
-  }
-
   let grid = $state();
   let columns = $state(1);
   let rowHeight = $state(270);
@@ -39,12 +27,10 @@
   let end = $derived(Math.min(totalRows, start + visibleRows));
   let visible = $derived(items.slice(start * columns, end * columns));
 
-  // Album tag ids and standalone video media ids can coincide, and two site
-  // albums can share one album tag id, so keys include the logical card kind
-  // and resolved site.
+  // Album tag ids and standalone video media ids can coincide, so keys include
+  // the card kind.
   function key(item) {
     if (item.video) return 'v' + item.id;
-    if (item.site_id != null) return 'a' + item.site_id + ':' + item.id;
     return (albumMode ? 'a' : 'm') + item.id;
   }
 
@@ -84,79 +70,25 @@
   style:padding-bottom={(totalRows - end) * rowHeight + 'px'}
 >
   {#each visible as item (key(item))}
-    {@const title = !albumMode || item.video ? mediaTitle(item.name) : item.name}
     {@const video = item.video ?? (item.kind === 'video' ? item : null)}
     {@const videoKey = video ? video.id + '-' + video.version : null}
-    {@const duration = videoKey ? durations.get(videoKey) : undefined}
-    <div class="media-tile">
-      <button
-        class="media-card"
-        class:media-selected={select && selectedIds?.has(item.id)}
-        onclick={(event) => (select ? select(item, event.shiftKey) : open(item))}
-        aria-label={cardLabel(item)}
-        aria-pressed={select ? selectedIds?.has(item.id) : undefined}
-      >
-        <div class="card-image">
-          {#if select}
-            <span class="media-selection-mark" aria-hidden="true">
-              {#if selectedIds?.has(item.id)}<Check size={16} />{/if}
-            </span>
-          {/if}
-          {#if video}
-            {#key videoKey}
-              <VideoPreview
-                id={video.id}
-                version={video.version}
-                onduration={item.video ? (seconds) => durations.set(videoKey, seconds) : undefined}
-              />
-            {/key}
-            {#if albumMode && duration !== undefined}
-              {@const time = formatDuration(duration)}
-              <span class="image-icon" role="img" aria-label={format(text.videoDuration, { time })}>
-                <CirclePlay size={14} aria-hidden="true" />
-                <span aria-hidden="true">{time}</span>
-              </span>
-            {:else}
-              <span class="image-icon"><Video size={15} /></span>
-            {/if}
-          {:else if albumMode}
-            <TagThumbnail id={item.id} {revision} />
-            <span class="image-icon">
-              <IconCount icon={Images} labels={text.photoTotal} count={item.media_count} />
-            </span>
-          {:else}
-            {#key item.id + '-' + item.version}
-              <Preview id={item.id} version={item.version} kind={item.kind} />
-            {/key}
-          {/if}
-        </div>
-        <div class="card-copy">
-          <strong title={item.source_path ?? title}>{title}</strong>
-          {#if albumMode && item.site_name}
-            <span class="site-name"><Globe size={13} aria-hidden="true" /><span>{item.site_name}</span></span>
-          {/if}
-        </div>
-      </button>
-      {#if move}
-        <div class="card-order">
-          <button
-            class="icon-button"
-            disabled={moving}
-            aria-label={format(text.earlier, { name: item.name })}
-            onclick={() => move(item, -1)}
-          >
-            <ArrowUp size={15} />
-          </button>
-          <button
-            class="icon-button"
-            disabled={moving}
-            aria-label={format(text.later, { name: item.name })}
-            onclick={() => move(item, 1)}
-          >
-            <ArrowDown size={15} />
-          </button>
-        </div>
-      {/if}
-    </div>
+    {@const selected = Boolean(select && selectedIds?.has(item.id))}
+    {#if video}
+      <VideoCard
+        {item}
+        {video}
+        duration={durations.get(videoKey)}
+        onduration={(seconds) => durations.set(videoKey, seconds)}
+        {open}
+        {select}
+        {selected}
+        {move}
+        {moving}
+      />
+    {:else if albumMode}
+      <AlbumCard {item} {open} {select} {selected} {move} {moving} {revision} />
+    {:else}
+      <PhotoCard {item} {open} {select} {selected} {move} {moving} />
+    {/if}
   {/each}
 </div>
