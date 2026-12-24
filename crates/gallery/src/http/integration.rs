@@ -1429,37 +1429,27 @@ async fn concrete_site_albums_and_derived_people(db: PgPool) -> Result<()> {
         1
     );
     for (site, album, photo) in [(a, first, one), (b, second, two)] {
-        let detail = g.get(&format!("/api/sites/{site}/albums/{album}")).await?;
-        assert_eq!(detail["site_ids"], json!([site]));
+        let detail = g.get(&format!("/api/albums/{album}")).await?;
+        assert_eq!(detail["site_id"], json!(site));
         assert_eq!(detail["media_count"], 1);
         let cards = g.get(&format!("/api/sites/{site}/albums")).await?;
         assert_eq!(cards["items"][0]["id"], album);
         assert_eq!(cards["items"][0]["media_count"], 1);
-        let media = collect_media_ids(
-            &g,
-            &format!("/api/media?gallery={album}&site={site}&limit=1"),
-        )
-        .await?;
+        let media = collect_media_ids(&g, &format!("/api/media?gallery={album}&limit=1")).await?;
         assert_eq!(media, vec![photo]);
         assert_eq!(
             g.get(&format!("/api/sites/{site}")).await?["album_count"],
             1
         );
     }
-    for path in [
-        format!("/api/sites/{b}/albums/{first}"),
-        format!("/api/media?gallery={first}&site={b}"),
-        format!("/api/media?gallery={first}"),
-    ] {
-        let response = g
-            .request(
-                Request::get(path)
-                    .header("cookie", &g.cookie)
-                    .body(Body::empty())?,
-            )
-            .await?;
-        assert_eq!(response.status(), 404);
-    }
+    let response = g
+        .request(
+            Request::get(format!("/api/sites/{b}/albums/{first}"))
+                .header("cookie", &g.cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), 404);
     catalog::bulk_label(&g.state, &[one], vec![anna], None, true).await?;
     assert_eq!(
         g.get("/api/tags?scope=person&q=Anna").await?["items"][0]["album_count"],
@@ -1570,42 +1560,25 @@ async fn concrete_site_album_counts_and_order_follow_actual_memberships(db: PgPo
     let one = g.id("2.jpg").await?;
     let two = g.id("10.jpg").await?;
     let album = scoped_album(&g, "Gallery", site, &[one, two]).await?;
-    let path = format!("/api/media?gallery={album}&site={site}&limit=1");
+    let path = format!("/api/media?gallery={album}&limit=1");
     assert_eq!(collect_media_ids(&g, &path).await?, vec![one, two]);
-    tag_media::move_item_site(&g.state, site, album, two, -1).await?;
+    tag_media::move_item(&g.state, album, two, -1).await?;
     assert_eq!(collect_media_ids(&g, &path).await?, vec![two, one]);
-    tag_media::reset_order_site(&g.state, site, album).await?;
+    tag_media::reset_order(&g.state, album).await?;
     assert_eq!(collect_media_ids(&g, &path).await?, vec![one, two]);
-    assert!(tag_media::site_cover_contains_media(&g.state, site, album, one).await?);
-    assert!(
-        !tag_media::site_cover_contains_media(&g.state, site, album, g.id("50%_off.jpg").await?)
-            .await?
-    );
-    assert!(
-        tag_media::site_automatic_cover(&g.state, site, album)
-            .await?
-            .is_some()
-    );
     let bytes = [0xff, 0xd8, 0xff, 0xd9];
-    tag_media::save_site_cover(&g.state, site, album, &bytes, Some(one), None).await?;
+    tag_media::save_cover(&g.state, album, &bytes, Some(one), None).await?;
     assert_eq!(
-        tag_media::site_stored_cover(&g.state, site, album)
+        tag_media::stored_cover(&g.state, album)
             .await?
             .expect("cover")
             .image,
         Some(bytes.to_vec())
     );
-    tag_media::reset_site_cover(&g.state, site, album).await?;
-    assert!(
-        tag_media::site_stored_cover(&g.state, site, album)
-            .await?
-            .is_none()
-    );
-    assert!(
-        crate::media::warm_album(&g.state, album, Some(site))
-            .await?
-            .is_some()
-    );
+    assert!(tag_media::automatic_cover(&g.state, album).await?.is_some());
+    tag_media::reset_cover(&g.state, album).await?;
+    assert!(tag_media::stored_cover(&g.state, album).await?.is_none());
+    assert!(crate::media::warm_album(&g.state, album).await?.is_some());
     for id in [one, two] {
         sqlx::query("UPDATE media SET available=false WHERE id=$1")
             .bind(id)
@@ -1629,7 +1602,7 @@ async fn concrete_site_album_counts_and_order_follow_actual_memberships(db: PgPo
         1
     );
     assert_eq!(
-        g.get(&format!("/api/sites/{site}/albums/{album}")).await?["media_count"],
+        g.get(&format!("/api/albums/{album}")).await?["media_count"],
         1
     );
     Ok(())

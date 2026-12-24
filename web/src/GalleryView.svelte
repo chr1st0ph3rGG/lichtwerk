@@ -56,8 +56,7 @@
     void coverRevision;
     const album = route.album;
     if (album === null || pending || route.legacy) return;
-    const site = route.page === 'sites' && route.site !== null ? route.site : null;
-    const path = site === null ? `/albums/${album}/previews` : `/sites/${site}/albums/${album}/previews`;
+    const path = `/albums/${album}/previews`;
     const controller = new AbortController();
     api(path, { body: {}, signal: controller.signal }).catch(() => {});
     return () => controller.abort();
@@ -81,15 +80,12 @@
   }
 
   function open(item) {
-    if (albumMode && !item.video) {
-      const contextSite = route.page === 'sites' && route.album === null ? route.site : null;
-      openAlbum(item, contextSite);
-    } else onshowasset(item.video ?? item);
+    if (albumMode && !item.video) openAlbum(item);
+    else onshowasset(item.video ?? item);
   }
 
   function orderPath() {
-    const site = route.page === 'sites' && route.site !== null && route.album !== null ? route.site : null;
-    return site === null ? `/tags/${activeTag.id}/order` : `/sites/${site}/albums/${activeTag.id}/order`;
+    return `/tags/${activeTag.id}/order`;
   }
 
   async function moveItem(item, direction) {

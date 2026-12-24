@@ -6,7 +6,7 @@
   import { text } from './i18n.js';
   import { api } from './api.svelte.js';
 
-  let { asset, onclose, onsaved, site = null } = $props();
+  let { asset, onclose, onsaved } = $props();
   let dialog;
   let tags = $state(null);
   let tagId = $state(null);
@@ -53,12 +53,7 @@
             <TagOptionList {tags} />
           </select>
         </label>
-        <CoverEditor
-          {asset}
-          {tagId}
-          onsaved={save}
-          site={tags?.find((tag) => tag.id === tagId)?.namespace === 'album' ? site : null}
-        />
+        <CoverEditor {asset} {tagId} onsaved={save} />
       </section>
     {/if}
   </div>

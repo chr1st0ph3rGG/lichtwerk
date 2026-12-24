@@ -2,15 +2,11 @@
   import { Image } from 'lucide-svelte';
   import { untrack } from 'svelte';
   import { cachedPreview, previewCache, rememberPreview } from './previewCache.svelte.js';
-  let { id, revision = 0, initials = '', site = null } = $props();
+  let { id, revision = 0, initials = '' } = $props();
   let active = $state(false);
   let loaded = $state(null);
   let element = $state();
-  const url = $derived(
-    site === null || site === undefined
-      ? `/api/tags/${id}/cover?revision=${revision}`
-      : `/api/tags/${id}/cover?site=${site}&revision=${revision}`
-  );
+  const url = $derived(`/api/tags/${id}/cover?revision=${revision}`);
   const thumbnail = $derived(
     loaded?.requestUrl === url && loaded.revision === previewCache.revision ? loaded.objectUrl : ''
   );

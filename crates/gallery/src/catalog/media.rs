@@ -1,7 +1,4 @@
-use super::{
-    Cursor, Filter, KindFilter, Page, PageError, Target, add_filters, album_has_sites,
-    album_in_site, get_tag,
-};
+use super::{Cursor, Filter, KindFilter, Page, PageError, Target, add_filters, get_tag};
 use crate::{State, media::MediaKind};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, QueryBuilder};
@@ -27,21 +24,6 @@ pub async fn media(
     } else {
         None
     };
-    if filter.site.is_none()
-        && let Some(tag) = anchor.as_ref()
-        && tag.namespace == "album"
-        && album_has_sites(state, tag.id).await?
-    {
-        return Err(sqlx::Error::RowNotFound.into());
-    }
-    if let Some(site) = filter.site {
-        let Some(tag) = anchor.as_ref() else {
-            return Err(sqlx::Error::RowNotFound.into());
-        };
-        if tag.namespace != "album" || !album_in_site(state, site, tag.id).await? {
-            return Err(sqlx::Error::RowNotFound.into());
-        }
-    }
     let mut builder = QueryBuilder::new(
         "SELECT a.id,a.name,a.kind,a.version,a.person_id,a.album_id FROM media a",
     );

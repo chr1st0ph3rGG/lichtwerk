@@ -6,7 +6,7 @@
   import TagLabel from './TagLabel.svelte';
   import { tagNamespaceStyle, tagTone } from './tagAppearance.js';
 
-  let { albumId, revision = 0, site = null } = $props();
+  let { albumId, revision = 0 } = $props();
   let groups = $state([]);
 
   $effect(() => {
@@ -14,9 +14,7 @@
     // Refresh the tag summary after a scan imports new assignments.
     revision;
     groups = [];
-    const path =
-      site === null || site === undefined ? `/albums/${albumId}/tags` : `/sites/${site}/albums/${albumId}/tags`;
-    api(path, { signal: controller.signal })
+    api(`/albums/${albumId}/tags`, { signal: controller.signal })
       .then((result) => {
         if (!controller.signal.aborted) groups = result;
       })

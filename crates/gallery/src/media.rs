@@ -323,19 +323,13 @@ async fn backfill(state: &State) -> Result<bool> {
 }
 
 /// Queue large previews for the photos of an album while it is being viewed.
-/// With `site`, only the photos of that logical album are queued. Returns
-/// `None` when the id is not an album tag or the site combination is invalid.
-pub async fn warm_album(state: &State, album: i64, site: Option<i64>) -> sqlx::Result<Option<u64>> {
+/// Returns `None` when the id is not an album tag.
+pub async fn warm_album(state: &State, album: i64) -> sqlx::Result<Option<u64>> {
     let namespace: Option<String> = sqlx::query_scalar("SELECT namespace FROM tags WHERE id=$1")
         .bind(album)
         .fetch_optional(&state.db)
         .await?;
     if namespace.as_deref() != Some("album") {
-        return Ok(None);
-    }
-    if let Some(site) = site
-        && !crate::catalog::album_in_site(state, site, album).await?
-    {
         return Ok(None);
     }
     let suffix = profiles::profile(&state.db, Variant::Large.profile())

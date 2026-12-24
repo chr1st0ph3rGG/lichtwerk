@@ -2,7 +2,6 @@
 // view (page, opened album, person, site, or tag) and for the gallery filters,
 // so a reload restores the view, the browser buttons work, and views can be
 // shared. The Rust service answers every application path with index.html.
-import { api } from './api.svelte.js';
 import {
   peopleDirectory,
   resetPeopleDirectory,
@@ -24,7 +23,7 @@ function id(value) {
 function parse(url) {
   const segments = url.pathname.split('/').filter(Boolean);
   const [head = 'media', first] = segments;
-  const page = pages.includes(head) ? head : 'media';
+  let page = pages.includes(head) ? head : 'media';
   const params = url.searchParams;
   const kind = params.get('kind');
   let album = null;
@@ -41,8 +40,16 @@ function parse(url) {
       legacy = person !== null && album !== null;
     }
   } else if (page === 'sites') {
-    site = id(first);
-    if (segments[2] === 'albums') album = id(segments[3]);
+    const siteId = id(first);
+    const siteAlbum = segments[2] === 'albums' ? id(segments[3]) : null;
+    if (siteId !== null && siteAlbum !== null) {
+      // Old /sites/<site>/albums/<album> links redirect to the concrete album.
+      page = 'albums';
+      album = siteAlbum;
+      legacy = true;
+    } else {
+      site = siteId;
+    }
   } else if (page === 'tags') {
     tag = id(first);
   }
@@ -120,34 +127,20 @@ function onPopState() {
   historyNavigation.action = 'pop';
   historyNavigation.pendingScroll = target;
   historyNavigation.sequence += 1;
-  navigationIntent += 1;
   sync();
 }
 
 window.addEventListener('popstate', onPopState);
 
-// Builds the path of a page and its opened entity. A site-scoped album nests
-// below the site: /sites/7/albums/3. Standalone albums use /albums/3.
-export function pagePath({ page, id: entity = null, album = null }) {
-  let path = '/' + page;
-  if (entity !== null) path += '/' + entity;
-  if (album !== null) path += '/albums/' + album;
-  return path;
+// Builds the path of a page and its opened album. Albums have concrete ids,
+// so `/albums/3` works for site-associated and site-less albums alike.
+export function pagePath({ page, id: entity = null }) {
+  return entity === null ? '/' + page : '/' + page + '/' + entity;
 }
 
-export function albumPath(album, contextSite = null) {
-  const siteIds = Array.isArray(album.site_ids) ? album.site_ids : null;
-  if (contextSite !== null && (siteIds === null || siteIds.includes(contextSite))) {
-    return pagePath({ page: 'sites', id: contextSite, album: album.id });
-  }
-  if (Number.isInteger(album.site_id)) {
-    return pagePath({ page: 'sites', id: album.site_id, album: album.id });
-  }
-  if (siteIds?.length === 1) return pagePath({ page: 'sites', id: siteIds[0], album: album.id });
+export function albumPath(album) {
   return pagePath({ page: 'albums', id: album.id });
 }
-
-let navigationIntent = 0;
 
 export function navigate(path, { replace = false, preserveEntry = false } = {}) {
   const currentPath = location.pathname + location.search;
@@ -155,7 +148,6 @@ export function navigate(path, { replace = false, preserveEntry = false } = {}) 
     sync();
     return;
   }
-  navigationIntent += 1;
   let state = currentState();
   if (replace) {
     const entry = preserveEntry && state.entryId ? state.entryId : makeEntry();
@@ -244,31 +236,11 @@ export function openSite(site) {
   go(pagePath({ page: 'sites', id: site.id }));
 }
 
-export async function openAlbum(item, contextSite = null) {
+export function openAlbum(item) {
   if (!item || item.id == null) return;
-  const token = ++navigationIntent;
-  captureDirectoryScroll();
   remember(item);
-  let path;
-  if (contextSite !== null || Number.isInteger(item.site_id) || Array.isArray(item.site_ids)) {
-    path = albumPath(item, contextSite);
-  } else {
-    let album = item;
-    try {
-      const detail = await api('/albums/' + item.id);
-      if (token !== navigationIntent) return;
-      remember(detail);
-      album = detail;
-      path = albumPath(detail);
-    } catch {
-      if (token !== navigationIntent) return;
-      path = pagePath({ page: 'albums', id: item.id });
-    }
-    if (token !== navigationIntent) return;
-    remember(album);
-  }
-  if (token !== navigationIntent) return;
-  go(path);
+  captureDirectoryScroll();
+  go(pagePath({ page: 'albums', id: item.id }));
 }
 
 export function openTags(tag) {
@@ -280,6 +252,6 @@ export function openTags(tag) {
 export async function openDirectoryTag(tag) {
   if (tag.namespace === 'site') openSite(tag);
   else if (tag.namespace === 'person') openProfile(tag);
-  else if (tag.namespace === 'album') await openAlbum(tag, Number.isInteger(tag.site_id) ? tag.site_id : null);
+  else if (tag.namespace === 'album') openAlbum(tag);
   else openTags(tag);
 }

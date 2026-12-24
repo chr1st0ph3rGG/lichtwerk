@@ -1,7 +1,7 @@
 <script>
   import { text, countLabel } from './i18n.js';
   import { tick, untrack } from 'svelte';
-  import { Album, ChevronRight, CircleAlert, Database, Images, RefreshCw, Settings2, Tag, X } from 'lucide-svelte';
+  import { Album, CircleAlert, Database, Images, RefreshCw, Settings2, Tag, X } from 'lucide-svelte';
   import { api, session } from './api.svelte.js';
   import { createGallery } from './gallery.svelte.js';
   import { createSelection } from './selection.svelte.js';
@@ -11,7 +11,6 @@
     navigate,
     openDirectoryTag,
     openPage,
-    pagePath,
     patch,
     restoreScrollForEntry,
     route
@@ -51,28 +50,15 @@
   const site = $derived(route.site !== null && known[route.site]?.namespace === 'site' ? known[route.site] : null);
   const profile = $derived(route.person === null ? null : (known[route.person] ?? null));
   const openedTag = $derived(route.tag === null ? null : (known[route.tag] ?? null));
-  const activeTag = $derived(
-    route.legacy ? null : (album ?? openedTag ?? profile ?? (page === 'sites' && route.album === null ? site : null))
-  );
+  const activeTag = $derived(route.legacy ? null : (album ?? openedTag ?? profile ?? (page === 'sites' ? site : null)));
   let bulkMessage = $state('');
   let overlay = $state(null);
-  let membership = $state({ key: '', checking: false, invalid: false, media_count: null });
   let legacyStatus = $state('idle');
-  let standaloneStatus = $state('idle');
-  let standaloneSites = $state([]);
+  let albumStatus = $state('idle');
   const selection = createSelection();
   const selecting = $derived(selection.active);
-  const siteAlbum = $derived(route.page === 'sites' && route.site !== null && route.album !== null);
-  const standaloneAlbum = $derived(route.page === 'albums' && route.album !== null);
-  const standaloneChoice = $derived(standaloneAlbum && standaloneStatus === 'multi');
-  const membershipKey = $derived(siteAlbum ? `${route.site}:${route.album}` : '');
-  const albumMediaCount = $derived(
-    siteAlbum
-      ? membership.key === membershipKey && !membership.checking
-        ? membership.media_count
-        : null
-      : (album?.media_count ?? null)
-  );
+  const albumRoute = $derived(route.page === 'albums' && route.album !== null);
+  const albumMediaCount = $derived(album?.media_count ?? null);
 
   function resolutionTargets() {
     if (route.legacy) return [];
@@ -96,23 +82,21 @@
   const pending = $derived(
     (route.legacy && legacyStatus !== 'missing') ||
       targets.some((target) => known[target.id] === undefined) ||
-      (siteAlbum && (membership.key !== membershipKey || membership.checking)) ||
-      (standaloneAlbum && standaloneStatus !== 'ready' && standaloneStatus !== 'missing')
+      (albumRoute && !route.legacy && albumStatus !== 'ready' && albumStatus !== 'missing')
   );
   const missing = $derived(
     (route.legacy && legacyStatus === 'missing') ||
       (route.site !== null &&
         known[route.site] !== undefined &&
         (known[route.site] === null || known[route.site].namespace !== 'site')) ||
-      (route.page !== 'sites' &&
-        route.album !== null &&
-        !route.legacy &&
-        known[route.album] !== undefined &&
-        (known[route.album] === null ||
-          (known[route.album].namespace != null && known[route.album].namespace !== 'album'))) ||
       (route.person !== null && !route.legacy && known[route.person] === null) ||
-      (route.tag !== null && known[route.tag] === null) ||
-      (siteAlbum && membership.key === membershipKey && membership.invalid)
+      (albumRoute &&
+        !route.legacy &&
+        (albumStatus === 'missing' ||
+          (known[route.album] !== undefined &&
+            (known[route.album] === null ||
+              (known[route.album].namespace != null && known[route.album].namespace !== 'album'))))) ||
+      (route.tag !== null && known[route.tag] === null)
   );
   const gallery = createGallery({
     enabled: () => session.status === 'active' && !route.legacy && !pending && !missing,
@@ -129,14 +113,7 @@
     overlay?.type === 'asset' ? viewerItems.findIndex((item) => item.id === overlay.item.id) : -1
   );
   const fallback = $derived.by(() => {
-    if (route.album !== null) {
-      if (route.site !== null) {
-        return site
-          ? { path: pagePath({ page: 'sites', id: route.site }), label: site.name }
-          : { path: '/sites', label: text.sites };
-      }
-      return { path: '/albums', label: text.allAlbums };
-    }
+    if (route.album !== null) return { path: '/albums', label: text.allAlbums };
     if (route.tag !== null) return { path: '/tags', label: text.tags };
     if (route.person !== null) return { path: '/people', label: text.allPeople };
     if (route.site !== null) return { path: '/sites', label: text.sites };
@@ -214,72 +191,22 @@
   });
 
   $effect(() => {
-    if (session.status !== 'active' || !siteAlbum) {
-      if (membership.key !== '') {
-        membership = { key: '', checking: false, invalid: false, media_count: null };
-      }
-      return;
-    }
-    const key = membershipKey;
-    const controller = new AbortController();
-    membership = { key, checking: true, invalid: false, media_count: null };
-    api(`/sites/${route.site}/albums/${route.album}`, { signal: controller.signal })
-      .then((detail) => {
-        if (controller.signal.aborted) return;
-        const tag = { ...detail };
-        delete tag.media_count;
-        delete tag.site_ids;
-        delete tag.sites;
-        remember(tag);
-        membership = {
-          key,
-          checking: false,
-          invalid: false,
-          media_count: detail.media_count ?? null
-        };
-      })
-      .catch((cause) => {
-        if (controller.signal.aborted) return;
-        setError(cause.message);
-        membership = { key, checking: false, invalid: true, media_count: null };
-      });
-    return () => controller.abort();
-  });
-
-  $effect(() => {
-    if (session.status !== 'active' || !standaloneAlbum) {
-      standaloneStatus = 'idle';
-      standaloneSites = [];
+    if (session.status !== 'active' || !albumRoute || route.legacy) {
+      albumStatus = 'idle';
       return;
     }
     const albumId = route.album;
     const controller = new AbortController();
-    standaloneStatus = 'loading';
-    standaloneSites = [];
+    albumStatus = 'loading';
     api(`/albums/${albumId}`, { signal: controller.signal })
       .then((detail) => {
         if (controller.signal.aborted) return;
-        const sites =
-          Array.isArray(detail.sites) && detail.sites.length
-            ? detail.sites
-            : (detail.site_ids ?? []).map((id) => ({
-                id,
-                name: tagStore.known[id]?.name ?? `#${id}`
-              }));
         remember(detail);
-        if (sites.length === 1) {
-          standaloneStatus = 'redirect';
-          navigate(albumPath(detail, sites[0].id) + location.search, { replace: true });
-        } else if (sites.length > 1) {
-          standaloneSites = sites;
-          standaloneStatus = 'multi';
-        } else {
-          standaloneStatus = 'ready';
-        }
+        albumStatus = 'ready';
       })
       .catch((cause) => {
         if (controller.signal.aborted) return;
-        standaloneStatus = 'missing';
+        albumStatus = 'missing';
         tagStore.known[albumId] = null;
         setError(cause.message);
       });
@@ -323,11 +250,7 @@
   }
 
   function showEditor(type, item) {
-    overlay = {
-      type,
-      item,
-      site: type === 'tag' && item?.namespace === 'album' && siteAlbum ? route.site : null
-    };
+    overlay = { type, item };
   }
 
   async function stepMedia(direction) {
@@ -378,21 +301,17 @@
   <div class="heading-row">
     <div class="heading">
       {#if activeTag}<div class="heading-thumbnail">
-          <TagThumbnail
-            id={activeTag.id}
-            revision={coverRevision}
-            site={siteAlbum && activeTag.namespace === 'album' ? route.site : null}
-          />
+          <TagThumbnail id={activeTag.id} revision={coverRevision} />
         </div>{/if}
       <h1>{title}</h1>
       {#if albumMediaCount != null}
         <p><IconCount icon={Images} labels={text.photoTotal} count={albumMediaCount} /></p>
       {/if}
-      {#if page === 'sites' && route.album === null && site?.album_count != null}
+      {#if page === 'sites' && site?.album_count != null}
         <p><IconCount icon={Album} labels={text.albumTotal} count={site.album_count} /></p>
       {/if}
       {#if album}
-        <AlbumTags albumId={album.id} revision={scanRevision} site={siteAlbum ? route.site : null} />
+        <AlbumTags albumId={album.id} revision={scanRevision} />
       {/if}
       {#if activeTag?.description}<p class="tag-description">{activeTag.description}</p>{/if}
       {#if page === 'media'}<p>{text.mediaDescription}</p>{/if}
@@ -444,21 +363,6 @@
       </section>
     {:else if route.legacy}
       <p class="empty" aria-live="polite">{text.loadingGallery}</p>
-    {:else if standaloneChoice}
-      <section class="site-choice" aria-label={text.chooseSite}>
-        <h2>{text.chooseSite}</h2>
-        <div class="site-choice-options">
-          {#each standaloneSites as site (site.id)}
-            <button
-              class="directory-card"
-              onclick={() => navigate(albumPath({ id: route.album, site_id: site.id }) + location.search)}
-            >
-              <strong>{site.name}</strong>
-              <ChevronRight size={17} />
-            </button>
-          {/each}
-        </div>
-      </section>
     {:else}
       <GalleryView
         {gallery}
@@ -495,7 +399,6 @@
 {#if overlay?.type === 'asset'}
   <MediaViewer
     item={overlay.item}
-    site={siteAlbum ? route.site : null}
     onclose={() => (overlay = null)}
     onstep={stepMedia}
     previous={mediaIndex > 0}
@@ -517,7 +420,7 @@
         </div>
         {#key overlay.type + overlay.item.id}
           {#if overlay.type === 'tag'}
-            <TagEditor tag={overlay.item} revision={coverRevision} site={overlay.site ?? null} />
+            <TagEditor tag={overlay.item} revision={coverRevision} />
           {:else}
             <LabelEditor target={overlay.type} id={overlay.item.id} />
           {/if}

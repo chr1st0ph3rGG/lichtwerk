@@ -78,11 +78,11 @@ albums = measure("site albums", f"/api/sites/{site_id}/albums?limit=72", check_s
 # Cover selection is a separate request per visible card. The worker is
 # stopped in this profile, so missing previews must remain queued.
 album_ids = [item["id"] for item in albums["items"][:24]]
-for label in ("site album covers (first lookup)", "site album covers (repeat lookup)"):
+for label in ("album covers (first lookup)", "album covers (repeat lookup)"):
     timings = []
     for album_id in album_ids:
         start = time.perf_counter()
-        with client.open(base + f"/api/sites/{site_id}/albums/{album_id}/cover", timeout=15) as result:
+        with client.open(base + f"/api/tags/{album_id}/cover", timeout=15) as result:
             assert result.status == 202, label
             assert json.load(result)["state"] == "queued", label
         timings.append((time.perf_counter() - start) * 1000)

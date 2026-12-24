@@ -229,7 +229,6 @@
               id={entry.id}
               {revision}
               initials={entry.namespace === 'person' ? entry.name.slice(0, 2).toUpperCase() : undefined}
-              site={entry.namespace === 'album' ? (entry.site_id ?? null) : null}
             />
           </span>
           <span class="directory-card-copy">

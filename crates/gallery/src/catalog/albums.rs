@@ -3,7 +3,7 @@ use super::{
     get_tag, push_album_cards,
 };
 use crate::State;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sqlx::{FromRow, Postgres, QueryBuilder, types::Json};
 
 #[derive(Serialize, FromRow)]
@@ -25,70 +25,27 @@ impl Album {
     }
 }
 
-#[derive(Serialize, Deserialize, FromRow)]
-pub struct SiteRef {
-    id: i64,
-    name: String,
-}
-
-/// Person-independent album lookup with the sites the album belongs to.
 #[derive(Serialize, FromRow)]
 pub struct AlbumDetail {
     #[serde(flatten)]
     #[sqlx(flatten)]
     tag: Term,
     media_count: i64,
-    site_ids: Json<Vec<i64>>,
-    sites: Json<Vec<SiteRef>>,
-}
-
-impl AlbumDetail {
-    #[allow(dead_code)]
-    pub fn belongs_to_site(&self, site_id: i64) -> bool {
-        self.site_ids.0.contains(&site_id)
-    }
+    site_id: Option<i64>,
+    site_name: Option<String>,
 }
 
 pub async fn album_detail(state: &State, id: i64) -> sqlx::Result<AlbumDetail> {
     sqlx::query_as(
         "SELECT a.id,a.name,a.namespace,COALESCE(a.description,a.lua_description) AS description,
                 a.source_path,a.manual_order,a.image_count AS media_count,
-                CASE WHEN a.site_id IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(a.site_id) END AS site_ids,
-                CASE WHEN s.id IS NULL THEN '[]'::jsonb ELSE
-                    jsonb_build_array(jsonb_build_object('id',s.id,'name',s.name)) END AS sites
+                a.site_id,s.name AS site_name
          FROM tags a LEFT JOIN tags s ON s.id=a.site_id
          WHERE a.id=$1 AND a.namespace='album'",
     )
     .bind(id)
     .fetch_one(&state.db)
     .await
-}
-
-/// Validate a site route without reconstructing the album from its media.
-pub async fn album_in_site(state: &State, site: i64, album: i64) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM tags WHERE id=$2 AND namespace='album' AND site_id=$1)",
-    )
-    .bind(site)
-    .bind(album)
-    .fetch_one(&state.db)
-    .await
-}
-
-pub async fn album_has_sites(state: &State, album: i64) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM tags WHERE id=$1 AND namespace='album' AND site_id IS NOT NULL)",
-    )
-    .bind(album)
-    .fetch_one(&state.db)
-    .await
-}
-
-pub async fn site_album_detail(state: &State, site: i64, album: i64) -> sqlx::Result<AlbumDetail> {
-    if !album_in_site(state, site, album).await? {
-        return Err(sqlx::Error::RowNotFound);
-    }
-    album_detail(state, album).await
 }
 
 pub(super) enum AnchorKey {
@@ -359,7 +316,6 @@ pub async fn albums(
         person: filter.person,
         album: None,
         gallery: None,
-        site: None,
         kind: None,
         tags: filter.tags.clone(),
         q: filter.q.clone(),
@@ -433,18 +389,8 @@ pub struct AlbumTagGroup {
 
 /// Tags assigned to the photos of an album, grouped by namespace. Album tags
 /// themselves are memberships rather than labels and stay out of the list.
-/// With `site`, only the media of that logical album are considered.
-pub async fn album_tags(
-    state: &State,
-    id: i64,
-    site: Option<i64>,
-) -> sqlx::Result<Vec<AlbumTagGroup>> {
+pub async fn album_tags(state: &State, id: i64) -> sqlx::Result<Vec<AlbumTagGroup>> {
     if get_tag(state, id).await?.namespace != "album" {
-        return Err(sqlx::Error::RowNotFound);
-    }
-    if let Some(site) = site
-        && !album_in_site(state, site, id).await?
-    {
         return Err(sqlx::Error::RowNotFound);
     }
     let tags: Vec<Term> = sqlx::query_as(

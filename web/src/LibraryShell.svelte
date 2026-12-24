@@ -14,8 +14,7 @@
   ];
   const states = text.scanState;
   const page = $derived(route.page);
-  // An open album detail page belongs to the Albums section, including a
-  // site-scoped album below /sites/{site}/albums/{album}.
+  // An open album detail page belongs to the Albums section.
   const active = $derived(route.album !== null ? 'albums' : page);
   let mobileMenu = $state(false);
 
