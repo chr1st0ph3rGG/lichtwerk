@@ -27,12 +27,10 @@
   let end = $derived(Math.min(totalRows, start + visibleRows));
   let visible = $derived(items.slice(start * columns, end * columns));
 
-  // Album tag ids and standalone video media ids can coincide, and two site
-  // albums can share one album tag id, so keys include the logical card kind
-  // and resolved site.
+  // Album tag ids and standalone video media ids can coincide, so keys include
+  // the card kind.
   function key(item) {
     if (item.video) return 'v' + item.id;
-    if (item.site_id != null) return 'a' + item.site_id + ':' + item.id;
     return (albumMode ? 'a' : 'm') + item.id;
   }
 

@@ -27,7 +27,7 @@
   {moving}
 >
   {#snippet media()}
-    <TagThumbnail id={item.id} {revision} site={item.site_id ?? null} />
+    <TagThumbnail id={item.id} {revision} />
     <span class="image-icon">
       <IconCount icon={Images} labels={text.photoTotal} count={item.media_count} />
     </span>

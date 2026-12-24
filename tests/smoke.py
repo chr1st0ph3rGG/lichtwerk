@@ -179,7 +179,7 @@ if fixture := os.environ.get("TEST_FIXTURE"):
     studio_albums = [entry for entry in call("/api/albums")["items"] if entry["name"] == "Studio"]
     assert {entry["source_path"] for entry in studio_albums} == {"Person A/Studio", "Person B/Studio"}
     assert len({entry["id"] for entry in studio_albums}) == 2
-    site_album = f"gallery={album['id']}&site={site['id']}"
+    site_album = f"gallery={album['id']}"
     first = call(f"/api/media?{site_album}&limit=2")
     second = call(f"/api/media?{site_album}&limit=2&cursor={first['next']}")
     assert [item["name"] for item in first["items"] + second["items"]] == [
@@ -216,12 +216,12 @@ if fixture := os.environ.get("TEST_FIXTURE"):
     else:
         raise AssertionError("Automatic tag cover was not generated")
     assert call(cover_path, raw=True) == (200, automatic_cover)
-    call(f"/api/sites/{site['id']}/albums/{album['id']}/order", {"media_id": numbered["10.jpg"], "direction": -1})
+    call(f"/api/tags/{album['id']}/order", {"media_id": numbered["10.jpg"], "direction": -1})
     ordered = call(f"/api/media?{site_album}&limit=2")
     assert [item["name"] for item in ordered["items"]] == ["001.jpg", "10.jpg"]
     next_ordered = call(f"/api/media?{site_album}&limit=2&cursor={ordered['next']}")
     assert [item["name"] for item in next_ordered["items"]] == ["2.jpg", "album.jpg"]
-    call(f"/api/sites/{site['id']}/albums/{album['id']}/order", {})
+    call(f"/api/tags/{album['id']}/order", {})
     assert [item["name"] for item in call(f"/api/media?{site_album}")["items"]] == [
         "001.jpg", "2.jpg", "10.jpg", "album.jpg"
     ]
@@ -229,7 +229,7 @@ if fixture := os.environ.get("TEST_FIXTURE"):
     call(tag_path, {"description": "Notes for this collection"})
     print("Verified tag descriptions, uploaded and automatic thumbnails, and filename and manual order")
     warm_item = next(item for item in call(f"/api/media?{site_album}")["items"] if item["name"] == "2.jpg")
-    call(f"/api/sites/{site['id']}/albums/{album['id']}/previews", {})
+    call(f"/api/albums/{album['id']}/previews", {})
     for _ in range(120):
         status, _ = call(f"/api/preview/{warm_item['id']}/{warm_item['version']}/large", raw=True)
         if status == 200:

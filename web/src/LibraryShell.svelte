@@ -14,6 +14,8 @@
   ];
   const states = text.scanState;
   const page = $derived(route.page);
+  // An open album detail page belongs to the Albums section.
+  const active = $derived(route.album !== null ? 'albums' : page);
   let mobileMenu = $state(false);
 
   // A new view closes the mobile navigation menu.
@@ -59,12 +61,12 @@
     <p class="nav-title">{text.library}</p>
     {#each navigation as item (item.id)}
       <button
-        class:current={page === item.id}
-        aria-current={page === item.id ? 'page' : undefined}
+        class:current={active === item.id}
+        aria-current={active === item.id ? 'page' : undefined}
         onclick={() => onnavigate(item.id)}
       >
         <item.icon size={18} strokeWidth={1.75} />{item.label}
-        {#if page === item.id}<ChevronRight class="nav-arrow" size={15} />{/if}
+        {#if active === item.id}<ChevronRight class="nav-arrow" size={15} />{/if}
       </button>
     {/each}
   </nav>

@@ -16,17 +16,28 @@ pub fn valid_cover_jpeg(bytes: &[u8]) -> bool {
 }
 
 pub async fn stored_cover(state: &State, tag: i64) -> sqlx::Result<Option<Cover>> {
-    sqlx::query_as!(
-        Cover,
+    // A catalog-backed album cover stays valid only while its photo still
+    // belongs to the album; uploaded covers (no selected_media_id) always stay.
+    sqlx::query_as::<_, Cover>(
         "SELECT image,selected_media_id FROM (
            SELECT image,selected_media_id,0 AS priority FROM tag_covers c
            WHERE tag_id=$1 AND image IS NOT NULL AND
-             (selected_media_id IS NULL OR EXISTS (SELECT 1 FROM media WHERE id=c.selected_media_id AND available))
+             (selected_media_id IS NULL OR EXISTS (
+               SELECT 1 FROM media m
+               WHERE m.id=c.selected_media_id AND m.available AND (
+                 (SELECT t.namespace FROM tags t WHERE t.id=c.tag_id) <> 'album'
+                 OR EXISTS (
+                   SELECT 1 FROM media_tags r
+                   WHERE r.media_id=m.id AND r.tag_id=c.tag_id
+                     AND r.tag_namespace='album'
+                 )
+               )
+             ))
            UNION ALL
            SELECT lua_image,NULL,1 FROM tag_covers WHERE tag_id=$1 AND lua_image IS NOT NULL
          ) covers ORDER BY priority LIMIT 1",
-        tag
     )
+    .bind(tag)
     .fetch_optional(&state.db)
     .await
 }
@@ -278,78 +289,14 @@ pub async fn reset_order(state: &State, tag: i64) -> sqlx::Result<()> {
     tx.commit().await
 }
 
-async fn require_site(state: &State, site: i64, album: i64) -> sqlx::Result<()> {
-    if crate::catalog::album_in_site(state, site, album).await? {
-        Ok(())
-    } else {
-        Err(sqlx::Error::RowNotFound)
-    }
-}
-
-pub async fn site_stored_cover(
-    state: &State,
-    site: i64,
-    album: i64,
-) -> sqlx::Result<Option<Cover>> {
-    require_site(state, site, album).await?;
-    stored_cover(state, album).await
-}
-
-pub async fn site_cover_contains_media(
-    state: &State,
-    site: i64,
-    album: i64,
-    media_id: i64,
-) -> sqlx::Result<bool> {
-    require_site(state, site, album).await?;
+pub async fn cover_contains_media(state: &State, tag: i64, media_id: i64) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM media_tags r JOIN media m ON m.id=r.media_id
-         WHERE r.tag_id=$1 AND m.id=$2 AND m.available AND m.kind='image')",
+         WHERE r.tag_id=$1 AND r.tag_namespace='album' AND m.id=$2
+           AND m.available AND m.kind='image')",
     )
-    .bind(album)
+    .bind(tag)
     .bind(media_id)
     .fetch_one(&state.db)
     .await
-}
-
-pub async fn site_automatic_cover(
-    state: &State,
-    site: i64,
-    album: i64,
-) -> sqlx::Result<Option<(i64, i64)>> {
-    require_site(state, site, album).await?;
-    automatic_cover(state, album).await
-}
-
-pub async fn save_site_cover(
-    state: &State,
-    site: i64,
-    album: i64,
-    image: &[u8],
-    source: Option<i64>,
-    crop: Option<serde_json::Value>,
-) -> sqlx::Result<()> {
-    require_site(state, site, album).await?;
-    save_cover(state, album, image, source, crop).await
-}
-
-pub async fn reset_site_cover(state: &State, site: i64, album: i64) -> sqlx::Result<()> {
-    require_site(state, site, album).await?;
-    reset_cover(state, album).await
-}
-
-pub async fn move_item_site(
-    state: &State,
-    site: i64,
-    album: i64,
-    id: i64,
-    direction: i8,
-) -> sqlx::Result<()> {
-    require_site(state, site, album).await?;
-    move_item(state, album, id, direction).await
-}
-
-pub async fn reset_order_site(state: &State, site: i64, album: i64) -> sqlx::Result<()> {
-    require_site(state, site, album).await?;
-    reset_order(state, album).await
 }

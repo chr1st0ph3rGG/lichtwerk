@@ -169,7 +169,7 @@ try {
     return route.continue({ url: url.href });
   }, { times: 1 });
   const albumPreviews = page.waitForResponse(response => response.request().method() === 'POST'
-    && /^\/api\/(?:sites\/\d+\/)?albums\/\d+\/previews$/.test(new URL(response.url()).pathname));
+    && /^\/api\/albums\/\d+\/previews$/.test(new URL(response.url()).pathname));
   await directoryAlbum.click();
   await page.getByRole('heading', { name: 'Studio', exact: true }).waitFor();
   assert.equal((await albumPreviews).status(), 200);
@@ -179,8 +179,8 @@ try {
   await page.getByRole('button', { name: 'Load more', exact: true }).click();
   await waitForCards(4);
   assert.equal((await albumPhotoCount.innerText()).trim(), '4');
-  // Site-scoped album links are shareable: the URL names site and album and a reload returns to it.
-  assert.match(new URL(page.url()).pathname, /^\/sites\/\d+\/albums\/\d+$/);
+  // Album links are shareable through their concrete album id and survive a reload.
+  assert.match(new URL(page.url()).pathname, /^\/albums\/\d+$/);
   await page.reload();
   await page.getByRole('heading', { name: 'Studio', exact: true }).waitFor();
   await waitForCards(4);
@@ -299,12 +299,15 @@ try {
   await page.getByRole('button', { name: /Empty site/ }).getByRole('img', { name: '0 albums', exact: true }).waitFor();
   await studioSite.click();
   await page.getByRole('heading', { name: 'Studio site', exact: true }).waitFor();
+  assert.equal(await library.getByRole('button', { name: 'Sites', exact: true }).getAttribute('aria-current'), 'page');
   const siteAlbumCard = page.getByRole('button', { name: /Open Studio/ });
   await siteAlbumCard.getByRole('img', { name: '4 photos', exact: true }).waitFor();
   assert.equal(await page.locator('.gallery-grid').getByRole('button', { name: 'Open album.jpg', exact: true }).count(), 0);
   await siteAlbumCard.click();
   await page.getByRole('heading', { name: 'Studio', exact: true }).waitFor();
-  assert.match(new URL(page.url()).pathname, /^\/sites\/\d+\/albums\/\d+$/);
+  assert.match(new URL(page.url()).pathname, /^\/albums\/\d+$/);
+  assert.equal(await library.getByRole('button', { name: 'Albums', exact: true }).getAttribute('aria-current'), 'page');
+  assert.equal(await library.getByRole('button', { name: 'Sites', exact: true }).getAttribute('aria-current'), null);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Open menu' }).click();
   await page.getByRole('navigation', { name: 'Library' }).getByRole('button', { name: 'Media', exact: true }).click();
@@ -478,7 +481,7 @@ try {
   console.log('Chromium: tag directory search, scopes, tag creation form, and people pagination passed');
   assert.deepEqual(issues, []);
   console.log('Chromium: range selection across pages and batch tag addition and removal passed');
-  console.log('Chromium: login, thumbnails, tags, shared albums, dialogs, mobile navigation, and video playback passed');
+  console.log('Chromium: login, thumbnails, tags, concrete album links, dialogs, mobile navigation, and video playback passed');
 } finally {
   await browser.close();
 }

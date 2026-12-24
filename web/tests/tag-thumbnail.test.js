@@ -33,16 +33,16 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-test('requests site-scoped album covers', async () => {
+test('requests concrete album covers', async () => {
   vi.useFakeTimers();
   const fetch = vi.fn(async () => new Response(null, { status: 202 }));
   vi.stubGlobal('fetch', fetch);
-  const view = render(TagThumbnail, { props: { id: 5, revision: 2, site: 9 } });
+  const view = render(TagThumbnail, { props: { id: 5, revision: 2 } });
 
   intersect([{ isIntersecting: true }]);
   await vi.advanceTimersByTimeAsync(0);
   expect(fetch).toHaveBeenCalledTimes(1);
-  expect(fetch.mock.calls[0][0]).toBe('/api/tags/5/cover?site=9&revision=2');
+  expect(fetch.mock.calls[0][0]).toBe('/api/tags/5/cover?revision=2');
   view.unmount();
 });
 

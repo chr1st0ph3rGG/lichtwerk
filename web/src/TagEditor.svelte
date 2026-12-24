@@ -5,7 +5,7 @@
   import CoverEditor from './CoverEditor.svelte';
   import TagThumbnail from './TagThumbnail.svelte';
 
-  let { tag, revision, site = null } = $props();
+  let { tag, revision } = $props();
   let description = $state('');
   let descriptionReady = $state(false);
   let error = $state('');
@@ -39,8 +39,7 @@
   }
 
   async function reset() {
-    const suffix = site === null || site === undefined ? '' : '?site=' + site;
-    await api('/tags/' + tag.id + '/cover/reset' + suffix, { body: {} });
+    await api('/tags/' + tag.id + '/cover/reset', { body: {} });
     await updateCover();
   }
 
@@ -60,8 +59,8 @@
 
 <section class="tag-cover-editor">
   <h3>{text.thumbnail}</h3>
-  <CoverEditor tagId={tag.id} onsaved={updateCover} onreset={reset} {site}>
-    <div class="current-cover"><TagThumbnail id={tag.id} {revision} {site} /></div>
+  <CoverEditor tagId={tag.id} onsaved={updateCover} onreset={reset}>
+    <div class="current-cover"><TagThumbnail id={tag.id} {revision} /></div>
   </CoverEditor>
 </section>
 {#if error}<p class="error" role="alert">{error}</p>{/if}

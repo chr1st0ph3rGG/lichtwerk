@@ -58,7 +58,8 @@ const albumDetails = () => ({
     source_path: 'Ada/Trip',
     manual_order: false,
     media_count: 2,
-    site_ids: [5, 6]
+    site_id: 5,
+    site_name: 'Alps'
   },
   4: {
     id: 4,
@@ -68,7 +69,8 @@ const albumDetails = () => ({
     source_path: 'Ada/Autumn',
     manual_order: false,
     media_count: 1,
-    site_ids: [7]
+    site_id: 7,
+    site_name: 'Empty'
   }
 });
 
@@ -118,16 +120,7 @@ function mockApp({
     if (pathname === '/api/sites/albums') {
       return Response.json({ items: [], next: null });
     }
-    let match = pathname.match(/^\/api\/sites\/(\d+)\/albums\/(\d+)$/);
-    if (match) {
-      const siteId = Number(match[1]);
-      const albumId = Number(match[2]);
-      if (siteAlbums[siteId]?.some((album) => album.id === albumId)) {
-        return Response.json(details[albumId]);
-      }
-      return missing();
-    }
-    match = pathname.match(/^\/api\/sites\/(\d+)\/albums$/);
+    let match = pathname.match(/^\/api\/sites\/(\d+)\/albums$/);
     if (match) {
       const siteId = Number(match[1]);
       if (!sites.some((site) => site.id === siteId)) return missing();
@@ -245,22 +238,19 @@ test('shows an empty site album view without requesting media', async () => {
   expect(requests.some((entry) => entry.pathname === '/api/media')).toBe(false);
 });
 
-test('site-scoped album links validate membership, keep every album photo, and survive reloads', async () => {
+test('album links use the concrete album route and keep every album photo across reloads', async () => {
   const requests = mockApp();
-  navigate('/sites/5/albums/3', { replace: true });
+  navigate('/albums/3', { replace: true });
   const view = render(App);
 
   await screen.findByRole('heading', { name: 'Trip', exact: true });
   await screen.findByRole('button', { name: 'Open one.jpg', exact: true });
   expect(screen.getByRole('button', { name: 'Open two.jpg', exact: true })).toBeTruthy();
-  expect(requests.some((entry) => entry.pathname === '/api/sites/5/albums/3')).toBe(true);
+  expect(requests.some((entry) => entry.pathname === '/api/albums/3')).toBe(true);
   const mediaRequests = requests.filter((entry) => entry.pathname === '/api/media');
   expect(mediaRequests).toHaveLength(1);
-  expect(Object.fromEntries(mediaRequests[0].searchParams)).toEqual({
-    gallery: '3',
-    site: '5'
-  });
-  await waitFor(() => expect(requests.some((entry) => entry.pathname === '/api/sites/5/albums/3/previews')).toBe(true));
+  expect(Object.fromEntries(mediaRequests[0].searchParams)).toEqual({ gallery: '3' });
+  await waitFor(() => expect(requests.some((entry) => entry.pathname === '/api/albums/3/previews')).toBe(true));
 
   view.unmount();
   render(App);
@@ -271,7 +261,7 @@ test('site-scoped album links validate membership, keep every album photo, and s
   });
 });
 
-test('site detail album cards preserve the current site context and load all album media', async () => {
+test('site detail album cards open the concrete album route and load all album media', async () => {
   const requests = mockApp();
   navigate('/sites/5', { replace: true });
   render(App);
@@ -283,110 +273,99 @@ test('site detail album cards preserve the current site context and load all alb
 
   await fireEvent.click(albumCard);
   await screen.findByRole('heading', { name: 'Trip', exact: true });
-  expect(location.pathname).toBe('/sites/5/albums/3');
+  expect(location.pathname).toBe('/albums/3');
   await screen.findByRole('button', { name: 'Open one.jpg', exact: true });
   expect(screen.getByRole('button', { name: 'Open two.jpg', exact: true })).toBeTruthy();
-  expect(requests.some((entry) => entry.pathname === '/api/sites/5/albums/3')).toBe(true);
-  expect(requests.some((entry) => entry.pathname === '/api/albums/3')).toBe(false);
+  expect(requests.some((entry) => entry.pathname === '/api/albums/3')).toBe(true);
+  expect(requests.some((entry) => entry.pathname === '/api/sites/5/albums/3')).toBe(false);
 });
 
-test('invalid site and album combinations show not found and do not load media', async () => {
+test('missing albums and sites show not found and do not load media', async () => {
   const requests = mockApp();
-  navigate('/sites/5/albums/4', { replace: true });
+  navigate('/albums/999', { replace: true });
   const first = render(App);
 
   await screen.findByRole('heading', { name: 'Entry not found', exact: true });
   expect(requests.some((entry) => entry.pathname === '/api/media')).toBe(false);
   expect(requests.some((entry) => entry.pathname.endsWith('/previews'))).toBe(false);
-  await fireEvent.click(button('Alps'));
-  await screen.findByRole('heading', { name: 'Alps', exact: true });
+  await fireEvent.click(button('All albums'));
+  await screen.findByRole('heading', { name: 'Albums', exact: true });
   first.unmount();
 
   const secondRequests = mockApp();
-  navigate('/sites/99', { replace: true });
+  navigate('/albums/4', { replace: true });
   const second = render(App);
-  await screen.findByRole('heading', { name: 'Entry not found', exact: true });
-  expect(secondRequests.some((entry) => entry.pathname === '/api/sites/99/albums')).toBe(false);
-  expect(secondRequests.some((entry) => entry.pathname === '/api/media')).toBe(false);
-  const secondMissing = screen.getByRole('heading', { name: 'Entry not found', exact: true }).closest('section');
-  await fireEvent.click(within(secondMissing).getByRole('button', { name: 'Sites', exact: true }));
-  await screen.findByRole('heading', { name: 'Sites', exact: true });
+  await screen.findByRole('heading', { name: 'Autumn', exact: true });
+  expect(location.pathname).toBe('/albums/4');
+  expect(secondRequests.some((entry) => entry.pathname === '/api/albums/4')).toBe(true);
   second.unmount();
 
   const thirdRequests = mockApp();
+  navigate('/sites/99', { replace: true });
+  const third = render(App);
+  await screen.findByRole('heading', { name: 'Entry not found', exact: true });
+  expect(thirdRequests.some((entry) => entry.pathname === '/api/sites/99/albums')).toBe(false);
+  expect(thirdRequests.some((entry) => entry.pathname === '/api/media')).toBe(false);
+  const missingSection = screen.getByRole('heading', { name: 'Entry not found', exact: true }).closest('section');
+  await fireEvent.click(within(missingSection).getByRole('button', { name: 'Sites', exact: true }));
+  await screen.findByRole('heading', { name: 'Sites', exact: true });
+  third.unmount();
+
+  const fourthRequests = mockApp();
   navigate('/sites/3', { replace: true });
   render(App);
   await screen.findByRole('heading', { name: 'Entry not found', exact: true });
-  expect(thirdRequests.some((entry) => entry.pathname === '/api/sites/3/albums')).toBe(false);
+  expect(fourthRequests.some((entry) => entry.pathname === '/api/sites/3/albums')).toBe(false);
 });
 
-test('album navigation from a person profile picks single-site, multi-site, and no-site routes', async () => {
-  const cases = [
-    { siteIds: [5], path: '/sites/5/albums/3' },
-    { siteIds: [5, 6], path: '/albums/3' },
-    { siteIds: [], path: '/albums/3' }
-  ];
-  for (const entry of cases) {
-    resetDirectories();
-    resetTagStore();
-    tagStore.options = { people: [person], tags: [], albums: [trip] };
-    session.status = 'loading';
-    navigate('/people/11', { replace: true });
-    mockApp({
-      routes: {
-        '/api/albums/3': () =>
-          Response.json({
-            id: 3,
-            name: 'Trip',
-            namespace: 'album',
-            description: null,
-            source_path: 'Ada/Trip',
-            manual_order: false,
-            media_count: 2,
-            site_ids: entry.siteIds
-          })
-      }
-    });
-    const view = render(App);
-    await screen.findByRole('heading', { name: 'Ada', exact: true });
-    const albumCard = await screen.findByRole('button', { name: /Open Trip/ });
-    await fireEvent.click(albumCard);
-    await screen.findByRole('heading', { name: 'Trip', exact: true });
-    expect(location.pathname, JSON.stringify(entry.siteIds)).toBe(entry.path);
-    view.unmount();
-  }
+test('album navigation from a person profile opens the concrete album route', async () => {
+  resetDirectories();
+  resetTagStore();
+  tagStore.options = { people: [person], tags: [], albums: [trip] };
+  session.status = 'loading';
+  navigate('/people/11', { replace: true });
+  mockApp();
+  const view = render(App);
+  await screen.findByRole('heading', { name: 'Ada', exact: true });
+  const albumCard = await screen.findByRole('button', { name: /Open Trip/ });
+  await fireEvent.click(albumCard);
+  await screen.findByRole('heading', { name: 'Trip', exact: true });
+  expect(location.pathname).toBe('/albums/3');
+  view.unmount();
 });
 
-test('legacy person-scoped album URLs are replaced with canonical routes', async () => {
-  for (const entry of [
-    { siteIds: [5], path: '/sites/5/albums/3' },
-    { siteIds: [5, 6], path: '/albums/3' }
-  ]) {
-    resetDirectories();
-    resetTagStore();
-    tagStore.options = { people: [person], tags: [], albums: [trip] };
-    session.status = 'loading';
-    navigate('/people/11/albums/3', { replace: true });
-    mockApp({
-      routes: {
-        '/api/albums/3': () =>
-          Response.json({
-            id: 3,
-            name: 'Trip',
-            namespace: 'album',
-            description: null,
-            source_path: 'Ada/Trip',
-            manual_order: false,
-            media_count: 2,
-            site_ids: entry.siteIds
-          })
-      }
-    });
-    const view = render(App);
-    await screen.findByRole('heading', { name: 'Trip', exact: true });
-    expect(location.pathname).toBe(entry.path);
-    view.unmount();
-  }
+test('tag galleries reorder media and restore the automatic order through the tag endpoint', async () => {
+  const requests = mockApp({
+    routes: {
+      '/api/tags/9': () => Response.json({ id: 9, name: 'Shared', namespace: '', manual_order: false }),
+      '/api/tags/9/order': ({ init }) =>
+        Response.json({
+          id: 9,
+          name: 'Shared',
+          namespace: '',
+          manual_order: init.body !== '{}'
+        })
+    }
+  });
+  const user = userEvent.setup();
+  navigate('/tags/9', { replace: true });
+  render(App);
+
+  await screen.findByRole('heading', { name: 'Shared', exact: true });
+  await screen.findByRole('button', { name: 'Open one.jpg', exact: true });
+  await user.click(button('Reorder media'));
+  await user.click(await screen.findByRole('button', { name: 'Move one.jpg earlier' }));
+  await waitFor(() => {
+    const order = requests.filter((entry) => entry.pathname === '/api/tags/9/order');
+    expect(order).toHaveLength(1);
+    expect(JSON.parse(order[0].init.body)).toEqual({ media_id: photoOne.id, direction: -1 });
+  });
+  await user.click(await screen.findByRole('button', { name: 'Restore automatic order' }));
+  await waitFor(() => {
+    const order = requests.filter((entry) => entry.pathname === '/api/tags/9/order');
+    expect(order).toHaveLength(2);
+    expect(JSON.parse(order[1].init.body)).toEqual({});
+  });
 });
 
 test('clicking a site tag opens its dedicated view instead of the generic tag page', async () => {
