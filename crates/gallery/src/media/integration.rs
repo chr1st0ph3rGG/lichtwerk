@@ -173,8 +173,8 @@ async fn encoding_changes_replace_saved_thumbnails_and_regenerate_large_previews
     let id = g.id("2.jpg").await?;
     let settings = "/api/preview-settings";
     let initial = g.get(settings).await?;
-    assert_eq!(initial["grid"], json!({"format": "webp", "quality": 80}));
-    assert_eq!(initial["large"], json!({"format": "webp", "quality": 88}));
+    assert_eq!(initial["grid"], json!({"format": "webp", "quality": 85}));
+    assert_eq!(initial["large"], json!({"format": "webp", "quality": 92}));
     assert_eq!(initial["persistent_bytes"], 0);
 
     let old = preview_path(&g.state, id, 1, Variant::Grid, "");
@@ -278,8 +278,8 @@ async fn environment_overrides_lock_preview_options_and_win_over_saves(db: PgPoo
     assert_eq!(
         initial["defaults"],
         json!({
-            "grid": {"format": "webp", "quality": 80},
-            "large": {"format": "webp", "quality": 88},
+            "grid": {"format": "webp", "quality": 85},
+            "large": {"format": "webp", "quality": 92},
         })
     );
     assert_eq!(
@@ -590,6 +590,98 @@ async fn record_cache(g: &Gallery, id: i64, variant: Variant, suffix: &str) -> R
         .bind(suffix)
         .execute(&g.state.db)
         .await?;
+    Ok(())
+}
+
+#[sqlx::test]
+async fn progress_reports_current_missing_and_distinguishes_jobs_from_on_demand_large(
+    db: PgPool,
+) -> Result<()> {
+    let g = gallery_with_empty_queue(db).await?;
+    let grid_id = g.id("10.jpg").await?;
+    let failed_id = g.id("2.jpg").await?;
+    let large_id = g.id("50%_off.jpg").await?;
+    let initial = g.get("/api/preview-progress").await?;
+    assert_eq!(initial["progress"]["grid"]["total"], 4);
+    assert_eq!(initial["progress"]["grid"]["generated"], 0);
+    assert_eq!(initial["progress"]["grid"]["missing"], 4);
+    assert_eq!(initial["progress"]["grid"]["queued"], 0);
+    assert_eq!(initial["progress"]["grid"]["failed"], 0);
+    assert_eq!(initial["progress"]["grid"]["percent"], 0.0);
+    assert_eq!(initial["progress"]["large"]["total"], 3);
+    assert_eq!(initial["progress"]["large"]["missing"], 3);
+    assert_eq!(initial["progress"]["large"]["queued"], 0);
+
+    record_cache(&g, grid_id, Variant::Grid, "1.webp").await?;
+    record_cache(&g, failed_id, Variant::Grid, "0.webp").await?;
+    record_cache(&g, large_id, Variant::Large, "1.webp").await?;
+    sqlx::query(
+        "INSERT INTO previews(media_id,version,variant,attempts,error)
+         VALUES($1,1,'grid',0,NULL),($2,1,'grid',3,'broken'),($3,1,'large',0,NULL)",
+    )
+    .bind(grid_id)
+    .bind(failed_id)
+    .bind(large_id)
+    .execute(&g.state.db)
+    .await?;
+    // Jobs and cache rows for an old media version are not current progress.
+    sqlx::query("INSERT INTO previews(media_id,version,variant,attempts) VALUES($1,2,'grid',3)")
+        .bind(grid_id)
+        .execute(&g.state.db)
+        .await?;
+
+    let progress = g.get("/api/preview-progress").await?;
+    assert_eq!(progress["progress"]["grid"]["generated"], 1);
+    assert_eq!(progress["progress"]["grid"]["missing"], 3);
+    assert_eq!(progress["progress"]["grid"]["queued"], 1);
+    assert_eq!(progress["progress"]["grid"]["failed"], 1);
+    assert_eq!(progress["progress"]["grid"]["percent"], 25.0);
+    assert_eq!(progress["progress"]["large"]["generated"], 1);
+    assert_eq!(progress["progress"]["large"]["missing"], 2);
+    assert_eq!(progress["progress"]["large"]["queued"], 1);
+    assert_eq!(progress["progress"]["large"]["failed"], 0);
+    assert_eq!(progress["large_bytes"], 4);
+
+    let settings = g.get("/api/preview-settings").await?;
+    assert_eq!(settings["progress"], progress["progress"]);
+    assert_eq!(settings["persistent_bytes"], 8);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn progress_drops_evicted_and_outdated_previews_from_generated_count(
+    db: PgPool,
+) -> Result<()> {
+    let mut g = gallery_with_empty_queue(db).await?;
+    generate_photo(&g).await?;
+    let photo = g.id("2.jpg").await?;
+    let outdated = g.id("10.jpg").await?;
+    record_cache(&g, photo, Variant::Grid, "1.webp").await?;
+    record_cache(&g, photo, Variant::Large, "1.webp").await?;
+    record_cache(&g, outdated, Variant::Grid, "0.webp").await?;
+    let before = g.get("/api/preview-progress").await?;
+    assert_eq!(before["progress"]["grid"]["generated"], 1);
+    assert_eq!(before["progress"]["large"]["generated"], 1);
+    assert_eq!(before["persistent_bytes"], 8);
+    assert_eq!(before["large_bytes"], 4);
+
+    Arc::get_mut(&mut g.state.settings)
+        .expect("fixture owns settings")
+        .cache_bytes = 0;
+    sqlx::query(
+        "INSERT INTO cached_previews(media_id,version,variant,bytes,touched)
+         VALUES($1,1,'video-middle',4,now()-interval '1 hour')",
+    )
+    .bind(photo)
+    .execute(&g.state.db)
+    .await?;
+    evict(&g.state).await?;
+    let after = g.get("/api/preview-progress").await?;
+    assert_eq!(after["progress"]["grid"]["generated"], 1);
+    assert_eq!(after["progress"]["large"]["generated"], 0);
+    assert_eq!(after["progress"]["large"]["missing"], 3);
+    assert_eq!(after["large_bytes"], 0);
+    assert_eq!(after["persistent_bytes"], 8);
     Ok(())
 }
 

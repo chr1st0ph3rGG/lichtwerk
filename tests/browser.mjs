@@ -27,13 +27,17 @@ try {
   const order = await page.locator('.media-card').evaluateAll(cards => cards.map(card => card.getAttribute('aria-label').slice(5)));
   const directIndex = order.indexOf('direct.jpg');
   const direction = directIndex < order.length - 1 ? 1 : -1;
-  await page.getByRole('button', { name: 'Open settings' }).click();
-  const settings = page.getByRole('dialog', { name: 'Settings' });
-  const largePreviews = settings.getByRole('group', { name: 'Large photo previews' });
+  await page.getByRole('button', { name: /Media source/ }).click();
+  await page.getByRole('heading', { name: 'Import', exact: true }).waitFor();
+  const previewSettings = page.getByRole('heading', { name: 'Preview encoding' }).locator('..');
+  const largePreviews = previewSettings.getByRole('group', { name: 'Large photo previews' });
   await largePreviews.getByLabel('Format').selectOption('avif');
-  await settings.getByRole('button', { name: 'Save preview settings' }).click();
-  await settings.getByRole('status').filter({ hasText: 'Preview settings saved' }).waitFor();
-  await settings.getByRole('button', { name: 'Close', exact: true }).click();
+  await previewSettings.getByRole('button', { name: 'Save preview settings' }).click();
+  await previewSettings.getByRole('status').filter({ hasText: 'Preview settings saved' }).waitFor();
+  assert.equal(await previewSettings.getByRole('progressbar').count(), 2);
+  await page.getByRole('navigation', { name: 'Library' }).getByRole('button', { name: 'Media', exact: true }).click();
+  await page.getByRole('heading', { name: 'All media' }).waitFor();
+  await page.getByRole('button', { name: 'Open direct.jpg' }).locator('img').waitFor();
   const largePreview = page.waitForResponse(response => response.url().endsWith('/large')
     && response.status() === 200 && response.headers()['content-type'] === 'image/avif');
   await page.getByRole('button', { name: 'Open direct.jpg' }).click();

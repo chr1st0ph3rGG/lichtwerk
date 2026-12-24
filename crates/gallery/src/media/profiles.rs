@@ -1,7 +1,7 @@
 use super::Variant;
 use crate::State;
 use serde::{Deserialize, Serialize};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{FromRow, PgConnection, PgPool};
 use std::str::FromStr;
 
 pub const GRID_FORMAT_ENV: &str = "GALLERY_PREVIEW_GRID_FORMAT";
@@ -56,11 +56,11 @@ pub struct Settings {
 pub const DEFAULT_SETTINGS: Settings = Settings {
     grid: Options {
         format: Format::Webp,
-        quality: 80,
+        quality: 85,
     },
     large: Options {
         format: Format::Webp,
-        quality: 88,
+        quality: 92,
     },
 };
 
@@ -170,22 +170,144 @@ pub async fn settings(state: &State) -> sqlx::Result<Settings> {
     })
 }
 
-#[derive(Serialize)]
-pub struct CacheUsage {
-    pub persistent_bytes: i64,
-    pub large_bytes: i64,
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Progress {
+    pub generated: i64,
+    pub missing: i64,
+    pub total: i64,
+    pub queued: i64,
+    pub failed: i64,
+    pub percent: f64,
 }
 
-pub async fn cache_usage(state: &State) -> sqlx::Result<CacheUsage> {
-    sqlx::query_as!(
-        CacheUsage,
-        "SELECT
-           COALESCE(sum(bytes) FILTER (WHERE variant IN ('grid','video-start')),0)::bigint AS \"persistent_bytes!\",
-           COALESCE(sum(bytes) FILTER (WHERE variant='large'),0)::bigint AS \"large_bytes!\"
-         FROM cached_previews WHERE variant IN ('grid','video-start','large')"
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct ProgressGroups {
+    pub grid: Progress,
+    pub large: Progress,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct PreviewMonitor {
+    pub persistent_bytes: i64,
+    pub large_bytes: i64,
+    pub progress: ProgressGroups,
+}
+
+pub fn progress(total: i64, generated: i64, queued: i64, failed: i64) -> Progress {
+    let total = total.max(0);
+    let generated = generated.clamp(0, total);
+    let percent = if total == 0 {
+        0.0
+    } else {
+        ((generated as f64 / total as f64) * 1000.0).round() / 10.0
+    };
+    Progress {
+        generated,
+        missing: total - generated,
+        total,
+        queued: queued.max(0),
+        failed: failed.max(0),
+        percent,
+    }
+}
+
+#[derive(FromRow)]
+struct MonitorRow {
+    grid_total: i64,
+    large_total: i64,
+    grid_generated: i64,
+    large_generated: i64,
+    grid_queued: i64,
+    grid_failed: i64,
+    large_queued: i64,
+    large_failed: i64,
+    persistent_bytes: i64,
+    large_bytes: i64,
+}
+
+pub async fn monitor(state: &State) -> sqlx::Result<PreviewMonitor> {
+    let grid = profile(&state.db, "grid").await?;
+    let large = profile(&state.db, "large").await?;
+    let grid_suffix = grid.file_suffix();
+    let large_suffix = large.file_suffix();
+    let row: MonitorRow = sqlx::query_as(
+        "WITH totals AS (
+           SELECT count(*)::bigint AS grid_total,
+                  count(*) FILTER (WHERE kind='image')::bigint AS large_total
+           FROM media WHERE available
+         ), generated AS (
+           SELECT
+             count(DISTINCT c.media_id) FILTER (
+               WHERE ((c.variant='grid' AND m.kind='image')
+                   OR (c.variant='video-start' AND m.kind='video'))
+                 AND c.file_suffix=$1
+             )::bigint AS grid_generated,
+             count(*) FILTER (
+               WHERE c.variant='large' AND m.kind='image' AND c.file_suffix=$2
+             )::bigint AS large_generated
+           FROM cached_previews c
+           JOIN media m ON m.id=c.media_id AND m.version=c.version AND m.available
+           WHERE ((c.variant='grid' AND m.kind='image')
+               OR (c.variant='video-start' AND m.kind='video')
+               OR (c.variant='large' AND m.kind='image'))
+             AND c.file_suffix IN ($1,$2)
+         ), jobs AS (
+           SELECT
+             count(*) FILTER (
+               WHERE ((p.variant='grid' AND m.kind='image')
+                   OR (p.variant='video-start' AND m.kind='video'))
+                 AND p.attempts<3
+             )::bigint AS grid_queued,
+             count(*) FILTER (
+               WHERE ((p.variant='grid' AND m.kind='image')
+                   OR (p.variant='video-start' AND m.kind='video'))
+                 AND p.attempts>=3
+             )::bigint AS grid_failed,
+             count(*) FILTER (
+               WHERE p.variant='large' AND m.kind='image' AND p.attempts<3
+             )::bigint AS large_queued,
+             count(*) FILTER (
+               WHERE p.variant='large' AND m.kind='image' AND p.attempts>=3
+             )::bigint AS large_failed
+           FROM previews p
+           JOIN media m ON m.id=p.media_id AND m.version=p.version AND m.available
+           WHERE (p.variant='grid' AND m.kind='image')
+              OR (p.variant='video-start' AND m.kind='video')
+              OR (p.variant='large' AND m.kind='image')
+         ), usage AS (
+           SELECT
+             COALESCE(sum(bytes) FILTER (WHERE variant IN ('grid','video-start')),0)::bigint AS persistent_bytes,
+             COALESCE(sum(bytes) FILTER (WHERE variant='large'),0)::bigint AS large_bytes
+           FROM cached_previews
+         )
+         SELECT totals.grid_total,totals.large_total,
+                generated.grid_generated,generated.large_generated,
+                jobs.grid_queued,jobs.grid_failed,jobs.large_queued,jobs.large_failed,
+                usage.persistent_bytes,usage.large_bytes
+         FROM totals CROSS JOIN generated CROSS JOIN jobs CROSS JOIN usage",
     )
+    .bind(&grid_suffix)
+    .bind(&large_suffix)
     .fetch_one(&state.db)
-    .await
+    .await?;
+    Ok(PreviewMonitor {
+        persistent_bytes: row.persistent_bytes,
+        large_bytes: row.large_bytes,
+        progress: ProgressGroups {
+            grid: progress(
+                row.grid_total,
+                row.grid_generated,
+                row.grid_queued,
+                row.grid_failed,
+            ),
+            large: progress(
+                row.large_total,
+                row.large_generated,
+                row.large_queued,
+                row.large_failed,
+            ),
+        },
+    })
 }
 
 #[derive(Deserialize)]
@@ -295,4 +417,60 @@ async fn update(db: &mut PgConnection, name: &str, options: &Options) -> sqlx::R
     )
     .fetch_optional(db)
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEFAULT_SETTINGS, Format, Options, progress};
+
+    #[test]
+    fn defaults_use_webp_with_updated_qualities() {
+        assert_eq!(
+            DEFAULT_SETTINGS,
+            super::Settings {
+                grid: Options {
+                    format: Format::Webp,
+                    quality: 85,
+                },
+                large: Options {
+                    format: Format::Webp,
+                    quality: 92,
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn progress_calculates_percentage_and_missing_counts_with_bounds() {
+        let example = progress(24_500, 18_423, 0, 0);
+        assert_eq!(example.generated, 18_423);
+        assert_eq!(example.missing, 6_077);
+        assert_eq!(example.total, 24_500);
+        assert_eq!(example.percent, 75.2);
+
+        let empty = progress(0, 0, 0, 0);
+        assert_eq!(empty.percent, 0.0);
+        assert_eq!(empty.missing, 0);
+
+        let complete = progress(10, 10, 0, 0);
+        assert_eq!(complete.percent, 100.0);
+        assert_eq!(complete.missing, 0);
+
+        let clamped = progress(10, 12, -2, -3);
+        assert_eq!(clamped.generated, 10);
+        assert_eq!(clamped.missing, 0);
+        assert_eq!(clamped.percent, 100.0);
+        assert_eq!(clamped.queued, 0);
+        assert_eq!(clamped.failed, 0);
+    }
+
+    #[test]
+    fn progress_distinguishes_queued_and_failed_jobs_from_generated_total() {
+        let pending = progress(20, 12, 4, 2);
+        assert_eq!(pending.generated, 12);
+        assert_eq!(pending.missing, 8);
+        assert_eq!(pending.queued, 4);
+        assert_eq!(pending.failed, 2);
+        assert_eq!(pending.percent, 60.0);
+    }
 }
