@@ -137,3 +137,36 @@ test('does not create an object URL when the response arrives after unmount', as
   await vi.advanceTimersByTimeAsync(0);
   expect(createObjectURL).not.toHaveBeenCalled();
 });
+
+test('keeps loaded covers when scrolling out of view and reuses them after remount', async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn(async () => new Response('image', { headers: { 'Content-Type': 'image/jpeg' } }));
+  vi.stubGlobal('fetch', fetch);
+  const props = { id: 21, revision: 1, site: 2 };
+  const first = render(TagThumbnail, { props });
+  intersect([{ isIntersecting: true }]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(first.container.querySelector('img')).toBeTruthy();
+
+  intersect([{ isIntersecting: false }]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(first.container.querySelector('img')).toBeTruthy();
+  expect(revokeObjectURL).not.toHaveBeenCalled();
+  intersect([{ isIntersecting: true }]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledOnce();
+  first.unmount();
+
+  const second = render(TagThumbnail, { props });
+  intersect([{ isIntersecting: true }]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(second.container.querySelector('img')).toBeTruthy();
+  expect(fetch).toHaveBeenCalledOnce();
+  second.unmount();
+
+  const changed = render(TagThumbnail, { props: { ...props, revision: 2 } });
+  intersect([{ isIntersecting: true }]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(changed.container.querySelector('img')).toBeTruthy();
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

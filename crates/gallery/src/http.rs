@@ -8,13 +8,14 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{Path, Query, Request, State as AppState},
-    http::{HeaderName, HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{net::SocketAddr, time::Duration};
 use tower::ServiceExt;
 use tower_http::{
@@ -516,6 +517,44 @@ async fn delete_tag(AppState(state): AppState<State>, Path(id): Path<i64>) -> Ap
     Ok(Json(json!({"deleted": true})))
 }
 
+fn matches_etag(headers: &HeaderMap, tag: &str) -> bool {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .any(|value| value == "*" || value.strip_prefix("W/").unwrap_or(value) == tag)
+        })
+}
+
+fn stored_cover_response(bytes: Vec<u8>, request: &Request) -> Api<Response> {
+    let tag = format!("\"cover-{:x}\"", Sha256::digest(&bytes));
+    let etag = HeaderValue::from_str(&format!("W/{tag}")).map_err(internal)?;
+    let cache_control = HeaderValue::from_static("private, no-cache");
+    if matches_etag(request.headers(), &tag) {
+        return Ok((
+            StatusCode::NOT_MODIFIED,
+            [(header::CACHE_CONTROL, cache_control), (header::ETAG, etag)],
+        )
+            .into_response());
+    }
+    Ok((
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg")),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+            (header::CACHE_CONTROL, cache_control),
+            (header::ETAG, etag),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 async fn serve_cover_for(
     state: &State,
     tag_id: i64,
@@ -531,14 +570,7 @@ async fn serve_cover_for(
         {
             let from_catalog = cover.selected_media_id.is_some();
             if !from_catalog || scan::check_source(state).await.is_ok() {
-                return Ok((
-                    [
-                        (header::CONTENT_TYPE, "image/jpeg"),
-                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                    ],
-                    bytes,
-                )
-                    .into_response());
+                return stored_cover_response(bytes, &request);
             }
         }
         let Some((media_id, version)) =
@@ -546,12 +578,7 @@ async fn serve_cover_for(
         else {
             return Err(missing());
         };
-        let mut response = serve_preview(state, media_id, version, Variant::Grid, request).await?;
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("private, no-store"),
-        );
-        return Ok(response);
+        return serve_preview(state, media_id, version, Variant::Grid, request).await;
     }
     catalog::get_tag(state, tag_id).await?;
     if let Some(cover) = tag_media::stored_cover(state, tag_id).await?
@@ -559,25 +586,13 @@ async fn serve_cover_for(
     {
         let from_catalog = cover.selected_media_id.is_some();
         if !from_catalog || scan::check_source(state).await.is_ok() {
-            return Ok((
-                [
-                    (header::CONTENT_TYPE, "image/jpeg"),
-                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                ],
-                bytes,
-            )
-                .into_response());
+            return stored_cover_response(bytes, &request);
         }
     }
     let Some((media_id, version)) = tag_media::automatic_cover(state, tag_id).await? else {
         return Err(missing());
     };
-    let mut response = serve_preview(state, media_id, version, Variant::Grid, request).await?;
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
-    );
-    Ok(response)
+    serve_preview(state, media_id, version, Variant::Grid, request).await
 }
 
 async fn tag_cover(
@@ -1015,18 +1030,7 @@ async fn serve_preview(
     } else {
         "private, no-store"
     });
-    if current
-        && request
-            .headers()
-            .get(header::IF_NONE_MATCH)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(',')
-                    .map(str::trim)
-                    .any(|value| value == "*" || value.strip_prefix("W/").unwrap_or(value) == tag)
-            })
-    {
+    if current && matches_etag(request.headers(), &tag) {
         return Ok((
             StatusCode::NOT_MODIFIED,
             [(header::CACHE_CONTROL, cache_control), (header::ETAG, etag)],

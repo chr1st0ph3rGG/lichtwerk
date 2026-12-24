@@ -1,8 +1,10 @@
 import { cleanup } from '@testing-library/svelte';
 import { afterEach, vi } from 'vitest';
+import { invalidatePreviews } from '../src/previewCache.svelte.js';
 
 afterEach(() => {
   cleanup();
+  invalidatePreviews();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });

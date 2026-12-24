@@ -1105,7 +1105,27 @@ async fn cover_serves_upload_and_falls_back_to_available_media(db: PgPool) -> Re
         )
         .await?;
     assert_eq!(response.headers()["content-type"], "image/jpeg");
+    assert_eq!(response.headers()["cache-control"], "private, no-cache");
+    let uploaded_etag = response.headers()["etag"].clone();
     assert_eq!(to_bytes(response.into_body(), 32).await?.as_ref(), jpeg);
+    let response = g
+        .request(
+            Request::get(&path)
+                .header("cookie", &g.cookie)
+                .header("if-none-match", &uploaded_etag)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), 304);
+    assert_eq!(response.headers()["cache-control"], "private, no-cache");
+    let response = g
+        .request(
+            Request::get(&path)
+                .header("if-none-match", &uploaded_etag)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), 401);
     assert_eq!(
         g.post(&format!("{path}/reset"), json!({})).await?.status(),
         200
@@ -1119,6 +1139,42 @@ async fn cover_serves_upload_and_falls_back_to_available_media(db: PgPool) -> Re
         .await?;
     assert_eq!(response.status(), 202);
     assert_eq!(response.headers()["cache-control"], "private, no-store");
+    let (id, version) = tag_media::automatic_cover(&g.state, album)
+        .await?
+        .expect("automatic cover");
+    let cache =
+        crate::media::preview_path(&g.state, id, version, crate::media::Variant::Grid, "1.webp");
+    fs::create_dir_all(cache.parent().expect("cache directory"))?;
+    fs::write(cache, b"preview")?;
+    sqlx::query(
+        "INSERT INTO cached_previews(media_id,version,variant,bytes,file_suffix)
+         VALUES($1,$2,'grid',7,'1.webp')",
+    )
+    .bind(id)
+    .bind(version)
+    .execute(&g.state.db)
+    .await?;
+    let response = g
+        .request(
+            Request::get(&path)
+                .header("cookie", &g.cookie)
+                .header("if-none-match", &uploaded_etag)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["cache-control"], "private, no-cache");
+    let automatic_etag = response.headers()["etag"].clone();
+    assert_eq!(to_bytes(response.into_body(), 32).await?, "preview");
+    let response = g
+        .request(
+            Request::get(&path)
+                .header("cookie", &g.cookie)
+                .header("if-none-match", &automatic_etag)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), 304);
     let empty = catalog::create_tag(&g.state, "", "Empty").await?.id;
     let response = g
         .request(
