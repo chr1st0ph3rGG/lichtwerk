@@ -117,6 +117,7 @@ function mockApp({ albumDetail = details[3], overview = [albumA, albumB], person
     if (pathname === '/api/tags/9') {
       return Response.json({ id: 9, name: 'Shared', namespace: '', manual_order: false });
     }
+    if (pathname === '/api/tags/3') return Response.json(details[3]);
     if (pathname === '/api/sites/5/albums') return Response.json({ items: [albumA], next: null });
     if (pathname === '/api/sites/6/albums') return Response.json({ items: [albumB], next: null });
     if (pathname === '/api/albums/3') return Response.json(albumDetail);
@@ -243,6 +244,19 @@ test('album detail route loads the concrete album and marks Albums in the sideba
   await screen.findByRole('heading', { name: 'Site A', exact: true });
   expect(navButton('Sites').getAttribute('aria-current')).toBe('page');
   expect(navButton('Albums').getAttribute('aria-current')).toBeNull();
+});
+
+test('album detail opens the tag editor for the album', async () => {
+  mockApp();
+  const user = userEvent.setup();
+  navigate('/albums/3', { replace: true });
+  render(App);
+
+  await screen.findByRole('heading', { name: 'Summer A', exact: true });
+  await user.click(screen.getByRole('button', { name: 'Edit tag', exact: true }));
+  const dialog = await screen.findByRole('dialog', { name: 'Summer A' });
+  expect(within(dialog).getByLabelText('Description')).toBeTruthy();
+  expect(within(dialog).getByRole('button', { name: 'Save description' })).toBeTruthy();
 });
 
 test('album filters keep cursor pagination without a site parameter', async () => {

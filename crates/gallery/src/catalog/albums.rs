@@ -48,6 +48,17 @@ pub async fn album_detail(state: &State, id: i64) -> sqlx::Result<AlbumDetail> {
     .await
 }
 
+/// Validates a legacy site assertion against a concrete album.
+pub async fn album_in_site(state: &State, site: i64, album: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM tags WHERE id=$2 AND namespace='album' AND site_id=$1)",
+    )
+    .bind(site)
+    .bind(album)
+    .fetch_one(&state.db)
+    .await
+}
+
 pub(super) enum AnchorKey {
     Name(String),
     Date(i64),
@@ -316,6 +327,7 @@ pub async fn albums(
         person: filter.person,
         album: None,
         gallery: None,
+        site: None,
         kind: None,
         tags: filter.tags.clone(),
         q: filter.q.clone(),

@@ -1554,6 +1554,127 @@ async fn concrete_site_constraints_are_atomic(db: PgPool) -> Result<()> {
 }
 
 #[sqlx::test]
+async fn legacy_site_assertions_and_album_cover_membership_are_enforced(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let a = catalog::create_tag(&g.state, "site", "Site A").await?.id;
+    let b = catalog::create_tag(&g.state, "site", "Site B").await?.id;
+    let one = g.id("2.jpg").await?;
+    let two = g.id("10.jpg").await?;
+    let first = scoped_album(&g, "First", a, &[one]).await?;
+    let second = scoped_album(&g, "Second", b, &[two]).await?;
+    const JPEG: [u8; 5] = [255, 216, 255, 255, 217];
+
+    assert_eq!(
+        g.get(&format!("/api/media?gallery={first}&site={a}"))
+            .await?["items"][0]["id"],
+        one
+    );
+    for path in [
+        format!("/api/media?gallery={first}&site={b}"),
+        format!("/api/media?site={a}"),
+    ] {
+        let response = g
+            .request(
+                Request::get(path)
+                    .header("cookie", &g.cookie)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), 404);
+    }
+    assert_eq!(
+        g.post(&format!("/api/albums/{first}/previews?site={a}"), json!({}))
+            .await?
+            .status(),
+        200
+    );
+    assert_eq!(
+        g.post(&format!("/api/albums/{first}/previews?site={b}"), json!({}))
+            .await?
+            .status(),
+        404
+    );
+    assert_eq!(
+        g.get(&format!("/api/albums/{first}/tags?site={a}"))
+            .await
+            .is_ok(),
+        true
+    );
+    let wrong_tags = g
+        .request(
+            Request::get(format!("/api/albums/{first}/tags?site={b}"))
+                .header("cookie", &g.cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(wrong_tags.status(), 404);
+
+    let save_cover = |query: String| {
+        Request::post(format!("/api/tags/{first}/cover{query}"))
+            .header("cookie", &g.cookie)
+            .header("x-gallery-request", "1")
+            .body(Body::from(JPEG.to_vec()))
+            .expect("cover request")
+    };
+    assert_eq!(
+        g.request(save_cover(format!("?site={b}"))).await?.status(),
+        404
+    );
+    assert!(tag_media::stored_cover(&g.state, first).await?.is_none());
+    assert_eq!(
+        g.request(save_cover(format!("?site={a}&media_id={one}")))
+            .await?
+            .status(),
+        200
+    );
+    let stored = tag_media::stored_cover(&g.state, first)
+        .await?
+        .expect("cover");
+    assert_eq!(stored.selected_media_id, Some(one));
+
+    let foreign_photo = Request::post(format!("/api/tags/{second}/cover?media_id={one}"))
+        .header("cookie", &g.cookie)
+        .header("x-gallery-request", "1")
+        .body(Body::from(JPEG.to_vec()))?;
+    assert_eq!(g.request(foreign_photo).await?.status(), 404);
+    assert!(tag_media::stored_cover(&g.state, second).await?.is_none());
+    let custom_upload = Request::post(format!("/api/tags/{second}/cover"))
+        .header("cookie", &g.cookie)
+        .header("x-gallery-request", "1")
+        .body(Body::from(JPEG.to_vec()))?;
+    assert_eq!(g.request(custom_upload).await?.status(), 200);
+
+    let wrong_reset = g
+        .post(
+            &format!("/api/tags/{first}/cover/reset?site={b}"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(wrong_reset.status(), 404);
+    assert!(tag_media::stored_cover(&g.state, first).await?.is_some());
+    for (query, status) in [("?site={b}", 404), ("?site={a}", 200), ("", 200)] {
+        let query = query
+            .replace("{b}", &b.to_string())
+            .replace("{a}", &a.to_string());
+        let response = g
+            .request(
+                Request::get(format!("/api/tags/{first}/cover{query}"))
+                    .header("cookie", &g.cookie)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), status, "{query}");
+    }
+    sqlx::query("DELETE FROM media_tags WHERE media_id=$1 AND tag_id=$2 AND tag_namespace='album'")
+        .bind(one)
+        .bind(first)
+        .execute(&g.state.db)
+        .await?;
+    assert!(tag_media::stored_cover(&g.state, first).await?.is_none());
+    Ok(())
+}
+
+#[sqlx::test]
 async fn concrete_site_album_counts_and_order_follow_actual_memberships(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     let site = catalog::create_tag(&g.state, "site", "Site").await?.id;

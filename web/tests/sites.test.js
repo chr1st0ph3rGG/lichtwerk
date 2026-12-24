@@ -347,6 +347,40 @@ test('legacy person-scoped album URLs are replaced with the concrete album route
   view.unmount();
 });
 
+test('tag galleries reorder media and restore the automatic order through the tag endpoint', async () => {
+  const requests = mockApp({
+    routes: {
+      '/api/tags/9': () => Response.json({ id: 9, name: 'Shared', namespace: '', manual_order: false }),
+      '/api/tags/9/order': ({ init }) =>
+        Response.json({
+          id: 9,
+          name: 'Shared',
+          namespace: '',
+          manual_order: init.body !== '{}'
+        })
+    }
+  });
+  const user = userEvent.setup();
+  navigate('/tags/9', { replace: true });
+  render(App);
+
+  await screen.findByRole('heading', { name: 'Shared', exact: true });
+  await screen.findByRole('button', { name: 'Open one.jpg', exact: true });
+  await user.click(button('Reorder media'));
+  await user.click(await screen.findByRole('button', { name: 'Move one.jpg earlier' }));
+  await waitFor(() => {
+    const order = requests.filter((entry) => entry.pathname === '/api/tags/9/order');
+    expect(order).toHaveLength(1);
+    expect(JSON.parse(order[0].init.body)).toEqual({ media_id: photoOne.id, direction: -1 });
+  });
+  await user.click(await screen.findByRole('button', { name: 'Restore automatic order' }));
+  await waitFor(() => {
+    const order = requests.filter((entry) => entry.pathname === '/api/tags/9/order');
+    expect(order).toHaveLength(2);
+    expect(JSON.parse(order[1].init.body)).toEqual({});
+  });
+});
+
 test('clicking a site tag opens its dedicated view instead of the generic tag page', async () => {
   const requests = mockApp({
     routes: {

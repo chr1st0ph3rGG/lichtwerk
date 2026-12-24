@@ -9,7 +9,9 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize, de::Error as _};
 use sqlx::{Postgres, QueryBuilder};
 
-pub use albums::{Album, AlbumDetail, AlbumTagGroup, album_detail, album_tags, albums};
+pub use albums::{
+    Album, AlbumDetail, AlbumTagGroup, album_detail, album_in_site, album_tags, albums,
+};
 pub use directory::{
     DirectoryEntry, Options, Term, create_person, create_tag, delete_tag, directory, get_tag,
     normalize_description, options, tag_parts, update_tag,
@@ -193,6 +195,7 @@ pub struct Filter {
     pub person: Option<i64>,
     pub album: Option<i64>,
     pub gallery: Option<i64>,
+    pub site: Option<i64>,
     pub kind: Option<KindFilter>,
     pub tags: Option<String>,
     pub q: Option<String>,

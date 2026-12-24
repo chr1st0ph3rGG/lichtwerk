@@ -16,17 +16,28 @@ pub fn valid_cover_jpeg(bytes: &[u8]) -> bool {
 }
 
 pub async fn stored_cover(state: &State, tag: i64) -> sqlx::Result<Option<Cover>> {
-    sqlx::query_as!(
-        Cover,
+    // A catalog-backed album cover stays valid only while its photo still
+    // belongs to the album; uploaded covers (no selected_media_id) always stay.
+    sqlx::query_as::<_, Cover>(
         "SELECT image,selected_media_id FROM (
            SELECT image,selected_media_id,0 AS priority FROM tag_covers c
            WHERE tag_id=$1 AND image IS NOT NULL AND
-             (selected_media_id IS NULL OR EXISTS (SELECT 1 FROM media WHERE id=c.selected_media_id AND available))
+             (selected_media_id IS NULL OR EXISTS (
+               SELECT 1 FROM media m
+               WHERE m.id=c.selected_media_id AND m.available AND (
+                 (SELECT t.namespace FROM tags t WHERE t.id=c.tag_id) <> 'album'
+                 OR EXISTS (
+                   SELECT 1 FROM media_tags r
+                   WHERE r.media_id=m.id AND r.tag_id=c.tag_id
+                     AND r.tag_namespace='album'
+                 )
+               )
+             ))
            UNION ALL
            SELECT lua_image,NULL,1 FROM tag_covers WHERE tag_id=$1 AND lua_image IS NOT NULL
          ) covers ORDER BY priority LIMIT 1",
-        tag
     )
+    .bind(tag)
     .fetch_optional(&state.db)
     .await
 }
@@ -276,4 +287,16 @@ pub async fn reset_order(state: &State, tag: i64) -> sqlx::Result<()> {
     .execute(&mut *tx)
     .await?;
     tx.commit().await
+}
+
+pub async fn cover_contains_media(state: &State, tag: i64, media_id: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM media_tags r JOIN media m ON m.id=r.media_id
+         WHERE r.tag_id=$1 AND r.tag_namespace='album' AND m.id=$2
+           AND m.available AND m.kind='image')",
+    )
+    .bind(tag)
+    .bind(media_id)
+    .fetch_one(&state.db)
+    .await
 }
