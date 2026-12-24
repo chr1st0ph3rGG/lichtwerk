@@ -1594,11 +1594,10 @@ async fn legacy_site_assertions_and_album_cover_membership_are_enforced(db: PgPo
             .status(),
         404
     );
-    assert_eq!(
+    assert!(
         g.get(&format!("/api/albums/{first}/tags?site={a}"))
             .await
-            .is_ok(),
-        true
+            .is_ok()
     );
     let wrong_tags = g
         .request(
