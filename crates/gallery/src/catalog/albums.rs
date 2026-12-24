@@ -52,9 +52,7 @@ impl AlbumDetail {
 pub async fn album_detail(state: &State, id: i64) -> sqlx::Result<AlbumDetail> {
     sqlx::query_as(
         "SELECT a.id,a.name,a.namespace,COALESCE(a.description,a.lua_description) AS description,
-                a.source_path,a.manual_order,
-                (SELECT count(*) FROM media_tags r JOIN media m ON m.id=r.media_id
-                 WHERE r.tag_id=a.id AND m.available AND m.kind='image') AS media_count,
+                a.source_path,a.manual_order,a.image_count AS media_count,
                 CASE WHEN a.site_id IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(a.site_id) END AS site_ids,
                 CASE WHEN s.id IS NULL THEN '[]'::jsonb ELSE
                     jsonb_build_array(jsonb_build_object('id',s.id,'name',s.name)) END AS sites
@@ -298,7 +296,8 @@ pub async fn albums(
                   NULL::jsonb AS video,",
     );
     builder.push(sort_key_expr).push(
-        " AS sort_key,COALESCE(c.site_id,0)::bigint AS site_key,s.name AS site_name
+        " AS sort_key,COALESCE(c.site_id,0)::bigint AS site_key,s.name AS site_name,
+                  a.image_count AS image_count
            FROM cards c
            JOIN tags a ON a.id=c.album_id AND a.namespace='album'
            LEFT JOIN tags p ON p.id=a.source_person_id
@@ -351,7 +350,7 @@ pub async fn albums(
         )
         .push(video_key_expr)
         .push(
-            " AS sort_key,0::bigint AS site_key,NULL::text AS site_name
+            " AS sort_key,0::bigint AS site_key,NULL::text AS site_name,1::bigint AS image_count
              FROM media a WHERE a.available AND a.kind='video'",
         );
     let video_filter = Filter {
@@ -397,9 +396,7 @@ pub async fn albums(
         .push(" LIMIT ")
         .push_bind(limit + 1)
         .push(")) SELECT c.site_id,c.id,c.name,c.person_name,c.source_path,c.description,c.video,c.site_name,")
-        .push("CASE WHEN c.is_video THEN 1 ELSE ")
-        .push(super::ALBUM_CARD_COUNT)
-        .push(" END AS media_count FROM page c");
+        .push("CASE WHEN c.is_video THEN 1 ELSE c.image_count END AS media_count FROM page c");
     if let Some(sort) = sort {
         sort.order(
             &mut builder,

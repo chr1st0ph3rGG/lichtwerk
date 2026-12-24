@@ -1,6 +1,6 @@
 use super::{
-    ALBUM_CARD_COUNT, Album, Cursor, Filter, Page, PageError, Sort, Target, Term,
-    add_common_filters, pattern, push_album_cards,
+    Album, Cursor, Filter, Page, PageError, Sort, Target, Term, add_common_filters, pattern,
+    push_album_cards,
 };
 use crate::State;
 use serde::Serialize;
@@ -19,20 +19,6 @@ enum AnchorKey {
     Date(i64),
 }
 
-// Count the current page's albums via the site/album index. A lateral LIMIT
-// 1 proves photo availability without building a catalog-wide media join.
-const SITE_COUNTS: &str = "), counts AS (
-  SELECT p.id AS site_id, (
-    SELECT count(*) FROM tags a
-    CROSS JOIN LATERAL (
-      SELECT 1 FROM media_tags r JOIN media m ON m.id=r.media_id
-      WHERE r.tag_id=a.id AND m.available AND m.kind='image' LIMIT 1
-    ) photo
-    WHERE a.site_id=p.id AND a.namespace='album'
-  ) AS album_count
-  FROM page p
-)";
-
 pub async fn sites(
     state: &State,
     filter: Filter,
@@ -47,7 +33,7 @@ pub async fn sites(
     let mut builder = QueryBuilder::new(
         "WITH page AS (
            SELECT id,name,namespace,COALESCE(description,lua_description) AS description,
-                  source_path,manual_order
+                  source_path,manual_order,album_count
            FROM tags WHERE namespace='site'",
     );
     if let Some(query) = filter.q.as_deref().filter(|query| !query.trim().is_empty()) {
@@ -98,11 +84,10 @@ pub async fn sites(
     builder
         .push(" LIMIT ")
         .push_bind(i64::from(limit + 1))
-        .push(SITE_COUNTS)
         .push(
-            " SELECT p.id,p.name,p.namespace,p.description,p.source_path,p.manual_order,
-                    COALESCE(c.album_count,0)::bigint AS album_count
-             FROM page p LEFT JOIN counts c ON c.site_id=p.id",
+            ") SELECT p.id,p.name,p.namespace,p.description,p.source_path,p.manual_order,
+                    p.album_count::bigint AS album_count
+             FROM page p",
         );
     if sort.by_name() {
         let order = if filter.sort.is_none() {
@@ -129,18 +114,14 @@ pub async fn site(state: &State, id: i64) -> sqlx::Result<SiteEntry> {
     let mut builder = QueryBuilder::new(
         "WITH page AS (
            SELECT id,name,namespace,COALESCE(description,lua_description) AS description,
-                  source_path,manual_order
+                  source_path,manual_order,album_count
            FROM tags WHERE id=",
     );
-    builder
-        .push_bind(id)
-        .push(" AND namespace='site'")
-        .push(SITE_COUNTS)
-        .push(
-            " SELECT p.id,p.name,p.namespace,p.description,p.source_path,p.manual_order,
-                    COALESCE(c.album_count,0)::bigint AS album_count
-             FROM page p LEFT JOIN counts c ON c.site_id=p.id",
-        );
+    builder.push_bind(id).push(" AND namespace='site'").push(
+        ") SELECT p.id,p.name,p.namespace,p.description,p.source_path,p.manual_order,
+                    p.album_count::bigint AS album_count
+             FROM page p",
+    );
     builder
         .build_query_as()
         .fetch_optional(&state.db)
@@ -205,7 +186,7 @@ pub async fn site_albums(
     builder.push(
         ", page AS (
            SELECT c.site_id,a.id,a.name,p.name AS person_name,a.source_path,
-                  COALESCE(a.description,a.lua_description) AS description,",
+                  COALESCE(a.description,a.lua_description) AS description,a.image_count,",
     );
     builder.push(key_expr).push(
         " AS sort_key
@@ -250,10 +231,8 @@ pub async fn site_albums(
         .push_bind(i64::from(limit + 1))
         .push(
             ") SELECT c.id,c.name,c.person_name,c.source_path,c.description,c.site_id,
-                    s.name AS site_name,",
-        )
-        .push(ALBUM_CARD_COUNT)
-        .push(" AS media_count,NULL::jsonb AS video FROM page c JOIN tags s ON s.id=c.site_id");
+                    s.name AS site_name,c.image_count AS media_count,NULL::jsonb AS video FROM page c JOIN tags s ON s.id=c.site_id",
+        );
     if let Some(sort) = sort {
         sort.order(&mut builder, &["c.sort_key", "c.id"]);
     } else {

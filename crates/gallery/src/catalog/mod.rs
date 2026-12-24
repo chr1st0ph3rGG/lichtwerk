@@ -317,26 +317,10 @@ pub(super) fn push_album_cards<'a>(
     } else if !include_standalone {
         builder.push(" AND a.site_id IS NOT NULL");
     }
-    if person.is_some() {
-        // Explicitly linked albums must still contain an available photo.
-        // A scalar LIMIT 1 keeps this an indexed existence probe per candidate.
-        builder.push(
-            " AND (SELECT 1 FROM media_tags ar JOIN media m ON m.id=ar.media_id
-                   WHERE ar.tag_id=a.id AND m.available AND m.kind='image' LIMIT 1)=1)",
-        );
-    } else {
-        // Keep the unfiltered first-page path unchanged.
-        builder.push(
-            " AND EXISTS (
-               SELECT 1 FROM media_tags ar JOIN media m ON m.id=ar.media_id
-               WHERE ar.tag_id=a.id AND m.available AND m.kind='image'))",
-        );
-    }
+    // Stored image_count tracks available photo memberships; empty albums
+    // (including directly linked ones) stay out of every card list.
+    builder.push(" AND a.image_count>0)");
 }
-
-/// Available photo memberships of a concrete album, aliased c.
-pub(super) const ALBUM_CARD_COUNT: &str = "(SELECT count(*) FROM media_tags r JOIN media m ON m.id=r.media_id \
-      WHERE m.available AND m.kind='image' AND r.tag_id=c.id)";
 
 fn pattern(text: &str) -> String {
     format!(
@@ -393,3 +377,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "postgres-tests"))]
+mod integration;
