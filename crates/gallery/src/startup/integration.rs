@@ -44,6 +44,7 @@ async fn startup_rejects_missing_or_inconsistent_configuration(db: PgPool) -> Re
     for name in [
         "GALLERY_CACHE_MIB",
         "GALLERY_SCAN_SECONDS",
+        "GALLERY_SCAN_PLUGINS_ONLY",
         "GALLERY_SECURE_COOKIE",
         "GALLERY_PREVIEW_GRID_FORMAT",
         "GALLERY_PREVIEW_GRID_QUALITY",

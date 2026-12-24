@@ -18,7 +18,7 @@ Photos/
 
 The first directory level represents people. Each first-level subdirectory within a person's folder is an album; deeper directories remain part of that album. Files directly inside a person's folder appear on that person's profile without an album. Files directly inside a media root appear without a person assignment. Each separate source mount has its own hierarchy.
 
-[Lua scan plugins](scan-plugins.md) can assign tags and override folder-derived person and album classification for newly discovered files.
+[Lua scan plugins](scan-plugins.md) can assign tags and override folder-derived person and album classification for newly discovered files. Set `GALLERY_SCAN_PLUGINS_ONLY=true` to let plugins exclusively determine automatic tags without built-in folder-based classification.
 
 ## People, albums, sites and tags
 

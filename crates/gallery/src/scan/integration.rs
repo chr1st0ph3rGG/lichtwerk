@@ -61,6 +61,7 @@ impl Gallery {
                 scan_interval: Duration::ZERO,
                 tag_script: None,
                 scan_plugins_config: None,
+                scan_plugins_only: false,
                 scan_excludes: crate::scan::default_excludes(),
                 trusted_proxies: Vec::new(),
                 preview_overrides: Default::default(),
@@ -1482,6 +1483,13 @@ fn install_plugin_config(g: &mut Gallery, entries: &[&str]) -> Result<()> {
     Ok(())
 }
 
+fn set_plugins_only(g: &mut Gallery, enabled: bool) -> Result<()> {
+    Arc::get_mut(&mut g.state.settings)
+        .expect("fixture owns settings")
+        .scan_plugins_only = enabled;
+    Ok(())
+}
+
 #[sqlx::test]
 async fn plugins_run_in_config_order_and_share_previous_tags(db: PgPool) -> Result<()> {
     let mut g = Gallery::unconfigured(db).await?;
@@ -2599,5 +2607,230 @@ end}
         .get(&format!("/api/albums?person={outage_person}"))
         .await?;
     assert_eq!(albums["items"][0]["name"], "OutageA");
+    Ok(())
+}
+
+#[sqlx::test]
+async fn default_mode_keeps_folder_classification_for_empty_plugin_results(
+    db: PgPool,
+) -> Result<()> {
+    let mut g = Gallery::unconfigured(db).await?;
+    set_plugins_only(&mut g, false)?;
+    install_tag_script(
+        &mut g,
+        "return {api_version=1,tags_for_media=function() return {} end}",
+    )?;
+    g.first_scan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    assert_eq!(assignment_names(&g, "2.jpg", "person").await?, ["Ada"]);
+    assert_eq!(assignment_names(&g, "2.jpg", "album").await?, ["Trip"]);
+    assert_eq!(assignment_names(&g, "clip.mp4", "person").await?, ["Ada"]);
+    assert!(assignment_names(&g, "clip.mp4", "album").await?.is_empty());
+    Ok(())
+}
+
+#[sqlx::test]
+async fn plugins_only_without_plugins_imports_unassigned_across_scans_and_rebuild(
+    db: PgPool,
+) -> Result<()> {
+    let mut g = Gallery::unconfigured(db).await?;
+    set_plugins_only(&mut g, true)?;
+    g.first_scan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    let media_count = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM media")
+            .fetch_one(&g.state.db)
+            .await
+    };
+    let assignment_count = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM media_tags")
+            .fetch_one(&g.state.db)
+            .await
+    };
+    assert_eq!(media_count().await?, 4);
+    assert_eq!(assignment_count().await?, 0);
+    assert_eq!(
+        assignment_names(&g, "2.jpg", "person").await?,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        assignment_names(&g, "2.jpg", "album").await?,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        assignment_names(&g, "clip.mp4", "site").await?,
+        Vec::<String>::new()
+    );
+
+    let source = g.state.settings.source.clone();
+    fs::write(source.join("Ada/Trip/scheduled.jpg"), b"scheduled photo")?;
+    Arc::get_mut(&mut g.state.settings)
+        .expect("fixture owns settings")
+        .scan_interval = Duration::from_secs(1);
+    sqlx::query("UPDATE scans SET finished_at=now()-interval '5 seconds'")
+        .execute(&g.state.db)
+        .await?;
+    tick(&g.state).await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    assert_eq!(media_count().await?, 5);
+    assert_eq!(assignment_count().await?, 0);
+    assert_eq!(
+        assignment_names(&g, "scheduled.jpg", "album").await?,
+        Vec::<String>::new()
+    );
+
+    Arc::get_mut(&mut g.state.settings)
+        .expect("fixture owns settings")
+        .scan_interval = Duration::ZERO;
+    fs::write(source.join("Sam/Trip/manual.jpg"), b"manual photo")?;
+    g.rescan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    assert_eq!(media_count().await?, 6);
+    assert_eq!(assignment_count().await?, 0);
+    assert_eq!(
+        assignment_names(&g, "manual.jpg", "person").await?,
+        Vec::<String>::new()
+    );
+
+    let old_id = g.id("2.jpg").await?;
+    let request = json!({"confirmed":true,"confirmation":"REBUILD"});
+    assert_eq!(g.post("/api/scan/rebuild", request).await?.status(), 200);
+    tick(&g.state).await?;
+    let status = g.get("/api/status").await?;
+    assert_eq!(status["state"], "done", "{status}");
+    assert_eq!(status["rebuild"], true);
+    assert_ne!(g.id("2.jpg").await?, old_id);
+    assert_eq!(media_count().await?, 6);
+    assert_eq!(assignment_count().await?, 0);
+    let labels = g
+        .get(&format!("/api/asset/{}/label", g.id("2.jpg").await?))
+        .await?;
+    assert!(labels["inferred_person"].is_null());
+    assert!(labels["tags"].as_array().expect("tags").is_empty());
+    Ok(())
+}
+
+#[sqlx::test]
+async fn plugins_only_uses_multiple_plugins_in_order_and_keeps_manual_assignments(
+    db: PgPool,
+) -> Result<()> {
+    let mut g = Gallery::unconfigured(db).await?;
+    set_plugins_only(&mut g, true)?;
+    fs::write(
+        g.root.join("first.lua"),
+        r#"
+return {api_version=1,tags_for_media=function(media)
+    if media.name == "2.jpg" then return {"person::First", "theme::Ordered"} end
+    if media.name == "10.jpg" then return {"album::PluginAlbum"} end
+    if media.name == "fresh.jpg" then return {"theme::Fresh"} end
+    return {}
+end}
+"#,
+    )?;
+    fs::write(
+        g.root.join("second.lua"),
+        r#"
+return {api_version=1,tags_for_media=function(media)
+    if media.name == "2.jpg" then
+        for _, tag in ipairs(media.tags) do
+            if tag == "theme::Ordered" then
+                return {"person::Second", "rank::FromPlugin"}
+            end
+        end
+    end
+    if media.name == "clip.mp4" then return {"theme::Video"} end
+    return {}
+end}
+"#,
+    )?;
+    install_plugin_config(&mut g, &["first.lua", "second.lua"])?;
+    g.first_scan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM media")
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!(count, 4);
+
+    assert_eq!(
+        assignment_names(&g, "2.jpg", "person").await?,
+        ["First", "Second"]
+    );
+    assert_eq!(assignment_names(&g, "2.jpg", "theme").await?, ["Ordered"]);
+    assert_eq!(assignment_names(&g, "2.jpg", "rank").await?, ["FromPlugin"]);
+    assert!(assignment_names(&g, "2.jpg", "album").await?.is_empty());
+    assert_eq!(
+        assignment_names(&g, "10.jpg", "album").await?,
+        ["PluginAlbum"]
+    );
+    assert!(assignment_names(&g, "10.jpg", "person").await?.is_empty());
+    assert_eq!(assignment_names(&g, "clip.mp4", "theme").await?, ["Video"]);
+    assert!(assignment_names(&g, "clip.mp4", "person").await?.is_empty());
+    assert!(
+        assignment_names(&g, "50%_off.jpg", "person")
+            .await?
+            .is_empty()
+    );
+    assert!(
+        assignment_names(&g, "50%_off.jpg", "theme")
+            .await?
+            .is_empty()
+    );
+    let empty = g.id("50%_off.jpg").await?;
+    let labels = g.get(&format!("/api/asset/{empty}/label")).await?;
+    assert!(labels["inferred_person"].is_null());
+    assert!(labels["tags"].as_array().expect("tags").is_empty());
+    for (namespace, name) in [("person", "Ada"), ("person", "Sam"), ("album", "Trip")] {
+        assert_eq!(
+            tag_id(&g, namespace, name).await?,
+            None,
+            "{namespace}::{name}"
+        );
+    }
+    assert!(album_source_paths(&g, "Trip").await?.is_empty());
+
+    let media = g.id("2.jpg").await?;
+    let manual_person = catalog::create_person(&g.state, "Manual Person").await?.id;
+    let manual_tag = catalog::create_tag(&g.state, "theme", "Manual").await?.id;
+    assert_eq!(
+        g.post(
+            &format!("/api/asset/{media}/label"),
+            json!({"person_id":manual_person,"tag_id":manual_tag})
+        )
+        .await?
+        .status(),
+        200
+    );
+    assert_eq!(
+        g.post(
+            &format!("/api/asset/{media}/label"),
+            json!({"tag":"album::Manual Album"})
+        )
+        .await?
+        .status(),
+        200
+    );
+    let source = g.state.settings.source.clone();
+    fs::write(source.join("Ada/Trip/fresh.jpg"), b"fresh photo")?;
+    g.rescan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    assert_eq!(
+        assignment_names(&g, "2.jpg", "person").await?,
+        ["First", "Manual Person", "Second"]
+    );
+    assert_eq!(
+        assignment_names(&g, "2.jpg", "theme").await?,
+        ["Manual", "Ordered"]
+    );
+    assert_eq!(
+        assignment_names(&g, "2.jpg", "album").await?,
+        ["Manual Album"]
+    );
+    assert_eq!(assignment_names(&g, "fresh.jpg", "theme").await?, ["Fresh"]);
+    assert!(
+        assignment_names(&g, "fresh.jpg", "person")
+            .await?
+            .is_empty()
+    );
+    assert!(assignment_names(&g, "fresh.jpg", "album").await?.is_empty());
     Ok(())
 }
