@@ -44,7 +44,7 @@ const cardLook = async (card, hover = false) => {
 };
 try {
   await page.goto(process.env.TEST_URL || 'http://127.0.0.1:3102');
-  await page.getByRole('heading', { name: 'lichtwerk' }).waitFor();
+  await page.getByRole('heading', { name: 'lichtwerk', exact: true }).waitFor();
   assert.equal(await page.locator('html').getAttribute('lang'), 'en');
   await page.getByLabel('Password', { exact: true }).fill('incorrect-test-password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
