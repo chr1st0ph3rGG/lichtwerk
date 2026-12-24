@@ -1,8 +1,8 @@
-# Lichtwerk Architecture
+# lichtwerk Architecture
 
 ## Scope
 
-Lichtwerk catalogs several million photos and videos from an existing media library, including collections of 10–20 TB. The first release includes a gallery, person profiles, albums, a media viewer, combined filters, tags, manual person assignments, and scan and preview status. Person recognition and general video transcoding are possible future modules.
+lichtwerk catalogs several million photos and videos from an existing media library, including collections of 10–20 TB. The first release includes a gallery, person profiles, albums, a media viewer, combined filters, tags, manual person assignments, and scan and preview status. Person recognition and general video transcoding are possible future modules.
 
 ## Architecture
 

@@ -1,6 +1,6 @@
 # Lua scan plugins
 
-Lichtwerk embeds Lua 5.4. The indexer loads scan plugins after initial setup has enabled scans. A plugin's `tags_for_media` hook assigns tags to photos and videos in any namespace. For newly discovered media, Lichtwerk also applies built-in folder classification when a namespace has no plugin-generated tag. Person and album fallback is resolved independently for every media file; custom namespaces never suppress folder-based person or album fallback.
+lichtwerk embeds Lua 5.4. The indexer loads scan plugins after initial setup has enabled scans. A plugin's `tags_for_media` hook assigns tags to photos and videos in any namespace. For newly discovered media, lichtwerk also applies built-in folder classification when a namespace has no plugin-generated tag. Person and album fallback is resolved independently for every media file; custom namespaces never suppress folder-based person or album fallback.
 
 ## Configure plugins
 
@@ -27,7 +27,7 @@ Existing installations can keep using `GALLERY_TAG_SCRIPT` for one script. A con
 
 ## Classification and fallback
 
-Plugins run in their configured order for each newly discovered media path. The `tags` field passed to a plugin contains the unique tags returned by earlier plugins for that media item. Lichtwerk collects and deduplicates all valid tags returned by the plugins, then resolves classification for that media file after all plugins have finished. Parsed tag namespaces determine fallback, never raw string prefixes.
+Plugins run in their configured order for each newly discovered media path. The `tags` field passed to a plugin contains the unique tags returned by earlier plugins for that media item. lichtwerk collects and deduplicates all valid tags returned by the plugins, then resolves classification for that media file after all plugins have finished. Parsed tag namespaces determine fallback, never raw string prefixes.
 
 - If at least one plugin returns a `person::` tag, all plugin-generated person assignments are used and no folder-derived person is created or assigned for that file. Otherwise the normal folder-based person classification applies when the directory structure provides a person.
 - If at least one plugin returns an `album::` tag, all plugin-generated album assignments are used and no folder-derived album is created or assigned for that file. Otherwise the normal folder-based album classification applies when the directory structure provides an album.
@@ -95,9 +95,9 @@ return {
 }
 ```
 
-Descriptions can contain up to 4,000 characters, including line breaks. Lichtwerk trims surrounding whitespace. An empty string leaves the scripted description unset. A later import preserves an existing scripted description.
+Descriptions can contain up to 4,000 characters, including line breaks. lichtwerk trims surrounding whitespace. An empty string leaves the scripted description unset. A later import preserves an existing scripted description.
 
-When initially setting a description, the last plugin that supplies one for a tag wins. If that plugin supplies multiple descriptions across the scan, Lichtwerk chooses the first in byte order. The description becomes visible after a successful scan. A description entered in **Edit tag** takes precedence. Clearing it reveals the scripted description.
+When initially setting a description, the last plugin that supplies one for a tag wins. If that plugin supplies multiple descriptions across the scan, lichtwerk chooses the first in byte order. The description becomes visible after a successful scan. A description entered in **Edit tag** takes precedence. Clearing it reveals the scripted description.
 
 ### Tag covers
 
@@ -115,9 +115,9 @@ return {
 }
 ```
 
-An indexed photo supplies its generated preview. For a separate cover file outside the catalog, supply a JPEG of at most 1 MiB. The same image can be used for multiple tags. When initially setting a scripted cover, if several plugins declare images for the same tag, the last plugin that supplies an image wins. If that plugin declares multiple paths, Lichtwerk chooses the first path in byte order.
+An indexed photo supplies its generated preview. For a separate cover file outside the catalog, supply a JPEG of at most 1 MiB. The same image can be used for multiple tags. When initially setting a scripted cover, if several plugins declare images for the same tag, the last plugin that supplies an image wins. If that plugin declares multiple paths, lichtwerk chooses the first path in byte order.
 
-Lichtwerk publishes a new scripted cover when the scan completes successfully. A manual cover takes precedence and resetting it reveals the scripted cover. A later import preserves the existing scripted cover. A missing or invalid cover file fails the scan and preserves the existing covers.
+lichtwerk publishes a new scripted cover when the scan completes successfully. A manual cover takes precedence and resetting it reveals the scripted cover. A later import preserves the existing scripted cover. A missing or invalid cover file fails the scan and preserves the existing covers.
 
 ## Media library access
 

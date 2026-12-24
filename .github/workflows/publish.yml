@@ -56,7 +56,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
         run: |
           if [[ "${OWNER,,}" != lichtwerk-gallery ]]; then
-            echo "::error::Only the lichtwerk-gallery organization can publish Lichtwerk images."
+            echo "::error::Only the lichtwerk-gallery organization can publish lichtwerk images."
             exit 1
           fi
       - uses: docker/login-action@v3

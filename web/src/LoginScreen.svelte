@@ -29,7 +29,7 @@
 <main class="login-layout">
   <form class="login-card" onsubmit={login}>
     <BrandMark size={50} />
-    <h1>Lichtwerk</h1>
+    <h1>lichtwerk</h1>
     <p>{text.loginHelp}</p>
     <label for="password">{text.password}</label>
     <input id="password" type="password" autocomplete="current-password" required bind:value={password} />

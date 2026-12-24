@@ -34,7 +34,7 @@
   >
     <Menu size={21} />
   </button>
-  <button class="brand" onclick={() => onnavigate('media')}><BrandMark size={36} />Lichtwerk</button>
+  <button class="brand" onclick={() => onnavigate('media')}><BrandMark size={36} />lichtwerk</button>
   <div class="topbar-actions">
     <button
       class="icon-button"

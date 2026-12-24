@@ -1,4 +1,4 @@
-# Lichtwerk Implementation Plan
+# lichtwerk Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans.
 

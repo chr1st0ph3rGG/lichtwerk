@@ -12,7 +12,7 @@ export default {
   allMedia: 'All media',
   allAlbums: 'All albums',
   allPeople: 'All people',
-  loadingApp: 'Loading Lichtwerk…',
+  loadingApp: 'Loading lichtwerk…',
   loginHelp: 'Sign in to access your library.',
   password: 'Password',
   signIn: 'Sign in',

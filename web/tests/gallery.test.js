@@ -321,7 +321,7 @@ test('renders the brand mark inline instead of a static image file', async () =>
   render(App);
 
   await screen.findByRole('heading', { name: 'All media' });
-  const brand = screen.getByRole('button', { name: 'Lichtwerk' });
+  const brand = screen.getByRole('button', { name: 'lichtwerk' });
   expect(brand.querySelector('svg.brand-mark')).toBeTruthy();
   expect(brand.querySelector('svg.brand-mark rect')).toBeTruthy();
   expect(brand.querySelector('img')).toBeNull();
