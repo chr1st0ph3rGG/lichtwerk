@@ -1,6 +1,7 @@
 <script>
   import { CircleAlert, RefreshCw } from 'lucide-svelte';
   import { countLabel, text } from './i18n.js';
+  import PreviewSettings from './PreviewSettings.svelte';
 
   let { scan, monitor } = $props();
   const states = text.scanState;
@@ -21,6 +22,7 @@
     <small>{countLabel(text.directoryCount, scan?.directories ?? 0)}</small>
   </section>
 </div>
+<PreviewSettings />
 {#if scan?.error}<p class="error" role="alert"><CircleAlert size={18} /> {scan.error}</p>{/if}
 {#if scan?.skipped?.length}
   <section class="failures">

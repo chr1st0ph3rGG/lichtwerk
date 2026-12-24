@@ -62,6 +62,34 @@ function mockGallery({
         return Response.json({ items: [first, middle], next: 'bTc' });
       case '/api/media/labels':
         return Response.json({ changed: 3 });
+      case '/api/preview-settings':
+        return Response.json({
+          grid: { format: 'webp', quality: 85 },
+          large: { format: 'webp', quality: 92 },
+          defaults: {
+            grid: { format: 'webp', quality: 85 },
+            large: { format: 'webp', quality: 92 }
+          },
+          overrides: {
+            grid: { format: false, quality: false },
+            large: { format: false, quality: false }
+          },
+          persistent_bytes: 0,
+          large_bytes: 0,
+          progress: {
+            grid: { generated: 0, missing: 3, total: 3, queued: 0, failed: 0, percent: 0 },
+            large: { generated: 0, missing: 2, total: 2, queued: 0, failed: 0, percent: 0 }
+          }
+        });
+      case '/api/preview-progress':
+        return Response.json({
+          persistent_bytes: 0,
+          large_bytes: 0,
+          progress: {
+            grid: { generated: 0, missing: 3, total: 3, queued: 0, failed: 0, percent: 0 },
+            large: { generated: 0, missing: 2, total: 2, queued: 0, failed: 0, percent: 0 }
+          }
+        });
       case '/api/albums':
         return Response.json({ items: albums, next: null });
       case '/api/tags':

@@ -189,6 +189,7 @@ pub(crate) fn router(state: State) -> Router {
             "/preview-settings",
             get(preview_settings).post(save_preview_settings),
         )
+        .route("/preview-progress", get(preview_progress))
         .route("/preview-settings/clear-cache", post(clear_preview_cache))
         .route("/{target}/{id}/label", get(labels).post(label))
         .route("/preview/{id}/{version}/{variant}", get(preview))
@@ -950,15 +951,22 @@ async fn preview(
 
 async fn preview_settings(AppState(state): AppState<State>) -> Api<Json<Value>> {
     let settings = media::profiles::settings(&state).await?;
-    let usage = media::profiles::cache_usage(&state).await?;
+    let monitor = media::profiles::monitor(&state).await?;
     Ok(Json(json!({
         "grid": settings.grid,
         "large": settings.large,
         "defaults": media::profiles::DEFAULT_SETTINGS,
         "overrides": state.settings.preview_overrides.view(),
-        "persistent_bytes": usage.persistent_bytes,
-        "large_bytes": usage.large_bytes,
+        "persistent_bytes": monitor.persistent_bytes,
+        "large_bytes": monitor.large_bytes,
+        "progress": monitor.progress,
     })))
+}
+
+async fn preview_progress(
+    AppState(state): AppState<State>,
+) -> Api<Json<media::profiles::PreviewMonitor>> {
+    Ok(Json(media::profiles::monitor(&state).await?))
 }
 
 async fn save_preview_settings(
@@ -979,11 +987,11 @@ async fn save_preview_settings(
 async fn clear_preview_cache(
     AppState(state): AppState<State>,
     Json(group): Json<media::profiles::CacheGroup>,
-) -> Api<(StatusCode, Json<media::profiles::CacheUsage>)> {
+) -> Api<(StatusCode, Json<media::profiles::PreviewMonitor>)> {
     media::profiles::clear_cache(&state, group).await?;
     Ok((
         StatusCode::ACCEPTED,
-        Json(media::profiles::cache_usage(&state).await?),
+        Json(media::profiles::monitor(&state).await?),
     ))
 }
 
