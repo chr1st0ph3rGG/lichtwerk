@@ -44,7 +44,7 @@ const cardLook = async (card, hover = false) => {
 };
 try {
   await page.goto(process.env.TEST_URL || 'http://127.0.0.1:3102');
-  await page.getByRole('heading', { name: 'Lichtwerk' }).waitFor();
+  await page.getByRole('heading', { name: 'lichtwerk', exact: true }).waitFor();
   assert.equal(await page.locator('html').getAttribute('lang'), 'en');
   await page.getByLabel('Password', { exact: true }).fill('incorrect-test-password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -52,7 +52,7 @@ try {
   await page.getByLabel('Password', { exact: true }).fill(process.env.TEST_PASSWORD || 'test-only-gallery-password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('heading', { name: 'All media' }).waitFor();
-  assert.equal(await page.title(), 'Lichtwerk');
+  assert.equal(await page.title(), 'lichtwerk');
   assert.equal(await page.getByRole('navigation', { name: 'Tags' }).count(), 0);
   await page.getByRole('button', { name: 'Open direct.jpg' }).locator('img').waitFor();
   const order = await page.locator('.media-card').evaluateAll(cards => cards.map(card => card.getAttribute('aria-label').slice(5)));

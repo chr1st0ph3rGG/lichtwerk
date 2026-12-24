@@ -1,6 +1,6 @@
-# Working on Lichtwerk
+# Working on lichtwerk
 
-Lichtwerk is a self-hosted media gallery. Rust owns the API, scanner, and preview worker. PostgreSQL holds the catalog and job queue. The Rust web service serves the compiled Svelte application.
+lichtwerk is a self-hosted media gallery. Rust owns the API, scanner, and preview worker. PostgreSQL holds the catalog and job queue. The Rust web service serves the compiled Svelte application.
 
 ## Find the code
 
