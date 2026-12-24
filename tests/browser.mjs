@@ -261,12 +261,15 @@ try {
   await page.getByRole('button', { name: /Empty site/ }).getByRole('img', { name: '0 albums', exact: true }).waitFor();
   await studioSite.click();
   await page.getByRole('heading', { name: 'Studio site', exact: true }).waitFor();
+  assert.equal(await library.getByRole('button', { name: 'Sites', exact: true }).getAttribute('aria-current'), 'page');
   const siteAlbumCard = page.getByRole('button', { name: /Open Studio/ });
   await siteAlbumCard.getByRole('img', { name: '4 photos', exact: true }).waitFor();
   assert.equal(await page.locator('.gallery-grid').getByRole('button', { name: 'Open album.jpg', exact: true }).count(), 0);
   await siteAlbumCard.click();
   await page.getByRole('heading', { name: 'Studio', exact: true }).waitFor();
   assert.match(new URL(page.url()).pathname, /^\/sites\/\d+\/albums\/\d+$/);
+  assert.equal(await library.getByRole('button', { name: 'Albums', exact: true }).getAttribute('aria-current'), 'page');
+  assert.equal(await library.getByRole('button', { name: 'Sites', exact: true }).getAttribute('aria-current'), null);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Open menu' }).click();
   await page.getByRole('navigation', { name: 'Library' }).getByRole('button', { name: 'Media', exact: true }).click();

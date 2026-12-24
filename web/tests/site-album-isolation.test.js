@@ -280,6 +280,23 @@ test('standalone album route redirects to the only associated site', async () =>
   }
 });
 
+test('an open album detail marks Albums in the sidebar instead of its site', async () => {
+  mockApp();
+  navigate('/sites/5/albums/3', { replace: true });
+  render(App);
+
+  await screen.findByRole('heading', { name: 'Summer', exact: true });
+  const library = screen.getByRole('navigation', { name: 'Library' });
+  const navButton = (name) => within(library).getByRole('button', { name, exact: true });
+  expect(navButton('Albums').getAttribute('aria-current')).toBe('page');
+  expect(navButton('Sites').getAttribute('aria-current')).toBeNull();
+
+  navigate('/sites/5', { replace: true });
+  await screen.findByRole('heading', { name: 'Site A', exact: true });
+  expect(navButton('Sites').getAttribute('aria-current')).toBe('page');
+  expect(navButton('Albums').getAttribute('aria-current')).toBeNull();
+});
+
 test('site album filters keep the site restriction and cursor pagination', async () => {
   const requests = mockApp();
   const user = userEvent.setup();
