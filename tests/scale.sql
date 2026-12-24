@@ -9,6 +9,7 @@ ALTER TABLE previews SET UNLOGGED;
 ALTER TABLE cached_previews SET UNLOGGED;
 ALTER TABLE tag_covers SET UNLOGGED;
 ALTER TABLE media SET UNLOGGED;
+SET gallery.defer_counters = 'on';
 
 INSERT INTO tags(id,namespace,name,tag_key)
 SELECT n,'person','Person ' || n,'name:person ' || n FROM generate_series(1,400) n;
@@ -38,4 +39,6 @@ INSERT INTO media_tags(media_id,tag_id,tag_namespace) SELECT id,10001,'' FROM me
 INSERT INTO media_tags(media_id,tag_id,tag_namespace) SELECT id,10002,'' FROM media WHERE id % 31 = 0;
 INSERT INTO media_tags(media_id,tag_id,tag_namespace) SELECT id,10003,'' FROM media WHERE id % 19 = 0;
 SELECT setval('tags_id_seq', (SELECT max(id) FROM tags));
+RESET gallery.defer_counters;
+SELECT refresh_tag_counters(ARRAY(SELECT id FROM tags));
 ANALYZE;

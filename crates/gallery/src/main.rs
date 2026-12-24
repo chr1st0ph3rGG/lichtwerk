@@ -1,5 +1,6 @@
 mod auth;
 mod catalog;
+mod counters;
 mod filename;
 mod http;
 mod media;

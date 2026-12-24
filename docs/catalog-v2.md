@@ -20,11 +20,22 @@ tables or reconstructed site/album identities.
 - The read-only assignment views expose the single stored Site relationship
   for ordinary tag filters. They do not cache rows or counts.
 
-- Person-filtered album lists resolve the distinct album IDs from the person's
-  actual photo and album edges before paging. Person-specific media filters
-  read the typed edge directly. Site directory counts and explicitly linked
-  album eligibility use bounded photo-existence probes; counts remain exact
-  and reflect catalog changes immediately.
+- Derived counters are stored on `tags`: people keep available image, video
+  and distinct album counts, albums keep their available image count, and
+  sites keep their album count. The media and tag relationships remain the
+  authoritative source of truth.
+- Catalog triggers update only affected tags inside the changing transaction,
+  and leave unchanged counter rows untouched. Scans defer the affected tag
+  IDs into the durable `pending_tag_counters` set and drain them in bounded
+  batches during and after the scan, so an interrupted scan or restarted
+  indexer converges. Counters can lag briefly while a scan is active.
+- Directory, site, album and album-detail queries read the stored counters
+  directly. Empty albums are hidden using the stored album image count.
+- Migration `0002_catalog_counters.sql` adds and backfills the counters on an
+  existing catalog and installs the triggers. A manual catalog rebuild
+  refreshes counters in its staging schema before the atomic swap and
+  reinstalls the triggers on the published tables. Existing databases,
+  preview caches and catalog entries upgrade in place.
 
 ## Database baseline reset
 

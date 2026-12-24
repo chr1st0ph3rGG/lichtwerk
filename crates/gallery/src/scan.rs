@@ -125,6 +125,10 @@ pub(crate) async fn tick(state: &State) -> Result<()> {
     if !is_configured(&state.db).await? {
         return Ok(());
     }
+    // Finish counter work left by an interrupted scan even when no new scan is
+    // due, so a failed or restarted indexer converges without waiting for the
+    // scan interval.
+    crate::counters::flush_pending_pool(&state.db).await?;
     // Check for pending work over the pool before detaching: a detached
     // connection is closed afterwards to release the advisory lock, so
     // probing the lock on every tick would force the pool to rebuild a
@@ -166,6 +170,7 @@ pub(crate) async fn tick(state: &State) -> Result<()> {
                 .fetch_one(&mut connection)
                 .await?;
                 if failures < MAX_SCAN_FAILURES {
+                    let _ = crate::counters::flush_pending_pool(&state.db).await;
                     return Err(error);
                 }
             }
@@ -184,6 +189,9 @@ pub(crate) async fn tick(state: &State) -> Result<()> {
                 tracing::warn!(%cleanup, "Could not drop rebuild catalog schemas");
             }
         }
+    }
+    if let Err(error) = crate::counters::flush_pending_pool(&state.db).await {
+        tracing::warn!(%error, "Could not drain pending catalog counters");
     }
     Ok(())
 }
@@ -242,7 +250,16 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
         let schema = prepare_rebuild(connection, id).await?;
         scan_catalog(state, connection, id, &mounts, &scripts, Some(&schema)).await?;
     } else {
-        scan_catalog(state, connection, id, &mounts, &scripts, None).await?;
+        // Collect affected counter tags in the durable pending set during the
+        // scan and drain them in batches; triggers compute manual edits live.
+        sqlx::query("SET gallery.defer_counters = 'on'")
+            .execute(&mut *connection)
+            .await?;
+        let result = scan_catalog(state, connection, id, &mounts, &scripts, None).await;
+        let _ = sqlx::query("RESET gallery.defer_counters")
+            .execute(&mut *connection)
+            .await;
+        result?;
     }
     Ok(())
 }
@@ -432,6 +449,9 @@ async fn publish_rebuild_catalog(
     )
     .execute(&mut *connection)
     .await?;
+    sqlx::query("SELECT public.install_catalog_counter_triggers()")
+        .execute(&mut *connection)
+        .await?;
     Ok(())
 }
 
@@ -445,6 +465,7 @@ async fn scan_catalog(
 ) -> Result<()> {
     let mounted_roots = !mounts.contains_key("");
     let script = scripts.active().then_some(scripts);
+    let defer_counters = staging.is_none();
     while let Some(path) = sqlx::query_scalar!(
         "SELECT path FROM scan_dirs WHERE scan_id=$1 ORDER BY path LIMIT 1",
         id
@@ -465,9 +486,17 @@ async fn scan_catalog(
             "Media mount has changed: {}",
             mount_label(name)
         );
-        visit(state, connection, id, &path, mounted_roots, script)
-            .await
-            .with_context(|| format!("Could not finish scanning directory {path}"))?;
+        visit(
+            state,
+            connection,
+            id,
+            &path,
+            mounted_roots,
+            script,
+            defer_counters,
+        )
+        .await
+        .with_context(|| format!("Could not finish scanning directory {path}"))?;
     }
     if staging.is_some()
         && let Some(skipped) = sqlx::query!(
@@ -520,9 +549,13 @@ async fn scan_catalog(
     .await?;
     crate::tag_media::promote_named_covers(&mut tx, None).await?;
     if let Some(schema) = staging {
+        crate::counters::refresh_all(&mut tx).await?;
         publish_rebuild_catalog(&mut tx, id, schema).await?;
     }
     tx.commit().await?;
+    if defer_counters {
+        crate::counters::flush_pending(connection).await?;
+    }
     if staging.is_some()
         && let Err(error) = drop_rebuild_schemas(connection, None).await
     {
@@ -685,6 +718,7 @@ async fn flush_batch(
     directory: &mut DirectoryClassification,
     batch: &mut Batch,
     script: Option<&TagScripts>,
+    defer_counters: bool,
 ) -> Result<i64> {
     let paths: Vec<_> = batch.files.iter().map(|file| file.path.as_str()).collect();
     let existing: HashSet<_> = if paths.is_empty() {
@@ -798,6 +832,9 @@ async fn flush_batch(
         }
     }
     tx.commit().await?;
+    if defer_counters {
+        crate::counters::flush_pending_if_needed(connection).await?;
+    }
     Ok(i64::try_from(batch.files.len())?)
 }
 
@@ -808,6 +845,7 @@ async fn visit(
     path: &str,
     mounted_roots: bool,
     script: Option<&TagScripts>,
+    defer_counters: bool,
 ) -> Result<()> {
     let directory = match open_directory(state, path).await {
         Ok(directory) => directory,
@@ -906,11 +944,27 @@ async fn visit(
             });
         }
         if batch.full() {
-            count += flush_batch(connection, id, &mut directory, &mut batch, script).await?;
+            count += flush_batch(
+                connection,
+                id,
+                &mut directory,
+                &mut batch,
+                script,
+                defer_counters,
+            )
+            .await?;
             batch.clear();
         }
     }
-    count += flush_batch(connection, id, &mut directory, &mut batch, script).await?;
+    count += flush_batch(
+        connection,
+        id,
+        &mut directory,
+        &mut batch,
+        script,
+        defer_counters,
+    )
+    .await?;
     sqlx::query!(
         "WITH removed AS (DELETE FROM scan_dirs WHERE scan_id=$1 AND path=$2 RETURNING scan_id)
          UPDATE scans SET files=files+$3,directories=directories+1 WHERE id IN (SELECT scan_id FROM removed)",
