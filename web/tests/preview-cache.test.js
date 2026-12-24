@@ -38,3 +38,14 @@ test('bounds memory and evicts the least recently used entry', () => {
   expect(cachedPreview('/large')).toBeUndefined();
   expect(cachedPreview('/large-2')).toBeTruthy();
 });
+
+test('does not retain posters whose requested duration is not available yet', () => {
+  const generation = previewCache.revision;
+  const url = '/video?duration=1';
+  for (const value of ['', 'invalid', '0']) {
+    rememberPreview(url, blob, new Headers({ 'x-video-duration': value }), generation);
+    expect(cachedPreview(url)).toBeUndefined();
+  }
+  rememberPreview(url, blob, headers, generation);
+  expect(cachedPreview(url).headers.get('x-video-duration')).toBe('12');
+});

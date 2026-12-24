@@ -238,6 +238,9 @@ pub async fn label(state: &State, target: Target, id: i64, label: Label) -> sqlx
         }
         apply_label(&mut transaction, target, label.remove, id, tag).await?;
     }
+    if !label.remove && matches!(target, Target::Asset) {
+        crate::tag_media::promote_named_covers(&mut transaction, Some(&[id])).await?;
+    }
     transaction.commit().await?;
     labels(state, target, id).await
 }
@@ -321,6 +324,9 @@ pub async fn bulk_label(
         for site in site_ids {
             affected += apply_site(&mut transaction, Target::Asset, media_ids, site, true).await?;
         }
+    }
+    if !remove {
+        crate::tag_media::promote_named_covers(&mut transaction, Some(media_ids)).await?;
     }
     transaction.commit().await?;
     Ok(affected)

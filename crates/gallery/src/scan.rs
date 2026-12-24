@@ -518,6 +518,7 @@ async fn scan_catalog(
     )
     .execute(&mut *tx)
     .await?;
+    crate::tag_media::promote_named_covers(&mut tx, None).await?;
     if let Some(schema) = staging {
         publish_rebuild_catalog(&mut tx, id, schema).await?;
     }

@@ -1,5 +1,5 @@
 use crate::State;
-use sqlx::FromRow;
+use sqlx::{FromRow, PgConnection};
 
 #[derive(FromRow)]
 pub struct Cover {
@@ -31,50 +31,75 @@ pub async fn stored_cover(state: &State, tag: i64) -> sqlx::Result<Option<Cover>
     .await
 }
 
-/// A cover candidate remembered in tag_covers, with its cover priority.
-#[derive(FromRow)]
-struct SavedCover {
-    id: i64,
-    version: i64,
-    priority: i32,
-    scripted: bool,
+/// Promote named covers when the catalog changes, rather than searching all
+/// assigned media every time a previously selected cover is requested.
+pub async fn promote_named_covers(
+    connection: &mut PgConnection,
+    media_ids: Option<&[i64]>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "WITH named AS MATERIALIZED (
+           SELECT id,site_id,cover_priority(name) AS priority FROM media
+           WHERE available AND kind='image' AND cover_priority(name)>0
+             AND ($1::bigint[] IS NULL OR id=ANY($1))
+         ), candidates AS (
+           SELECT r.tag_id,n.id,n.priority FROM named n JOIN media_tags r ON r.media_id=n.id
+           UNION ALL SELECT site_id,id,priority FROM named WHERE site_id IS NOT NULL
+         ), preferred AS (
+           SELECT DISTINCT ON (tag_id) tag_id,id FROM candidates
+           ORDER BY tag_id,priority DESC,id DESC
+         )
+         INSERT INTO tag_covers(tag_id,automatic_media_id)
+         SELECT tag_id,id FROM preferred ORDER BY tag_id
+         ON CONFLICT(tag_id) DO UPDATE SET automatic_media_id=excluded.automatic_media_id
+         WHERE NOT EXISTS (
+           SELECT 1 FROM media m
+           WHERE m.id=tag_covers.automatic_media_id AND m.available AND m.kind='image'
+             AND (m.site_id=tag_covers.tag_id OR EXISTS (
+               SELECT 1 FROM media_tags r WHERE r.tag_id=tag_covers.tag_id AND r.media_id=m.id
+             ))
+             AND cover_priority(m.name) >= (
+               SELECT cover_priority(name) FROM media WHERE id=excluded.automatic_media_id
+             )
+         )",
+    )
+    .bind(media_ids)
+    .execute(connection)
+    .await?;
+    Ok(())
 }
 
 pub async fn automatic_cover(state: &State, tag: i64) -> sqlx::Result<Option<(i64, i64)>> {
-    let saved: Option<SavedCover> = sqlx::query_as::<_, SavedCover>(
-        "SELECT m.id,m.version,cover_priority(m.name) AS priority,
-               COALESCE(m.id=c.lua_media_id,false) AS scripted
+    let saved: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT m.id,m.version
          FROM tag_covers c
          JOIN media m ON m.id IN (c.lua_media_id,c.automatic_media_id)
          WHERE c.tag_id=$1 AND m.available AND m.kind='image'
-           AND (m.id=c.lua_media_id OR EXISTS (
-             SELECT 1 FROM media_tag_assignments r WHERE r.tag_id=c.tag_id AND r.media_id=m.id
+           AND (m.id=c.lua_media_id OR m.site_id=c.tag_id OR EXISTS (
+             SELECT 1 FROM media_tags r WHERE r.tag_id=c.tag_id AND r.media_id=m.id
            ))
-         ORDER BY scripted DESC LIMIT 1",
+         ORDER BY COALESCE(m.id=c.lua_media_id,false) DESC LIMIT 1",
     )
     .bind(tag)
     .fetch_optional(&state.db)
     .await?;
-    let saved_priority = saved.as_ref().map_or(0, |saved| saved.priority);
-    if let Some(saved) = saved.as_ref()
-        && (saved.scripted || saved.priority == 2)
-    {
-        return Ok(Some((saved.id, saved.version)));
+    if saved.is_some() {
+        return Ok(saved);
     }
     let preferred: Option<i64> = sqlx::query_scalar(
-        "SELECT m.id FROM media m JOIN media_tag_assignments r ON r.media_id=m.id
-         WHERE r.tag_id=$1 AND m.available AND m.kind='image'
-           AND cover_priority(m.name)>0 AND cover_priority(m.name)>$2
+        "SELECT m.id FROM media m
+         WHERE m.available AND m.kind='image' AND cover_priority(m.name)>0
+           AND (m.site_id=$1 OR EXISTS (
+             SELECT 1 FROM media_tags r WHERE r.tag_id=$1 AND r.media_id=m.id
+           ))
          ORDER BY cover_priority(m.name) DESC,m.id DESC LIMIT 1",
     )
     .bind(tag)
-    .bind(saved_priority)
     .fetch_optional(&state.db)
     .await?;
-    let candidate = match (preferred, saved) {
-        (Some(id), _) => Some(id),
-        (None, Some(saved)) => return Ok(Some((saved.id, saved.version))),
-        (None, None) => {
+    let candidate = match preferred {
+        Some(id) => Some(id),
+        None => {
             sqlx::query_scalar(
                 "SELECT id FROM (
                SELECT m.id FROM media_tag_assignments r JOIN media m ON m.id=r.media_id

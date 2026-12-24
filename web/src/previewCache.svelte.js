@@ -33,6 +33,12 @@ export function rememberPreview(url, blob, headers, revision) {
   ) {
     return;
   }
+  // A poster can be ready before video metadata has been published. Retry
+  // on the next mount rather than retaining a response without duration.
+  if (url.endsWith('?duration=1')) {
+    const duration = Number(headers.get('x-video-duration'));
+    if (!Number.isFinite(duration) || duration <= 0) return;
+  }
   const previous = entries.get(url);
   if (previous) remove(url, previous);
   entries.set(url, { blob, headers, expires: Date.now() + TTL });
