@@ -23,6 +23,14 @@ lichtwerk is a self-hosted media gallery. Rust owns the API, scanner, and previe
 - Do not invent APIs, routes, schema objects, or dependencies. Verify existing modules, migrations, `Cargo.toml`, `Cargo.lock`, and `web/package.json` before using or changing them, and keep `--locked` builds intact unless a dependency update is explicitly required.
 - Avoid unnecessary `.clone()`, `.unwrap()`, and `unsafe` code. Prefer borrowing, `?` with context, or explicit fallback handling over panicking calls, and do not introduce `unsafe` without a clear, documented justification.
 
+## Write meaningful tests
+
+- Tests exist to catch regressions: each test must assert observable behavior — returned values, persisted rows, HTTP status/headers/body, files on disk, or captured events. Do not add assertion-free tests, struct-constructibility checks, tautologies on single-return functions, or assertions on generated SQL text.
+- Create the precondition a test claims to cover and assert the postcondition. A stale-lease test creates the preview row and shows it stayed unchanged; a logging test captures tracing events; a maintenance or retry test asserts the files and rows it changed.
+- Do not change production code, signatures, error types, or formatting only to raise a coverage metric. Never reshuffle expressions, move `?` handling, or add `#[rustfmt::skip]` one-liners so uncovered error branches land on covered lines. Test real behavior; when a boundary is unreachable, extract a small helper and test it with injected input, or leave it uncovered and say so.
+- Keep tests deterministic and self-contained: no `yield_now` races, sleeps, filesystem-order assumptions, or copied production constants; use signals or barriers, isolate with fixtures, and import exported constants.
+- Name tests for what they assert. Report coverage claims per file and method (behavior test versus code movement); line coverage is not branch coverage.
+
 ## Preserve these behaviors
 
 - Keep originals read-only in the deployed stack. Use generated fixtures and a disposable database for testing, since the outage test temporarily replaces the fixture directory and updates a file timestamp.

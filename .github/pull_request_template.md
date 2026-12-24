@@ -12,6 +12,8 @@
   <!-- List updated checks, fixtures, CI steps, or harness instructions. If no updates are needed, explain why the existing checks still apply. -->
 - [ ] Results of the applicable checks recorded below.
   <!-- List the commands that ran and their outcomes. Do not mention checks that could not run locally. -->
+- [ ] Tests assert observable behavior; no production code or formatting was reshaped only to raise a coverage metric, and coverage claims name the target files and method.
+  <!-- See docs/development-harness.md #meaningful-tests when tests or coverage change. -->
 
 ## Verification
 
