@@ -23,33 +23,19 @@ function id(value) {
 function parse(url) {
   const segments = url.pathname.split('/').filter(Boolean);
   const [head = 'media', first] = segments;
-  let page = pages.includes(head) ? head : 'media';
+  const page = pages.includes(head) ? head : 'media';
   const params = url.searchParams;
   const kind = params.get('kind');
   let album = null;
   let site = null;
   let person = null;
   let tag = null;
-  let legacy = false;
   if (page === 'albums') {
     album = id(first);
   } else if (page === 'people') {
     person = id(first);
-    if (segments[2] === 'albums') {
-      album = id(segments[3]);
-      legacy = person !== null && album !== null;
-    }
   } else if (page === 'sites') {
-    const siteId = id(first);
-    const siteAlbum = segments[2] === 'albums' ? id(segments[3]) : null;
-    if (siteId !== null && siteAlbum !== null) {
-      // Old /sites/<site>/albums/<album> links redirect to the concrete album.
-      page = 'albums';
-      album = siteAlbum;
-      legacy = true;
-    } else {
-      site = siteId;
-    }
+    site = id(first);
   } else if (page === 'tags') {
     tag = id(first);
   }
@@ -59,7 +45,6 @@ function parse(url) {
     site,
     person,
     tag,
-    legacy,
     view: params.get('view') === 'media' ? 'media' : 'albums',
     kind: kind === 'image' || kind === 'video' ? kind : '',
     query: params.get('q') ?? '',
@@ -207,9 +192,9 @@ function go(path, tag) {
 }
 
 function captureDirectoryScroll() {
-  if (route.page === 'people' && route.person === null && route.album === null) {
+  if (route.page === 'people' && route.person === null) {
     peopleDirectory.scroll = window.scrollY;
-  } else if (route.page === 'sites' && route.site === null && route.album === null) {
+  } else if (route.page === 'sites' && route.site === null) {
     sitesDirectory.scroll = window.scrollY;
   } else if (route.page === 'tags' && route.tag === null) {
     tagDirectory.scroll = window.scrollY;
@@ -249,7 +234,7 @@ export function openTags(tag) {
   go(pagePath({ page: 'tags', id: tag.id }));
 }
 
-export async function openDirectoryTag(tag) {
+export function openDirectoryTag(tag) {
   if (tag.namespace === 'site') openSite(tag);
   else if (tag.namespace === 'person') openProfile(tag);
   else if (tag.namespace === 'album') openAlbum(tag);

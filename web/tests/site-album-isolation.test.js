@@ -213,17 +213,6 @@ test('person profile lists resolved albums and navigates to each concrete album 
   expect(lastParams(mediaRequests(requests).at(-1))).toEqual({ gallery: '3' });
 });
 
-test('old site-scoped album URLs redirect to the concrete album route and keep filters', async () => {
-  mockApp();
-  navigate('/sites/5/albums/3?q=a', { replace: true });
-  render(App);
-
-  await screen.findByRole('heading', { name: 'Summer A', exact: true });
-  await waitFor(() => expect(location.pathname).toBe('/albums/3'));
-  expect(location.search).toBe('?q=a');
-  expect(await screen.findByRole('button', { name: 'Open a.jpg', exact: true })).toBeTruthy();
-});
-
 test('album detail route loads the concrete album and marks Albums in the sidebar', async () => {
   const requests = mockApp();
   navigate('/albums/3', { replace: true });

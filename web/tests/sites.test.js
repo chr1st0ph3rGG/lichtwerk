@@ -334,19 +334,6 @@ test('album navigation from a person profile opens the concrete album route', as
   view.unmount();
 });
 
-test('legacy person-scoped album URLs are replaced with the concrete album route', async () => {
-  resetDirectories();
-  resetTagStore();
-  tagStore.options = { people: [person], tags: [], albums: [trip] };
-  session.status = 'loading';
-  navigate('/people/11/albums/3', { replace: true });
-  mockApp();
-  const view = render(App);
-  await screen.findByRole('heading', { name: 'Trip', exact: true });
-  expect(location.pathname).toBe('/albums/3');
-  view.unmount();
-});
-
 test('tag galleries reorder media and restore the automatic order through the tag endpoint', async () => {
   const requests = mockApp({
     routes: {

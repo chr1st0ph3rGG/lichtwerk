@@ -6,7 +6,6 @@
   import { createGallery } from './gallery.svelte.js';
   import { createSelection } from './selection.svelte.js';
   import {
-    albumPath,
     historyNavigation,
     navigate,
     openDirectoryTag,
@@ -50,10 +49,9 @@
   const site = $derived(route.site !== null && known[route.site]?.namespace === 'site' ? known[route.site] : null);
   const profile = $derived(route.person === null ? null : (known[route.person] ?? null));
   const openedTag = $derived(route.tag === null ? null : (known[route.tag] ?? null));
-  const activeTag = $derived(route.legacy ? null : (album ?? openedTag ?? profile ?? (page === 'sites' ? site : null)));
+  const activeTag = $derived(album ?? openedTag ?? profile ?? (page === 'sites' ? site : null));
   let bulkMessage = $state('');
   let overlay = $state(null);
-  let legacyStatus = $state('idle');
   let albumStatus = $state('idle');
   const selection = createSelection();
   const selecting = $derived(selection.active);
@@ -61,7 +59,6 @@
   const albumMediaCount = $derived(album?.media_count ?? null);
 
   function resolutionTargets() {
-    if (route.legacy) return [];
     const targets = [];
     const add = (id, path, role) => {
       if (id !== null && !targets.some((target) => target.id === id)) {
@@ -80,18 +77,15 @@
 
   const targets = $derived(resolutionTargets());
   const pending = $derived(
-    (route.legacy && legacyStatus !== 'missing') ||
-      targets.some((target) => known[target.id] === undefined) ||
-      (albumRoute && !route.legacy && albumStatus !== 'ready' && albumStatus !== 'missing')
+    targets.some((target) => known[target.id] === undefined) ||
+      (albumRoute && albumStatus !== 'ready' && albumStatus !== 'missing')
   );
   const missing = $derived(
-    (route.legacy && legacyStatus === 'missing') ||
-      (route.site !== null &&
-        known[route.site] !== undefined &&
-        (known[route.site] === null || known[route.site].namespace !== 'site')) ||
-      (route.person !== null && !route.legacy && known[route.person] === null) ||
+    (route.site !== null &&
+      known[route.site] !== undefined &&
+      (known[route.site] === null || known[route.site].namespace !== 'site')) ||
+      (route.person !== null && known[route.person] === null) ||
       (albumRoute &&
-        !route.legacy &&
         (albumStatus === 'missing' ||
           (known[route.album] !== undefined &&
             (known[route.album] === null ||
@@ -99,7 +93,7 @@
       (route.tag !== null && known[route.tag] === null)
   );
   const gallery = createGallery({
-    enabled: () => session.status === 'active' && !route.legacy && !pending && !missing,
+    enabled: () => session.status === 'active' && !pending && !missing,
     activeTag: () => activeTag,
     onReload: selection.clear,
     setError: (message) => setError(message)
@@ -169,29 +163,7 @@
   });
 
   $effect(() => {
-    if (!route.legacy) {
-      legacyStatus = 'idle';
-      return;
-    }
-    if (session.status !== 'active' || route.album === null) return;
-    const controller = new AbortController();
-    legacyStatus = 'loading';
-    api(`/albums/${route.album}`, { signal: controller.signal })
-      .then((detail) => {
-        if (controller.signal.aborted) return;
-        remember(detail);
-        navigate(albumPath(detail) + location.search, { replace: true });
-      })
-      .catch((cause) => {
-        if (controller.signal.aborted) return;
-        legacyStatus = 'missing';
-        setError(cause.message);
-      });
-    return () => controller.abort();
-  });
-
-  $effect(() => {
-    if (session.status !== 'active' || !albumRoute || route.legacy) {
+    if (session.status !== 'active' || !albumRoute) {
       albumStatus = 'idle';
       return;
     }
@@ -315,7 +287,7 @@
       {/if}
       {#if activeTag?.description}<p class="tag-description">{activeTag.description}</p>{/if}
       {#if page === 'media'}<p>{text.mediaDescription}</p>{/if}
-      {#if profile && route.album === null && !route.legacy}
+      {#if profile && route.album === null}
         <p>
           {#if profile.album_count != null}
             {countLabel(text.albumTotal, profile.album_count)} · {countLabel(text.videoTotal, profile.video_count)}
@@ -361,8 +333,6 @@
         <h2>{text.errors.not_found}</h2>
         <button class="secondary" onclick={openFallback}>{fallback.label}</button>
       </section>
-    {:else if route.legacy}
-      <p class="empty" aria-live="polite">{text.loadingGallery}</p>
     {:else}
       <GalleryView
         {gallery}

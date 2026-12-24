@@ -55,7 +55,7 @@
   $effect(() => {
     void coverRevision;
     const album = route.album;
-    if (album === null || pending || route.legacy) return;
+    if (album === null || pending) return;
     const path = `/albums/${album}/previews`;
     const controller = new AbortController();
     api(path, { body: {}, signal: controller.signal }).catch(() => {});

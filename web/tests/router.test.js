@@ -1,13 +1,12 @@
 import { expect, test } from 'vitest';
 import { albumPath, route, navigate, patch, pagePath } from '../src/router.svelte.js';
 
-test('parses views, nested paths, and filters while ignoring malformed segments', () => {
-  navigate('/people/7/albums/3?view=media&kind=image&q=a+b&tags=1,x,2&person=9&sort=name_asc', { replace: true });
+test('parses views and filters while ignoring malformed segments', () => {
+  navigate('/people/7?view=media&kind=image&q=a+b&tags=1,x,2&person=9&sort=name_asc', { replace: true });
   expect(route).toMatchObject({
     page: 'people',
     person: 7,
-    album: 3,
-    legacy: true,
+    album: null,
     view: 'media',
     kind: 'image',
     query: 'a b',
@@ -21,17 +20,8 @@ test('parses views, nested paths, and filters while ignoring malformed segments'
     site: null,
     album: 3,
     person: null,
-    legacy: false,
     query: 'sun',
     sort: 'name_asc'
-  });
-  navigate('/sites/5/albums/3?q=sun', { replace: true });
-  expect(route).toMatchObject({
-    page: 'albums',
-    site: null,
-    album: 3,
-    legacy: true,
-    query: 'sun'
   });
   navigate('/sites/5', { replace: true });
   expect(route).toMatchObject({ page: 'sites', site: 5, album: null });

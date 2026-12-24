@@ -131,13 +131,3 @@ test('restores the profile search filter when returning from an album', async ()
   expect(screen.getByRole('searchbox', { name: 'Search albums' }).value).toBe('Trip');
   expect(screen.getByRole('button', { name: 'Open Trip', exact: true })).toBeTruthy();
 });
-
-test('replaces a legacy person-scoped album URL with the canonical standalone route', async () => {
-  const requests = mockProfile();
-  navigate('/people/11/albums/3', { replace: true });
-  render(App);
-
-  expect(await screen.findByRole('heading', { name: 'Trip', exact: true })).toBeTruthy();
-  expect(location.pathname).toBe('/albums/3');
-  expect(requests.some((entry) => entry.pathname === '/api/albums/3')).toBe(true);
-});

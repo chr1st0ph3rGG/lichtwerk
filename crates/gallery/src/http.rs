@@ -364,35 +364,16 @@ async fn list_tags(
 async fn album_tags(
     AppState(state): AppState<State>,
     Path(id): Path<i64>,
-    Query(site): Query<SiteQuery>,
 ) -> Api<Json<Vec<catalog::AlbumTagGroup>>> {
-    require_album_site(&state, id, site.site).await?;
     Ok(Json(catalog::album_tags(&state, id).await?))
 }
 
 async fn warm_album_previews(
     AppState(state): AppState<State>,
     Path(id): Path<i64>,
-    Query(site): Query<SiteQuery>,
 ) -> Api<Json<Value>> {
-    require_album_site(&state, id, site.site).await?;
     let queued = media::warm_album(&state, id).await?.ok_or_else(missing)?;
     Ok(Json(json!({ "queued": queued })))
-}
-
-#[derive(Deserialize, Default)]
-struct SiteQuery {
-    site: Option<i64>,
-}
-
-/// Keeps validating the site assertion sent by older clients.
-async fn require_album_site(state: &State, album: i64, site: Option<i64>) -> Api<()> {
-    if let Some(site) = site
-        && !catalog::album_in_site(state, site, album).await?
-    {
-        return Err(missing());
-    }
-    Ok(())
 }
 
 async fn options(
@@ -527,13 +508,7 @@ fn stored_cover_response(bytes: Vec<u8>, request: &Request) -> Api<Response> {
         .into_response())
 }
 
-async fn serve_cover_for(
-    state: &State,
-    tag_id: i64,
-    site: Option<i64>,
-    request: Request,
-) -> Api<Response> {
-    require_album_site(state, tag_id, site).await?;
+async fn serve_cover_for(state: &State, tag_id: i64, request: Request) -> Api<Response> {
     catalog::get_tag(state, tag_id).await?;
     if let Some(cover) = tag_media::stored_cover(state, tag_id).await?
         && let Some(bytes) = cover.image
@@ -552,17 +527,15 @@ async fn serve_cover_for(
 async fn tag_cover(
     AppState(state): AppState<State>,
     Path(id): Path<i64>,
-    Query(site): Query<SiteQuery>,
     request: Request,
 ) -> Api<Response> {
-    serve_cover_for(&state, id, site.site, request).await
+    serve_cover_for(&state, id, request).await
 }
 
 #[derive(Deserialize)]
 struct CoverQuery {
     media_id: Option<i64>,
     crop: Option<String>,
-    site: Option<i64>,
 }
 
 async fn save_cover_for(
@@ -572,11 +545,6 @@ async fn save_cover_for(
     bytes: Bytes,
 ) -> Api<Json<Value>> {
     let tag = catalog::get_tag(state, tag_id).await?;
-    if let Some(site) = selection.site
-        && (tag.namespace != "album" || !catalog::album_in_site(state, site, tag_id).await?)
-    {
-        return Err(missing());
-    }
     if !tag_media::valid_cover_jpeg(&bytes) {
         return Err(Error(
             StatusCode::BAD_REQUEST,
@@ -633,8 +601,7 @@ async fn save_tag_cover(
     save_cover_for(&state, id, selection, bytes).await
 }
 
-async fn reset_cover_for(state: &State, tag_id: i64, site: Option<i64>) -> Api<()> {
-    require_album_site(state, tag_id, site).await?;
+async fn reset_cover_for(state: &State, tag_id: i64) -> Api<()> {
     catalog::get_tag(state, tag_id).await?;
     tag_media::reset_cover(state, tag_id).await?;
     Ok(())
@@ -643,9 +610,8 @@ async fn reset_cover_for(state: &State, tag_id: i64, site: Option<i64>) -> Api<(
 async fn reset_tag_cover(
     AppState(state): AppState<State>,
     Path(id): Path<i64>,
-    Query(site): Query<SiteQuery>,
 ) -> Api<Json<Value>> {
-    reset_cover_for(&state, id, site.site).await?;
+    reset_cover_for(&state, id).await?;
     Ok(Json(json!({"saved":true})))
 }
 
