@@ -593,7 +593,9 @@ async fn named_people_and_site_covers_are_promoted_when_assignments_change(
     let plain = g.id("plain.jpg").await?;
     let named = g.id("representative-cover.jpg").await?;
     let person = catalog::create_person(&g.state, "Cover person").await?.id;
-    let site = catalog::create_tag(&g.state, "site", "Cover site").await?.id;
+    let site = catalog::create_tag(&g.state, "site", "Cover site")
+        .await?
+        .id;
     assert_eq!(
         g.post(
             "/api/media/labels",
