@@ -108,6 +108,8 @@ npm run test:coverage --prefix web
 
 The frontend regression suite checks that thumbnails and covers survive viewport changes and remounts, that the in-memory cache is bounded and invalidated, and that outdated responses are not retained. The API integration suite checks private ETag revalidation of uploaded and automatic covers and requires authentication even for conditional requests. The scan and assignment tests verify that named album, People, and Site covers are promoted when the catalog changes, before a subsequent cover read.
 
+Catalog regression checks verify person-filtered album lists for derived and direct labels in both directions, deduplication, Site isolation, and exclusion of albums after their last available photo disappears. They also verify that Site directory counts and People album counts reflect the same availability rule.
+
 ESLint reads `web/eslint.config.js` and applies the JavaScript and Svelte recommended rules. Prettier reads `web/.prettierrc.json` with `prettier-plugin-svelte`; run `npm run format --prefix web` to rewrite files in place. CI runs both the lint and format check in the frontend job before the type check.
 
 Open `web/coverage/index.html` for the local HTML report. GitHub Actions posts the totals in the workflow summary and uploads the HTML report as the `frontend-coverage` artifact. The frontend report covers all JavaScript and Svelte files under `web/src` except `src/main.js`, which only applies the theme and mounts the application root. CI requires at least 90% frontend line coverage, matching the Rust line gate.
