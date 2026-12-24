@@ -504,7 +504,7 @@
     flex-wrap: wrap;
     gap: 8px 14px;
     padding: 10px 0 2px;
-    background: var(--surface);
+    background: transparent;
   }
   .preview-notice {
     display: inline-flex;
