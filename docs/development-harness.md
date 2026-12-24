@@ -75,7 +75,7 @@ CI uses PostgreSQL 17 Alpine for these tests. With `cargo-llvm-cov` and the Rust
 cargo llvm-cov --locked --workspace --features postgres-tests --ignore-filename-regex 'integration.rs' --html
 ```
 
-Open `target/llvm-cov/html/index.html` locally or download the `rust-coverage` artifact from GitHub Actions. The workflow summary shows per-file results. CI requires at least 90% Rust line coverage. Coverage excludes the integration test files and includes inline unit tests. The Python and browser harness runs separately.
+Open `target/llvm-cov/html/index.html` locally or download the `rust-coverage` artifact from GitHub Actions. The workflow summary shows per-file results. CI requires at least 90% Rust line coverage. Coverage excludes the integration test files and includes inline unit tests. The Python and browser harness runs separately. The same coverage run exports a repository-relative LCOV report (`rust-lcov` artifact) for Codecov; no additional test run is needed.
 
 ## Compile-time checked SQL
 
@@ -112,7 +112,9 @@ Catalog regression checks verify person-filtered album lists for derived and dir
 
 ESLint reads `web/eslint.config.js` and applies the JavaScript and Svelte recommended rules. Prettier reads `web/.prettierrc.json` with `prettier-plugin-svelte`; run `npm run format --prefix web` to rewrite files in place. CI runs both the lint and format check in the frontend job before the type check.
 
-Open `web/coverage/index.html` for the local HTML report. GitHub Actions posts the totals in the workflow summary and uploads the HTML report as the `frontend-coverage` artifact. The frontend report covers all JavaScript and Svelte files under `web/src` except `src/main.js`, which only applies the theme and mounts the application root. CI requires at least 90% frontend line coverage, matching the Rust line gate.
+Open `web/coverage/index.html` for the local HTML report. GitHub Actions posts the totals in the workflow summary and uploads the HTML report as the `frontend-coverage` artifact. The frontend report covers all JavaScript and Svelte files under `web/src` except `src/main.js`, which only applies the theme and mounts the application root. CI requires at least 90% frontend line coverage, matching the Rust line gate. The Vitest LCOV reporter also produces `web/coverage/lcov.info`; CI normalizes the source paths and uploads the `frontend-lcov` artifact.
+
+Independent Codecov matrix jobs upload the two LCOV reports using GitHub OIDC (no upload secret). They report under the `rust` and `frontend` flags on same-repository pull requests and on main. If Publish reuses an identical verified tree, it looks for available, unexpired artifacts in eligible verified runs independently for each flag and uploads them for the current main commit. Missing artifacts produce a warning, not a required-check failure; a manual CI run on that commit can regenerate them. Separate LCOV export, path normalization, artifact storage and hosted upload steps do not block `CI passed`. Fork PRs and merge-group runs still produce local coverage artifacts and enforce both coverage thresholds; they do not upload directly to Codecov. Install the [Codecov GitHub App](https://github.com/apps/codecov) for this repository and enable it in [Codecov](https://app.codecov.io/gh/lichtwerk-gallery/lichtwerk) to display results and PR feedback.
 
 ## Scale profile
 
@@ -143,6 +145,8 @@ The Publish workflow publishes to `ghcr.io/lichtwerk-gallery/lichtwerk` after th
 
 
 The workflow publishes both Linux AMD64 and ARM64 in one image reference. A successful `main` run updates `latest` and publishes a commit SHA tag. Version tags publish the version without the leading `v`. Pull request workflows run the checks with local build output.
+
+The independent [Trivy workflow](../.github/workflows/trivy.yml) scans the published AMD64 and ARM64 images after a successful main Publish run, daily, or on manual dispatch. The Publish job records the immutable manifest digest and source revision for that exact run; the scheduled and manual scan resolves `latest` once. For post-publish runs the read-only resolver retrieves the exact run-attempt manifest archive using the GitHub API and parses only the bounded, single JSON member in memory; it never extracts files into the workspace. The resolver validates both per-platform image revisions, and both scan jobs use digests from the same manifest. SARIF is attributed to the actual published source revision, not the current main HEAD. The Docker backend build uses version-pinned `cargo-auditable` to embed the release Rust dependency graph in the executable. Trivy retains full JSON package inventory and verifies OS and Rust package discovery even when no vulnerabilities are present; HIGH and CRITICAL findings (including unfixed issues) are uploaded as SARIF under separate architecture categories. Older images without embedded Rust metadata can still yield OS findings but fail the completeness check until a new auditable image is published. Vulnerability findings are informational for now; scanner, completeness or report upload errors fail the Trivy workflow without blocking merges or publishing. Resolve or scan failures are visible in Actions; daily scans cover the latest publication again.
 
 ## Catalog performance diagnostics
 

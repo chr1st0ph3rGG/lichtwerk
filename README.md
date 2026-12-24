@@ -6,6 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/lichtwerk-gallery/lichtwerk/actions/workflows/publish.yml?query=branch%3Amain"><img src="https://github.com/lichtwerk-gallery/lichtwerk/actions/workflows/publish.yml/badge.svg?branch=main&amp;event=push" alt="Validation and publishing status on main" /></a>
+  <a href="https://codecov.io/gh/lichtwerk-gallery/lichtwerk"><img src="https://codecov.io/gh/lichtwerk-gallery/lichtwerk/branch/main/graph/badge.svg" alt="Codecov coverage on main" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue" alt="License: AGPL-3.0-only" /></a>
   <a href="https://github.com/lichtwerk-gallery/lichtwerk/pkgs/container/lichtwerk"><img src="https://img.shields.io/badge/container-GHCR-blue?logo=github" alt="GitHub Container Registry" /></a>
   <a href="https://github.com/lichtwerk-gallery/lichtwerk"><img src="https://badgen.net/github/stars/lichtwerk-gallery/lichtwerk" alt="GitHub stars" /></a>

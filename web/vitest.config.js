@@ -14,7 +14,7 @@ export default mergeConfig(
         include: ['src/**/*.{js,svelte}'],
         // The entry point only mounts the application root and has no standalone logic.
         exclude: ['src/main.js'],
-        reporter: ['text', 'html', 'json-summary'],
+        reporter: ['text', 'html', 'json-summary', 'lcov'],
         thresholds: {
           lines: 90
         }

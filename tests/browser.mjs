@@ -63,6 +63,10 @@ try {
   const previewSettings = page.getByRole('heading', { name: 'Preview encoding' }).locator('..');
   const largePreviews = previewSettings.getByRole('group', { name: 'Large photo previews' });
   await largePreviews.getByLabel('Format').selectOption('avif');
+  assert.equal(
+    await previewSettings.locator('.preview-settings-actions').evaluate(element => getComputedStyle(element).backgroundColor),
+    'rgba(0, 0, 0, 0)'
+  );
   await previewSettings.getByRole('button', { name: 'Save preview settings' }).click();
   await previewSettings.getByRole('status').filter({ hasText: 'Preview settings saved' }).waitFor();
   assert.equal(await previewSettings.getByRole('progressbar').count(), 2);

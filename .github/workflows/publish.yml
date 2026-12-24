@@ -20,6 +20,10 @@ concurrency:
 jobs:
   validate:
     if: github.repository_id == '1502599944' && (github.event_name == 'push' || github.ref == 'refs/heads/main')
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     uses: ./.github/workflows/ci.yml
     with:
       reuse_verified_tree: true
@@ -167,3 +171,12 @@ jobs:
           digest="$(jq -er '."containerimage.descriptor".digest' "$RUNNER_TEMP/manifest.json")"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           docker buildx imagetools inspect "$IMAGE@$digest"
+          jq -n --arg digest "$digest" --arg commit "$GITHUB_SHA" '{digest: $digest, commit: $commit}' > "$RUNNER_TEMP/published-manifest.json"
+      - name: Record published manifest for Trivy
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: published-manifest-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/published-manifest.json
+          if-no-files-found: error
+          retention-days: 10
