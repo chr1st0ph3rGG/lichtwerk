@@ -33,9 +33,14 @@ function mockLabels(initial, { update = (labels) => labels, tags = () => ({ item
         return Response.json({ people: [], tags: [], albums: [] });
       }
       if (url.pathname === '/api/tags') {
-        return Response.json(await tags(url.searchParams));
+        const result = await tags(url.searchParams);
+        return result instanceof Response ? result : Response.json(result);
       }
-      if (init?.method === 'POST') current = update(JSON.parse(init.body), current);
+      if (init?.method === 'POST') {
+        const updated = update(JSON.parse(init.body), current);
+        if (updated instanceof Response) return updated;
+        current = updated;
+      }
       return Response.json(current);
     })
   );
@@ -254,6 +259,10 @@ test('loads more suggestions when scrolling to the bottom', async () => {
   const list = screen.getByRole('listbox', { name: 'Tag suggestions' });
   Object.defineProperty(list, 'scrollHeight', { value: 300, configurable: true });
   Object.defineProperty(list, 'clientHeight', { value: 120, configurable: true });
+  Object.defineProperty(list, 'scrollTop', { value: 0, configurable: true });
+  await fireEvent.scroll(list);
+  expect(pageRequests).toHaveLength(1);
+
   Object.defineProperty(list, 'scrollTop', { value: 180, configurable: true });
   await fireEvent.scroll(list);
 
@@ -284,4 +293,264 @@ test('searches all matching tags on the server as the user types', async () => {
 
   await screen.findByRole('option', { name: /Zoe/ });
   expect(queries).toContainEqual({ namespace: 'person', q: 'Zo' });
+});
+
+test('shows an error when loading labels fails', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ error: 'Unavailable' }, { status: 503 }))
+  );
+  render(LabelEditor, {
+    props: { target: 'asset', id: 8 }
+  });
+
+  expect((await screen.findByRole('alert')).textContent).toBe('Unavailable');
+  expect(screen.queryByRole('heading', { name: 'Tags' })).toBeNull();
+});
+
+test('shows server suggestion search errors', async () => {
+  mockLabels(emptyLabels, {
+    tags: () => Response.json({ error: 'Search failed' }, { status: 503 })
+  });
+  render(LabelEditor, {
+    props: { target: 'asset', id: 8 }
+  });
+  await screen.findByRole('heading', { name: 'Tags' });
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole('button', { name: 'Add tag' }));
+  const input = screen.getByRole('combobox', { name: 'Add tag' });
+  await user.type(input, 'Zo');
+  expect((await screen.findByRole('alert')).textContent).toBe('Search failed');
+  expect(input.value).toBe('Zo');
+});
+
+test('reports suggestion pagination failures and keeps the loaded options', async () => {
+  const bea = { id: 22, name: 'Bea', namespace: 'person', description: null, source_path: null, manual_order: false };
+  mockLabels(emptyLabels, {
+    tags: (params) => {
+      if (params.get('cursor') === 'cursor-2') {
+        return Response.json({ error: 'Cursor failed' }, { status: 503 });
+      }
+      return { items: [ada, bea], next: 'cursor-2' };
+    }
+  });
+  render(LabelEditor, {
+    props: { target: 'asset', id: 8 }
+  });
+  await screen.findByRole('heading', { name: 'Tags' });
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole('button', { name: 'Add tag' }));
+  await user.click(await screen.findByRole('option', { name: 'person::' }));
+  await screen.findByRole('option', { name: /Bea/ });
+
+  const list = screen.getByRole('listbox', { name: 'Tag suggestions' });
+  Object.defineProperty(list, 'scrollHeight', { value: 300, configurable: true });
+  Object.defineProperty(list, 'clientHeight', { value: 120, configurable: true });
+  Object.defineProperty(list, 'scrollTop', { value: 180, configurable: true });
+  await fireEvent.scroll(list);
+
+  expect((await screen.findByRole('alert')).textContent).toBe('Cursor failed');
+  expect(screen.getByRole('option', { name: /Ada/ })).toBeTruthy();
+  expect(screen.getByRole('option', { name: /Bea/ })).toBeTruthy();
+});
+
+test('shows save errors without removing the tag', async () => {
+  const requests = mockLabels(
+    { inferred_person: null, people: [], tags: [travel] },
+    {
+      update: () => Response.json({ error: 'Save failed' }, { status: 503 })
+    }
+  );
+  setOptions([], [travel]);
+  render(LabelEditor, {
+    props: { target: 'asset', id: 8 }
+  });
+  await screen.findByRole('heading', { name: 'Tags' });
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole('button', { name: 'Remove tag Travel' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('Save failed');
+  expect(screen.getByRole('button', { name: 'theme::Travel' })).toBeTruthy();
+  expect(requests.filter((request) => request.init?.method === 'POST')).toHaveLength(1);
+});
+
+test('removes a person assignment from the cloud', async () => {
+  const requests = mockLabels(
+    { inferred_person: null, people: [ada], tags: [] },
+    {
+      update: (body) => (body.person_id === ada.id ? emptyLabels : { inferred_person: null, people: [ada], tags: [] })
+    }
+  );
+  setOptions([ada], []);
+  render(LabelEditor, {
+    props: { target: 'asset', id: 8 }
+  });
+  await screen.findByRole('heading', { name: 'Tags' });
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole('button', { name: 'Remove Ada assignment' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Person Ada' })).toBeNull());
+  const post = requests.find((request) => request.init?.method === 'POST');
+  expect(JSON.parse(post.init.body)).toEqual({ person_id: ada.id, remove: true });
+});
+
+test('completes a namespace typed without a separator', async () => {
+  const requests = mockLabels(emptyLabels, { tags: fromTags([ada]) });
+  setOptions([ada], []);
+  render(LabelEditor, {
+    props: { target: 'asset', id: 8 }
+  });
+  await screen.findByRole('heading', { name: 'Tags' });
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole('button', { name: 'Add tag' }));
+  const input = screen.getByRole('combobox', { name: 'Add tag' });
+  await user.type(input, 'person');
+  await fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(input.value).toBe('person::'));
+  expect(requests.some((request) => request.init?.method === 'POST')).toBe(false);
+});
+
+test('submits a typed tag through the form save button', async () => {
+  const outdoor = { id: 40, name: 'Outdoor', namespace: '', imported: false };
+  const requests = mockLabels(emptyLabels, {
+    update: () => ({ ...emptyLabels, tags: [outdoor] }),
+    tags: fromTags([outdoor])
+  });
+  render(LabelEditor, {
+    props: { target: 'asset', id: 8 }
+  });
+  await screen.findByRole('heading', { name: 'Tags' });
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole('button', { name: 'Add tag' }));
+  const input = screen.getByRole('combobox', { name: 'Add tag' });
+  await user.type(input, 'Outdoor');
+  await user.click(screen.getByRole('button', { name: 'Save tag' }));
+  await waitFor(() => expect(requests.some((request) => request.init?.method === 'POST')).toBe(true));
+  const post = requests.find((request) => request.init?.method === 'POST');
+  expect(JSON.parse(post.init.body)).toEqual({ tag: 'Outdoor' });
+  expect(await screen.findByRole('button', { name: 'Outdoor' })).toBeTruthy();
+  expect(screen.queryByRole('combobox')).toBeNull();
+});
+
+test('wraps keyboard navigation, loads the next page at the end, and activates an option by keyboard', async () => {
+  const bea = { id: 22, name: 'Bea', namespace: 'person', description: null, source_path: null, manual_order: false };
+  const cleo = { id: 23, name: 'Cleo', namespace: 'person', description: null, source_path: null, manual_order: false };
+  const requests = mockLabels(emptyLabels, {
+    update: (body) => (body.tag_id === cleo.id ? { ...emptyLabels, people: [cleo] } : emptyLabels),
+    tags: (params) => {
+      if (params.get('cursor') === 'cursor-2') return { items: [cleo], next: null };
+      return { items: [ada, bea], next: 'cursor-2' };
+    }
+  });
+  setOptions([ada, bea, cleo], []);
+  render(LabelEditor, {
+    props: { target: 'asset', id: 8 }
+  });
+  await screen.findByRole('heading', { name: 'Tags' });
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole('button', { name: 'Add tag' }));
+  await user.click(await screen.findByRole('option', { name: 'person::' }));
+  await screen.findByRole('option', { name: /Ada/ });
+  const input = screen.getByRole('combobox', { name: 'Add tag' });
+
+  await fireEvent.keyDown(input, { key: 'ArrowDown' });
+  let options = screen.getAllByRole('option');
+  expect(options[0].getAttribute('aria-selected')).toBe('true');
+
+  await fireEvent.keyDown(input, { key: 'ArrowDown' });
+  options = screen.getAllByRole('option');
+  expect(options[1].getAttribute('aria-selected')).toBe('true');
+
+  await fireEvent.keyDown(input, { key: 'ArrowUp' });
+  options = screen.getAllByRole('option');
+  expect(options[0].getAttribute('aria-selected')).toBe('true');
+
+  await fireEvent.keyDown(input, { key: 'ArrowUp' });
+  options = screen.getAllByRole('option');
+  expect(options[1].getAttribute('aria-selected')).toBe('true');
+
+  await fireEvent.keyDown(input, { key: 'ArrowDown' });
+  await screen.findByRole('option', { name: /Cleo/ });
+  expect(requests.some((request) => request.path?.includes('cursor=cursor-2'))).toBe(true);
+  expect(screen.getAllByRole('option')).toHaveLength(3);
+
+  await fireEvent.keyDown(input, { key: 'ArrowDown' });
+  options = screen.getAllByRole('option');
+  expect(options[2].getAttribute('aria-selected')).toBe('true');
+
+  await fireEvent.keyDown(options[2], { key: 'a' });
+  expect(requests.some((request) => request.init?.method === 'POST')).toBe(false);
+  await fireEvent.keyDown(options[2], { key: 'Enter' });
+  await waitFor(() => expect(requests.some((request) => request.init?.method === 'POST')).toBe(true));
+  const post = requests.find((request) => request.init?.method === 'POST');
+  expect(JSON.parse(post.init.body)).toEqual({ tag_id: cleo.id });
+});
+
+test('creates a namespaced tag with Enter and shows source paths in suggestions', async () => {
+  const archived = {
+    id: 50,
+    name: 'Archived',
+    namespace: 'theme',
+    description: null,
+    source_path: '/library/Archive',
+    manual_order: false
+  };
+  const requests = mockLabels(emptyLabels, {
+    update: () => ({
+      inferred_person: null,
+      people: [],
+      tags: [{ id: 51, name: 'New', namespace: 'theme', imported: false }]
+    }),
+    tags: fromTags([archived])
+  });
+  setOptions([], [archived]);
+  render(LabelEditor, {
+    props: { target: 'asset', id: 8 }
+  });
+  await screen.findByRole('heading', { name: 'Tags' });
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole('button', { name: 'Add tag' }));
+  const input = screen.getByRole('combobox', { name: 'Add tag' });
+  await user.type(input, 'theme::Ar');
+  expect(await screen.findByRole('option', { name: /Archived/ })).toBeTruthy();
+  expect(screen.getByText('/library/Archive')).toBeTruthy();
+
+  await user.clear(input);
+  await user.type(input, 'theme::New');
+  await fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(requests.some((request) => request.init?.method === 'POST')).toBe(true));
+  const post = requests.find((request) => request.init?.method === 'POST');
+  expect(JSON.parse(post.init.body)).toEqual({ tag: 'theme::New' });
+  expect(await screen.findByRole('button', { name: 'theme::New' })).toBeTruthy();
+});
+
+test('hides remove controls for imported and inferred chips on album targets', async () => {
+  const inferred = {
+    id: 30,
+    name: 'Inferred',
+    namespace: 'person',
+    description: null,
+    source_path: null,
+    manual_order: false
+  };
+  const imported = { id: 14, name: 'Vacation', namespace: 'album', imported: true };
+  mockLabels({ inferred_person: inferred, people: [ada], tags: [travel, imported] }, { tags: fromTags([travel]) });
+  setOptions([ada], [travel]);
+  render(LabelEditor, {
+    props: { target: 'album', id: 3 }
+  });
+
+  await screen.findByRole('heading', { name: 'Tags' });
+  expect(screen.getByRole('button', { name: 'Person Inferred' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Remove Inferred assignment' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Remove Ada assignment' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Remove tag Travel' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Album Vacation' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Remove tag Vacation' })).toBeNull();
 });
