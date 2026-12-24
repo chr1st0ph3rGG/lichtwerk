@@ -1,6 +1,10 @@
 """Regression tests for scan attribution and platform manifest consistency."""
+import hashlib
+from io import BytesIO
+import json
 import unittest
-from resolve_trivy_image import IMAGE, resolve
+from zipfile import ZipFile
+from resolve_trivy_image import IMAGE, MAX_METADATA, fetch_published_metadata, parse_publish_archive, resolve
 
 
 MANIFEST = "sha256:" + "a" * 64
@@ -19,6 +23,57 @@ def manifest():
 
 def config(commit=COMMIT):
     return {"config": {"Labels": {"org.opencontainers.image.revision": commit}}}
+
+
+def archive(entries):
+    data = BytesIO()
+    with ZipFile(data, "w") as zipped:
+        for name, value in entries:
+            zipped.writestr(name, value)
+    return data.getvalue()
+
+
+class ArtifactTests(unittest.TestCase):
+    def test_artifact_is_read_in_memory_from_exact_run_attempt(self):
+        data = archive([("published-manifest.json", json.dumps({"digest": MANIFEST, "commit": COMMIT}))])
+        calls = []
+        def get(path):
+            calls.append(path)
+            if "/runs/123/artifacts?" in path:
+                return json.dumps({"artifacts": [
+                    {"name": "published-manifest-2", "id": 789, "expired": False,
+                     "size_in_bytes": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
+                ]})
+            return data
+        self.assertEqual(fetch_published_metadata("123", "2", get), {"digest": MANIFEST, "commit": COMMIT})
+        self.assertEqual(calls, [
+            "repos/lichtwerk-gallery/lichtwerk/actions/runs/123/artifacts?name=published-manifest-2&per_page=100",
+            "repos/lichtwerk-gallery/lichtwerk/actions/artifacts/789/zip",
+        ])
+
+    def test_unexpected_paths_extra_entries_and_large_metadata_are_rejected(self):
+        metadata = json.dumps({"digest": MANIFEST, "commit": COMMIT})
+        for entries in (
+            [("../published-manifest.json", metadata)],
+            [("published-manifest.json", metadata), ("script.sh", "unexpected")],
+            [("published-manifest.json", "x" * (MAX_METADATA + 1))],
+        ):
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                parse_publish_archive(archive(entries))
+
+    def test_bad_checksum_and_run_id_are_rejected(self):
+        data = archive([("published-manifest.json", json.dumps({"digest": MANIFEST, "commit": COMMIT}))])
+        def get(path):
+            if "/runs/" in path:
+                return json.dumps({"artifacts": [
+                    {"name": "published-manifest-2", "id": 789, "expired": False,
+                     "size_in_bytes": len(data), "digest": "sha256:" + "f" * 64}
+                ]})
+            return data
+        with self.assertRaises(ValueError):
+            fetch_published_metadata("123", "2", get)
+        with self.assertRaises(ValueError):
+            fetch_published_metadata("../123", "2", lambda _: self.fail("API must not be called"))
 
 
 class ResolveTests(unittest.TestCase):

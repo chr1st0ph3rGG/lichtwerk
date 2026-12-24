@@ -37,19 +37,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Download exact Publish manifest
-        if: github.event_name == 'workflow_run'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: published-manifest-${{ github.event.workflow_run.run_attempt }}
-          path: published
-          github-token: ${{ github.token }}
-          run-id: ${{ github.event.workflow_run.id }}
       - name: Resolve manifest, platform digests and revision
         id: image
         env:
           PUBLISHED_SHA: ${{ github.event.workflow_run.head_sha }}
-          PUBLISHED_METADATA: published/published-manifest.json
+          PUBLISHED_RUN_ID: ${{ github.event.workflow_run.id }}
+          PUBLISHED_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/resolve_trivy_image.py
 
   scan:
@@ -75,7 +69,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: ${{ needs.resolve.outputs.commit }}
+          # Use trusted workflow code; image attribution is passed explicitly to SARIF.
+          ref: ${{ github.sha }}
       - name: Record scanned image identity
         env:
           SCANNED_IMAGE: ${{ matrix.image }}
