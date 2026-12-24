@@ -340,6 +340,7 @@ mod tests {
     fn cursors_round_trip_through_url_safe_base64() {
         for cursor in [
             Cursor::Album(42),
+            Cursor::SiteAlbum(7, 42),
             Cursor::Video(i64::MAX),
             Cursor::Media(1),
             Cursor::Tag(1234567890),
@@ -368,9 +369,25 @@ mod tests {
             encoded("x1"),
             encoded("media"),
             encoded("a9223372036854775808"),
+            encoded("b1"),
+            encoded("b1:x"),
         ] {
             assert_eq!(Cursor::decode(&value), None, "{value:?}");
         }
+    }
+
+    #[test]
+    fn cursor_accessors_expose_only_their_own_kind() {
+        assert_eq!(Cursor::Media(7).media_id(), Some(7));
+        assert_eq!(Cursor::Tag(7).media_id(), None);
+        assert_eq!(Cursor::Tag(7).tag_id(), Some(7));
+        assert_eq!(Cursor::Media(7).tag_id(), None);
+        assert_eq!(Cursor::Site(7).site_id(), Some(7));
+        assert_eq!(Cursor::Media(7).site_id(), None);
+        assert_eq!(Cursor::Album(7).album_id(), Some(7));
+        assert_eq!(Cursor::Video(7).album_id(), None);
+        assert_eq!(Cursor::SiteAlbum(3, 9).directory_tag_id(), Some(9));
+        assert_eq!(Cursor::Video(7).directory_tag_id(), None);
     }
 }
 

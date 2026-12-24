@@ -1,4 +1,9 @@
-use super::{bulk_label, create_person, create_tag, delete_tag};
+use super::{
+    Album, Cursor, DirectoryEntry, Filter, Label, Page, PageError, SiteEntry, Sort, Target,
+    albums as catalog_albums, bulk_label, create_person, create_tag, delete_tag,
+    directory as catalog_directory, label, site_albums as catalog_site_albums,
+    sites as catalog_sites,
+};
 use crate::scan::{integration::Gallery, tick};
 use anyhow::Result;
 use serde_json::json;
@@ -73,6 +78,28 @@ async fn pending_count(db: &PgPool) -> Result<i64> {
             .fetch_one(db)
             .await?,
     )
+}
+
+fn item_ids<T: serde::Serialize>(page: &Page<T>) -> Result<Vec<i64>> {
+    page.items
+        .iter()
+        .map(|item| {
+            Ok(serde_json::to_value(item)?["id"]
+                .as_i64()
+                .expect("serialized item id"))
+        })
+        .collect()
+}
+
+async fn set_modified_ns(g: &Gallery, values: &[(i64, i64)]) -> Result<()> {
+    for &(id, modified_ns) in values {
+        sqlx::query("UPDATE media SET modified_ns=$2 WHERE id=$1")
+            .bind(id)
+            .bind(modified_ns)
+            .execute(&g.state.db)
+            .await?;
+    }
+    Ok(())
 }
 
 #[sqlx::test]
@@ -507,4 +534,335 @@ async fn migration_backfills_existing_catalog_counters(db: PgPool) -> Result<()>
         .execute(&db)
         .await?;
     outcome
+}
+
+fn assert_scope_conflict(error: sqlx::Error) {
+    assert!(
+        matches!(error, sqlx::Error::Protocol(ref message) if message == "catalog_scope_conflict"),
+        "{error:?}"
+    );
+}
+
+fn page_error(error: PageError) -> anyhow::Error {
+    anyhow::anyhow!("{error:?}")
+}
+
+async fn sites(
+    state: &crate::State,
+    filter: Filter,
+    cursor: Option<i64>,
+) -> Result<Page<SiteEntry>> {
+    catalog_sites(state, filter, cursor)
+        .await
+        .map_err(page_error)
+}
+
+async fn site_albums(
+    state: &crate::State,
+    site_id: i64,
+    filter: Filter,
+    cursor: Option<i64>,
+) -> Result<Page<Album>> {
+    catalog_site_albums(state, site_id, filter, cursor)
+        .await
+        .map_err(page_error)
+}
+
+async fn albums(
+    state: &crate::State,
+    filter: Filter,
+    cursor: Option<Cursor>,
+) -> Result<Page<Album>> {
+    catalog_albums(state, filter, cursor)
+        .await
+        .map_err(page_error)
+}
+
+async fn directory(
+    state: &crate::State,
+    filter: Filter,
+    cursor: Option<Cursor>,
+) -> Result<Page<DirectoryEntry>> {
+    catalog_directory(state, filter, cursor)
+        .await
+        .map_err(page_error)
+}
+
+#[sqlx::test]
+async fn sites_and_site_albums_paginate_across_sorts_and_cursors(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let site = create_tag(&g.state, "site", "Alpha Site").await?.id;
+    let site_b = create_tag(&g.state, "site", "Beta Site").await?.id;
+    let first = g.id("2.jpg").await?;
+    let second = g.id("10.jpg").await?;
+    let holiday = scoped_album(&g, "Holiday", site, &[first]).await?;
+    let weekend = scoped_album(&g, "Weekend", site, &[second]).await?;
+    set_modified_ns(&g, &[(first, 2_000), (second, 1_000)]).await?;
+
+    let filter = |sort: Option<Sort>, limit: u32| Filter {
+        sort,
+        limit: Some(limit),
+        ..Filter::default()
+    };
+
+    let page = sites(&g.state, filter(Some(Sort::NameAsc), 1), None).await?;
+    assert_eq!(item_ids(&page)?, vec![site]);
+    assert_eq!(serde_json::to_value(&page.items[0])?["name"], "Alpha Site");
+    assert_eq!(page.next, Some(Cursor::Site(site)));
+    let page = sites(&g.state, filter(Some(Sort::NameAsc), 1), Some(site)).await?;
+    assert_eq!(item_ids(&page)?, vec![site_b]);
+    assert_eq!(serde_json::to_value(&page.items[0])?["name"], "Beta Site");
+    assert!(page.next.is_none());
+
+    let page = sites(&g.state, filter(Some(Sort::DateDesc), 1), None).await?;
+    assert_eq!(item_ids(&page)?, vec![site_b]);
+    assert_eq!(page.next, Some(Cursor::Site(site_b)));
+    let page = sites(&g.state, filter(Some(Sort::DateDesc), 1), Some(site_b)).await?;
+    assert_eq!(item_ids(&page)?, vec![site]);
+    assert!(page.next.is_none());
+
+    match catalog_site_albums(&g.state, site_b + 1000, Filter::default(), None).await {
+        Err(PageError::Database(sqlx::Error::RowNotFound)) => {}
+        other => panic!("expected missing site, got {other:?}", other = other.err()),
+    }
+
+    let page = site_albums(&g.state, site, filter(Some(Sort::NameAsc), 1), None).await?;
+    assert_eq!(item_ids(&page)?, vec![holiday]);
+    assert_eq!(serde_json::to_value(&page.items[0])?["name"], "Holiday");
+    assert_eq!(page.next, Some(Cursor::Album(holiday)));
+    let page = site_albums(
+        &g.state,
+        site,
+        filter(Some(Sort::NameAsc), 1),
+        Some(holiday),
+    )
+    .await?;
+    assert_eq!(item_ids(&page)?, vec![weekend]);
+    assert_eq!(serde_json::to_value(&page.items[0])?["name"], "Weekend");
+    assert!(page.next.is_none());
+
+    let page = site_albums(&g.state, site, filter(Some(Sort::DateDesc), 1), None).await?;
+    assert_eq!(item_ids(&page)?, vec![holiday]);
+    assert_eq!(page.next, Some(Cursor::Album(holiday)));
+    let page = site_albums(
+        &g.state,
+        site,
+        filter(Some(Sort::DateDesc), 1),
+        Some(holiday),
+    )
+    .await?;
+    assert_eq!(item_ids(&page)?, vec![weekend]);
+    assert!(page.next.is_none());
+
+    let page = site_albums(
+        &g.state,
+        site,
+        Filter {
+            limit: Some(10),
+            ..Filter::default()
+        },
+        None,
+    )
+    .await?;
+    assert_eq!(item_ids(&page)?, vec![weekend, holiday]);
+    assert!(page.next.is_none());
+    let first_id = weekend;
+    let page = site_albums(
+        &g.state,
+        site,
+        Filter {
+            limit: Some(10),
+            ..Filter::default()
+        },
+        Some(first_id),
+    )
+    .await?;
+    assert_eq!(item_ids(&page)?, vec![holiday]);
+    assert!(page.next.is_none());
+    Ok(())
+}
+
+#[sqlx::test]
+async fn albums_paginate_site_album_cursors_with_each_sort(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let site = create_tag(&g.state, "site", "Gallery Site").await?.id;
+    let photo = g.id("2.jpg").await?;
+    let holiday = scoped_album(&g, "Holiday", site, &[photo]).await?;
+    let ada_trip = album_path(&g, "Ada/Trip").await?;
+    let sam_trip = album_path(&g, "Sam/Trip").await?;
+    let ten = g.id("10.jpg").await?;
+    let fifty = g.id("50%_off.jpg").await?;
+    let clip = g.id("clip.mp4").await?;
+    set_modified_ns(
+        &g,
+        &[(photo, 3_000), (ten, 2_000), (fifty, 1_000), (clip, 4_000)],
+    )
+    .await?;
+    let mut trips = [ada_trip, sam_trip];
+    trips.sort_unstable();
+    let (trip_low, trip_high) = (trips[0], trips[1]);
+
+    let page = albums(
+        &g.state,
+        Filter {
+            limit: Some(1),
+            ..Filter::default()
+        },
+        None,
+    )
+    .await?;
+    assert_eq!(item_ids(&page)?, vec![holiday]);
+    assert_eq!(page.next, Some(Cursor::SiteAlbum(site, holiday)));
+    let page = albums(
+        &g.state,
+        Filter {
+            limit: Some(1),
+            ..Filter::default()
+        },
+        page.next,
+    )
+    .await?;
+    assert_eq!(item_ids(&page)?, vec![trip_high]);
+    assert_eq!(page.next, Some(Cursor::Album(trip_high)));
+
+    let page = albums(
+        &g.state,
+        Filter {
+            sort: Some(Sort::NameAsc),
+            limit: Some(1),
+            ..Filter::default()
+        },
+        Some(Cursor::SiteAlbum(site, holiday)),
+    )
+    .await?;
+    assert_eq!(item_ids(&page)?, vec![trip_low]);
+    assert_eq!(page.next, Some(Cursor::Album(trip_low)));
+
+    let page = albums(
+        &g.state,
+        Filter {
+            sort: Some(Sort::DateDesc),
+            limit: Some(1),
+            ..Filter::default()
+        },
+        Some(Cursor::SiteAlbum(site, holiday)),
+    )
+    .await?;
+    assert_eq!(item_ids(&page)?, vec![ada_trip]);
+    assert_eq!(page.next, Some(Cursor::Album(ada_trip)));
+    Ok(())
+}
+
+#[sqlx::test]
+async fn directory_paginates_album_cards_and_tags(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let site = create_tag(&g.state, "site", "Gallery Site").await?.id;
+    let photo = g.id("2.jpg").await?;
+    let holiday = scoped_album(&g, "Holiday", site, &[photo]).await?;
+    let ada_trip = album_path(&g, "Ada/Trip").await?;
+    let sam_trip = album_path(&g, "Sam/Trip").await?;
+    let mut trips = [ada_trip, sam_trip];
+    trips.sort_unstable();
+    let (trip_low, trip_high) = (trips[0], trips[1]);
+
+    let album_filter = |sort: Option<Sort>, limit: u32| Filter {
+        scope: Some("album".to_owned()),
+        sort,
+        limit: Some(limit),
+        ..Filter::default()
+    };
+    let page = directory(&g.state, album_filter(Some(Sort::NameAsc), 1), None).await?;
+    assert_eq!(item_ids(&page)?, vec![holiday]);
+    assert_eq!(serde_json::to_value(&page.items[0])?["name"], "Holiday");
+    assert_eq!(page.next, Some(Cursor::SiteAlbum(site, holiday)));
+    let page = directory(&g.state, album_filter(Some(Sort::NameAsc), 1), page.next).await?;
+    assert_eq!(item_ids(&page)?, vec![trip_low]);
+    assert_eq!(serde_json::to_value(&page.items[0])?["name"], "Trip");
+    assert_eq!(page.next, Some(Cursor::Album(trip_low)));
+
+    let page = directory(&g.state, album_filter(Some(Sort::DateDesc), 1), None).await?;
+    assert_eq!(item_ids(&page)?, vec![trip_high]);
+    assert_eq!(page.next, Some(Cursor::Album(trip_high)));
+    let page = directory(&g.state, album_filter(Some(Sort::DateDesc), 1), page.next).await?;
+    assert_eq!(item_ids(&page)?, vec![trip_low]);
+    assert!(page.next.is_none());
+
+    let ada = person(&g, "Ada").await?;
+    let page = directory(
+        &g.state,
+        Filter {
+            sort: Some(Sort::NameAsc),
+            limit: Some(1),
+            ..Filter::default()
+        },
+        None,
+    )
+    .await?;
+    assert_eq!(item_ids(&page)?, vec![ada]);
+    assert_eq!(serde_json::to_value(&page.items[0])?["name"], "Ada");
+    assert_eq!(page.next, Some(Cursor::Tag(ada)));
+    Ok(())
+}
+
+#[sqlx::test]
+async fn labels_cover_scope_conflicts_site_creation_and_self_albums(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let first = g.id("2.jpg").await?;
+    let second = g.id("10.jpg").await?;
+    let site_a = create_tag(&g.state, "site", "Site A").await?.id;
+    let site_b = create_tag(&g.state, "site", "Site B").await?.id;
+    sqlx::query("DELETE FROM media_tags WHERE media_id=ANY($1) AND tag_namespace='album'")
+        .bind(&[first, second][..])
+        .execute(&g.state.db)
+        .await?;
+
+    let created = bulk_label(
+        &g.state,
+        &[first],
+        vec![],
+        Some(("site", "Site New")),
+        false,
+    )
+    .await?;
+    assert_eq!(created, 1);
+    let created_site: i64 = sqlx::query_scalar("SELECT site_id FROM media WHERE id=$1")
+        .bind(first)
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!(
+        created_site,
+        create_tag(&g.state, "site", "Site New").await?.id
+    );
+
+    let conflict = bulk_label(&g.state, &[second], vec![site_a, site_b], None, false)
+        .await
+        .expect_err("multiple sites must conflict");
+    assert_scope_conflict(conflict);
+
+    bulk_label(&g.state, &[second], vec![site_a], None, false).await?;
+    let mixed = bulk_label(
+        &g.state,
+        &[first, second],
+        vec![],
+        Some(("album", "Mixed")),
+        false,
+    )
+    .await
+    .expect_err("media on different sites must conflict");
+    assert_scope_conflict(mixed);
+
+    let album = g.album().await?;
+    label(
+        &g.state,
+        Target::Album,
+        album,
+        Label {
+            person_id: None,
+            tag: None,
+            tag_id: Some(album),
+            remove: false,
+        },
+    )
+    .await?;
+    Ok(())
 }

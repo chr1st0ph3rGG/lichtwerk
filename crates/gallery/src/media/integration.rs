@@ -1,6 +1,7 @@
 use super::{
-    Format, Preview, Variant, backfill, evict, next, preview, preview_path, profiles,
-    remove_expired_parts, remove_retired_previews, run_tool,
+    Format, Job, MediaKind, Preview, Variant, backfill, evict, next, preview, preview_path,
+    profiles, publish_job, remove_expired_parts, remove_preview_file, remove_retired_previews,
+    render_video_frame, render_video_frame_with_fallback, run_tool, work_delay,
 };
 use crate::scan::integration::{Gallery, decode};
 use anyhow::Result;
@@ -1018,5 +1019,223 @@ async fn warming_an_album_queues_its_large_photo_previews(db: PgPool) -> Result<
         .await?;
     assert_eq!(response.status(), 404);
     assert_eq!(decode(response).await?["code"], "not_found");
+    Ok(())
+}
+
+#[sqlx::test]
+async fn backfill_handles_missing_progress_empty_and_full_batches(db: PgPool) -> Result<()> {
+    let g = gallery_with_empty_queue(db).await?;
+    sqlx::query("DELETE FROM preview_backfill")
+        .execute(&g.state.db)
+        .await?;
+    assert!(!backfill(&g.state).await?);
+
+    sqlx::query("INSERT INTO preview_backfill(cursor,complete) VALUES(999999,false)")
+        .execute(&g.state.db)
+        .await?;
+    assert!(!backfill(&g.state).await?);
+
+    sqlx::query("UPDATE preview_backfill SET cursor=0,complete=false")
+        .execute(&g.state.db)
+        .await?;
+    sqlx::query(
+        "INSERT INTO media(path,name,kind,size,modified_ns,filename_order,last_scan)
+         SELECT 'bulk/'||n||'.jpg','bulk'||n||'.jpg','image',1,1,decode('00','hex'),1
+         FROM generate_series(1,300) n",
+    )
+    .execute(&g.state.db)
+    .await?;
+    assert!(backfill(&g.state).await?);
+    let (cursor, complete): (i64, bool) =
+        sqlx::query_as("SELECT cursor,complete FROM preview_backfill")
+            .fetch_one(&g.state.db)
+            .await?;
+    assert!(cursor > 0 && !complete);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn next_fails_jobs_when_the_preview_profile_is_missing(db: PgPool) -> Result<()> {
+    let g = gallery_with_empty_queue(db).await?;
+    let id = g.id("2.jpg").await?;
+    preview(&g.state, id, 1, Variant::Grid).await?;
+    sqlx::query("DELETE FROM preview_profiles WHERE name='grid'")
+        .execute(&g.state.db)
+        .await?;
+    assert!(next(&g.state).await?);
+    let (attempts, lease_cleared): (i16, bool) = sqlx::query_as(
+        "SELECT attempts,lease IS NULL FROM previews WHERE media_id=$1 AND variant='grid'",
+    )
+    .bind(id)
+    .fetch_one(&g.state.db)
+    .await?;
+    assert_eq!(attempts, 1);
+    assert!(lease_cleared);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn publish_job_handles_lost_leases_and_stale_revisions(db: PgPool) -> Result<()> {
+    let g = gallery_with_empty_queue(db).await?;
+    let id = g.id("2.jpg").await?;
+    let profile = profiles::profile(&g.state.db, Variant::Grid.profile()).await?;
+    let suffix = profile.file_suffix();
+    let output = preview_path(&g.state, id, 1, Variant::Grid, &suffix);
+    let temporary = output.with_extension("missing.part.webp");
+    let job = Job {
+        media_id: id,
+        version: 1,
+        variant: Variant::Grid,
+        attempts: 0,
+        path: "Ada/Trip/2.jpg".into(),
+        kind: MediaKind::Image,
+    };
+    publish_job(
+        &g.state,
+        &job,
+        "missing-lease",
+        &profile,
+        &suffix,
+        &output,
+        &temporary,
+    )
+    .await?;
+
+    preview(&g.state, id, 1, Variant::Grid).await?;
+    sqlx::query("UPDATE previews SET lease='test-lease' WHERE media_id=$1 AND variant='grid'")
+        .bind(id)
+        .execute(&g.state.db)
+        .await?;
+    let stale = profiles::Profile {
+        format: profile.format,
+        quality: profile.quality,
+        revision: profile.revision + 1,
+    };
+    let suffix = stale.file_suffix();
+    let output = preview_path(&g.state, id, 1, Variant::Grid, &suffix);
+    let temporary = output.with_extension("stale.part.webp");
+    publish_job(
+        &g.state,
+        &job,
+        "test-lease",
+        &stale,
+        &suffix,
+        &output,
+        &temporary,
+    )
+    .await?;
+    let (attempts, error): (i16, Option<String>) =
+        sqlx::query_as("SELECT attempts,error FROM previews WHERE media_id=$1 AND variant='grid'")
+            .bind(id)
+            .fetch_one(&g.state.db)
+            .await?;
+    assert_eq!((attempts, error), (0, None));
+    Ok(())
+}
+
+#[sqlx::test]
+async fn worker_cycle_reports_delays_for_jobs_backfill_and_failures(db: PgPool) -> Result<()> {
+    let g = gallery_with_empty_queue(db).await?;
+    assert_eq!(work_delay(&g.state).await, Duration::ZERO);
+    sqlx::query("DELETE FROM previews")
+        .execute(&g.state.db)
+        .await?;
+    sqlx::query("UPDATE preview_backfill SET complete=true")
+        .execute(&g.state.db)
+        .await?;
+    assert_eq!(work_delay(&g.state).await, Duration::from_secs(2));
+
+    let id = g.id("2.jpg").await?;
+    preview(&g.state, id, 1, Variant::Grid).await?;
+    assert_eq!(work_delay(&g.state).await, Duration::ZERO);
+
+    sqlx::query("DELETE FROM previews")
+        .execute(&g.state.db)
+        .await?;
+    sqlx::query("DELETE FROM preview_profiles WHERE name='grid'")
+        .execute(&g.state.db)
+        .await?;
+    assert_eq!(work_delay(&g.state).await, Duration::from_secs(4));
+
+    g.state.db.close().await;
+    assert_eq!(work_delay(&g.state).await, Duration::from_secs(4));
+    Ok(())
+}
+
+#[sqlx::test]
+async fn remove_preview_file_reports_non_file_errors(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let id = g.id("2.jpg").await?;
+    let path = preview_path(&g.state, id, 1, Variant::Grid, "1.webp");
+    fs::create_dir_all(&path)?;
+    assert!(
+        remove_preview_file(&g.state, id, 1, Variant::Grid, "1.webp")
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[sqlx::test]
+async fn evict_skips_locked_rows_and_locked_eviction(db: PgPool) -> Result<()> {
+    let mut g = Gallery::new(db).await?;
+    let id = g.id("2.jpg").await?;
+    record_cache(&g, id, Variant::Large, "1.webp").await?;
+    Arc::get_mut(&mut g.state.settings)
+        .expect("fixture owns settings")
+        .cache_bytes = 1;
+
+    let mut holder = g.state.db.begin().await?;
+    sqlx::query(
+        "SELECT 1 FROM cached_previews WHERE media_id=$1 AND version=1 AND variant='large' FOR UPDATE",
+    )
+    .bind(id)
+    .execute(&mut *holder)
+    .await?;
+    evict(&g.state).await?;
+    holder.rollback().await?;
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM cached_previews WHERE media_id=$1 AND variant='large'",
+    )
+    .bind(id)
+    .fetch_one(&g.state.db)
+    .await?;
+    assert_eq!(remaining, 1);
+
+    let mut holder = g.state.db.acquire().await?;
+    sqlx::query("SELECT pg_advisory_lock(709470042)")
+        .execute(&mut *holder)
+        .await?;
+    evict(&g.state).await?;
+    sqlx::query("SELECT pg_advisory_unlock(709470042)")
+        .execute(&mut *holder)
+        .await?;
+    Ok(())
+}
+
+#[sqlx::test]
+async fn video_render_handles_jpeg_and_empty_frame_retry(db: PgPool) -> Result<()> {
+    let g = gallery_with_empty_queue(db).await?;
+    generate_video(&g).await?;
+    let input = File::open(g.state.settings.source.join("Ada/clip.mp4"))?;
+    let scratch = g.state.settings.cache.join("render-test");
+    fs::create_dir_all(&scratch)?;
+    let jpeg_profile = profiles::Profile {
+        format: Format::Jpeg,
+        quality: 80,
+        revision: 1,
+    };
+    let jpeg_output = scratch.join("frame.jpg");
+    render_video_frame(&input, &jpeg_profile, &jpeg_output, 0.0).await?;
+    assert!(fs::metadata(&jpeg_output)?.len() > 0);
+
+    let webp_profile = profiles::Profile {
+        format: Format::Webp,
+        quality: 85,
+        revision: 1,
+    };
+    let fallback_output = scratch.join("fallback.webp");
+    render_video_frame_with_fallback(&input, &webp_profile, &fallback_output, 999.0).await?;
+    assert!(fs::metadata(&fallback_output)?.len() > 0);
     Ok(())
 }

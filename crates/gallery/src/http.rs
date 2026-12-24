@@ -1036,6 +1036,28 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn maps_unexpected_errors_and_page_database_errors() {
+        let error: Error = sqlx::Error::Protocol("unexpected".into()).into();
+        assert_eq!(error.0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(error.1, "internal_error");
+        assert_eq!(error.2, "Internal error");
+        let error: Error = catalog::PageError::Database(sqlx::Error::RowNotFound).into();
+        assert_eq!(error.0, StatusCode::NOT_FOUND);
+        assert_eq!(error.1, "not_found");
+    }
+
+    #[tokio::test]
+    async fn complete_setup_maps_database_errors_to_internal() {
+        let state = test_state(false);
+        state.db.close().await;
+        let error = complete_setup(AppState(state))
+            .await
+            .expect_err("setup error");
+        assert_eq!(error.0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(error.1, "internal_error");
+    }
 }
 
 #[cfg(all(test, feature = "postgres-tests"))]

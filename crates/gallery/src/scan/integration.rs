@@ -1,4 +1,7 @@
-use super::{queue, tick};
+use super::{
+    DirectoryClassification, SCAN_LOCK, checked_entry, next_directory_entry, prepare_rebuild,
+    queue, read_directory, run_scan_if_active, tick,
+};
 use crate::{Settings, State, auth, catalog, http, tag_media};
 use anyhow::Result;
 use axum::{
@@ -1146,6 +1149,14 @@ async fn failing_lua_scripts_do_not_reconcile_missing_files(db: PgPool) -> Resul
             "return {api_version=1,tags_for_media=function() while true do end end}",
             "instruction limit",
         ),
+        (
+            "return {api_version=1,tags_for_media=function() return {{name='theme::Bad',image=''}} end}",
+            "relative image path",
+        ),
+        (
+            "return {api_version=1,tags_for_media=function() return {{name='theme::Bad',description=42}} end}",
+            "description must be a string",
+        ),
     ] {
         install_tag_script(&mut g, script)?;
         g.rescan().await?;
@@ -1231,6 +1242,8 @@ return {
 #[cfg(unix)]
 #[sqlx::test]
 async fn lua_filesystem_rejects_escape_paths_and_limits_io(db: PgPool) -> Result<()> {
+    use std::os::unix::ffi::OsStringExt as _;
+
     let mut g = Gallery::new(db).await?;
     fs::write(g.root.join("outside.txt"), "outside the media library")?;
     std::os::unix::fs::symlink(
@@ -1239,10 +1252,26 @@ async fn lua_filesystem_rejects_escape_paths_and_limits_io(db: PgPool) -> Result
     )?;
     std::os::unix::fs::symlink(&g.root, g.state.settings.source.join("escape-dir"))?;
     fs::write(g.state.settings.source.join("new.jpg"), b"new photo")?;
+    let weird = g
+        .state
+        .settings
+        .source
+        .join("Ada/Trip")
+        .join(std::ffi::OsString::from_vec(b"bad\xff.jpg".to_vec()));
+    fs::write(weird, b"non UTF-8 name")?;
+    let many = g.state.settings.source.join(".many");
+    fs::create_dir(&many)?;
+    for index in 0..1025 {
+        fs::write(many.join(format!("{index:04}.txt")), b"")?;
+    }
     for (operation, message) in [
         (r#"gallery.fs.read("../outside.txt")"#, "relative"),
         (r#"gallery.fs.stat("/outside.txt")"#, "relative"),
         (r#"gallery.fs.read("escape-file")"#, "regular file"),
+        (
+            r#"gallery.fs.stat("escape-file")"#,
+            "regular file or directory",
+        ),
         (r#"gallery.fs.list("escape-dir")"#, "directory"),
         (r#"gallery.fs.stat("escape-dir/outside.txt")"#, "directory"),
         (r#"gallery.fs.read(".", 1)"#, "regular file"),
@@ -1250,6 +1279,10 @@ async fn lua_filesystem_rejects_escape_paths_and_limits_io(db: PgPool) -> Result
         (
             r#"for i=1,33 do gallery.fs.stat(".") end"#,
             "filesystem call limit",
+        ),
+        (
+            r#"gallery.fs.list(".many")"#,
+            "listing limit of 1024 entries",
         ),
     ] {
         install_tag_script(
@@ -1268,6 +1301,23 @@ async fn lua_filesystem_rejects_escape_paths_and_limits_io(db: PgPool) -> Result
             "{scan}"
         );
     }
+    install_tag_script(
+        &mut g,
+        r#"
+return {api_version=1,tags_for_media=function(media)
+    local entries = assert(gallery.fs.list("Ada/Trip"))
+    assert(#entries == 2 and entries[1] == "10.jpg" and entries[2] == "2.jpg")
+    if media.name == "new.jpg" then return {"unicode::Listed"} end
+    return {}
+end}
+"#,
+    )?;
+    g.rescan().await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+    assert_eq!(
+        g.get("/api/options?q=unicode%3A%3AListed").await?["tags"][0]["name"],
+        "Listed"
+    );
     Ok(())
 }
 
@@ -1580,6 +1630,18 @@ async fn empty_plugin_config_disables_legacy_script_and_invalid_configs_fail(
             "{status}"
         );
     }
+    Arc::get_mut(&mut g.state.settings)
+        .expect("fixture owns settings")
+        .scan_plugins_config = Some(g.root.join("missing-plugins.json"));
+    g.rescan().await?;
+    let status = g.get("/api/status").await?;
+    assert_eq!(status["state"], "failed", "{status}");
+    assert!(
+        status["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("Could not open scan plugin configuration")),
+        "{status}"
+    );
     Ok(())
 }
 
@@ -2832,5 +2894,185 @@ end}
             .is_empty()
     );
     assert!(assignment_names(&g, "fresh.jpg", "album").await?.is_empty());
+    Ok(())
+}
+
+#[sqlx::test]
+async fn indexer_logs_tick_errors_and_exits_only_when_cancelled(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    g.state.db.close().await;
+    let result =
+        tokio::time::timeout(Duration::from_millis(100), super::run(g.state.clone())).await;
+    assert!(result.is_err(), "indexer loop should outlive a failed tick");
+    Ok(())
+}
+
+#[sqlx::test]
+async fn tick_skips_when_the_scan_advisory_lock_is_held(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let id = queue(&g.state.db).await?;
+    let mut holder = g.state.db.acquire().await?;
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(SCAN_LOCK)
+        .execute(&mut *holder)
+        .await?;
+    tick(&g.state).await?;
+    let state: String = sqlx::query_scalar("SELECT state FROM scans WHERE id=$1")
+        .bind(id)
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!(state, "queued");
+    sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(SCAN_LOCK)
+        .execute(&mut *holder)
+        .await?;
+    Ok(())
+}
+
+#[sqlx::test]
+async fn elapsed_interval_queues_and_runs_a_new_scan(db: PgPool) -> Result<()> {
+    let mut g = Gallery::new(db).await?;
+    Arc::get_mut(&mut g.state.settings)
+        .expect("fixture owns settings")
+        .scan_interval = Duration::from_secs(1);
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM scans")
+        .fetch_one(&g.state.db)
+        .await?;
+    sqlx::query("UPDATE scans SET finished_at=now()-interval '10 seconds'")
+        .execute(&g.state.db)
+        .await?;
+    tick(&g.state).await?;
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM scans")
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!(after, before + 1);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn unreadable_entry_helpers_record_skips(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let scan: Option<i64> = sqlx::query_scalar("SELECT max(id) FROM scans")
+        .fetch_one(&g.state.db)
+        .await?;
+    let scan = scan.expect("scan row");
+    let mut connection = g.state.db.acquire().await?;
+    let io_error = || std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+    assert!(
+        read_directory(&mut connection, scan, "helper-dir", Err(io_error()))
+            .await?
+            .is_none()
+    );
+    assert!(
+        next_directory_entry(&mut connection, scan, "helper-dir", Err(io_error()))
+            .await?
+            .is_none()
+    );
+    assert!(
+        checked_entry::<u8>(&mut connection, scan, "helper-dir/a.jpg", Err(io_error()))
+            .await?
+            .is_none()
+    );
+    let skipped: Vec<String> =
+        sqlx::query_scalar("SELECT path FROM scan_skips WHERE scan_id=$1 ORDER BY path")
+            .bind(scan)
+            .fetch_all(&g.state.db)
+            .await?;
+    assert!(skipped.contains(&"helper-dir".to_owned()));
+    assert!(skipped.contains(&"helper-dir/a.jpg".to_owned()));
+    Ok(())
+}
+
+#[sqlx::test]
+async fn prepare_rebuild_reuses_an_existing_staging_schema(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let mut connection = g.state.db.acquire().await?;
+    let scan = 424_242i64;
+    let schema = format!("rebuild_catalog_{scan}");
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&mut *connection)
+        .await?;
+    assert_eq!(prepare_rebuild(&mut connection, scan).await?, schema);
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
+#[sqlx::test]
+async fn directory_classification_caches_person_sites_and_missing_albums(db: PgPool) -> Result<()> {
+    use super::plugin::Tag;
+
+    let g = Gallery::new(db).await?;
+    let mut connection = g.state.db.acquire().await?;
+    let mut root = DirectoryClassification::new("", false);
+    assert_eq!(root.ensure_person(&mut connection).await?, None);
+    assert_eq!(root.ensure_person(&mut connection).await?, None);
+    assert_eq!(root.ensure_album(&mut connection, None, None).await?, None);
+    let mut raw_root = DirectoryClassification {
+        folder: super::Folder {
+            person: None,
+            album: None,
+        },
+        person: None,
+        albums: Default::default(),
+        sites: Default::default(),
+    };
+    assert_eq!(raw_root.ensure_person(&mut connection).await?, None);
+
+    let mut person = DirectoryClassification::new("Ada", false);
+    let first = person.ensure_person(&mut connection).await?;
+    assert!(first.is_some());
+    assert_eq!(person.ensure_person(&mut connection).await?, first);
+
+    let tag = Tag {
+        namespace: "site".into(),
+        name: "Cache Site".into(),
+        key: "name:cache site".into(),
+        image: None,
+        description: None,
+        plugin_priority: 0,
+    };
+    let site = person.ensure_site(&mut connection, &tag).await?;
+    assert_eq!(person.ensure_site(&mut connection, &tag).await?, site);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn pre_epoch_file_timestamps_are_recorded_as_negative_nanoseconds(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let path = g.state.settings.source.join("Ada/Trip/old.jpg");
+    fs::write(&path, b"old photo")?;
+    fs::File::options().write(true).open(&path)?.set_times(
+        fs::FileTimes::new()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH - Duration::from_secs(60)),
+    )?;
+    g.rescan().await?;
+    let modified: i64 =
+        sqlx::query_scalar("SELECT modified_ns FROM media WHERE path='Ada/Trip/old.jpg'")
+            .fetch_one(&g.state.db)
+            .await?;
+    assert!(modified < 0);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn active_scan_detection_skips_a_fresh_interval(db: PgPool) -> Result<()> {
+    let mut g = Gallery::new(db).await?;
+    sqlx::query("UPDATE scans SET finished_at=now()")
+        .execute(&g.state.db)
+        .await?;
+    Arc::get_mut(&mut g.state.settings)
+        .expect("fixture owns settings")
+        .scan_interval = Duration::from_secs(3600);
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM scans")
+        .fetch_one(&g.state.db)
+        .await?;
+    let mut connection = g.state.db.acquire().await?;
+    run_scan_if_active(&g.state, &mut connection).await?;
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM scans")
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!(after, before);
     Ok(())
 }

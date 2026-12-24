@@ -9,6 +9,7 @@ use axum::{
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{fs, net::IpAddr, sync::Arc};
+use tower::ServiceExt;
 
 #[sqlx::test]
 async fn flat_library_works_without_a_person_tag(db: PgPool) -> Result<()> {
@@ -1653,5 +1654,201 @@ async fn concrete_site_album_counts_and_order_follow_actual_memberships(db: PgPo
         g.get(&format!("/api/albums/{album}")).await?["media_count"],
         1
     );
+    Ok(())
+}
+
+#[sqlx::test]
+async fn foreign_key_violations_map_to_invalid_assignment(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let error = sqlx::query(
+        "INSERT INTO media_tags(media_id,tag_id,imported,tag_namespace) VALUES($1,$2,false,'person')",
+    )
+    .bind(i64::MAX)
+    .bind(i64::MAX)
+    .execute(&g.state.db)
+    .await
+    .expect_err("missing media and tag");
+    let mapped: super::Error = error.into();
+    assert_eq!(mapped.0, axum::http::StatusCode::BAD_REQUEST);
+    assert_eq!(mapped.1, "invalid_assignment");
+    assert_eq!(mapped.2, "The referenced assignment does not exist");
+    Ok(())
+}
+
+#[sqlx::test]
+async fn invalid_tag_updates_and_foreign_directory_cursors_are_rejected(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let wrong = catalog::Cursor::Media(1).encode();
+    let response = g
+        .request(
+            Request::get(format!("/api/tags?cursor={wrong}"))
+                .header("cookie", &g.cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), 400);
+    assert_eq!(decode(response).await?["code"], "invalid_cursor");
+
+    let tag = catalog::create_tag(&g.state, "theme", "Rename Me")
+        .await?
+        .id;
+    let response = g
+        .post(&format!("/api/tags/{tag}"), json!({"name":""}))
+        .await?;
+    assert_eq!(response.status(), 400);
+    assert_eq!(decode(response).await?["code"], "invalid_tag");
+
+    let response = g
+        .post("/api/tags/2000000", json!({"description":"Missing"}))
+        .await?;
+    assert_eq!(response.status(), 404);
+    assert_eq!(decode(response).await?["code"], "not_found");
+    Ok(())
+}
+
+#[sqlx::test]
+async fn tag_order_endpoint_resets_and_rejects_invalid_moves(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let album = g.album().await?;
+    let path = format!("/api/tags/{album}/order");
+    assert_eq!(g.post(&path, json!({})).await?.status(), 200);
+    let photo = g.id("2.jpg").await?;
+    let response = g
+        .post(&path, json!({"media_id": photo, "direction": 2}))
+        .await?;
+    assert_eq!(response.status(), 400);
+    assert_eq!(decode(response).await?["code"], "invalid_order");
+    Ok(())
+}
+
+#[sqlx::test]
+async fn non_album_cover_validates_catalog_media_assets(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let tag = catalog::create_tag(&g.state, "theme", "Manual Photo Cover")
+        .await?
+        .id;
+    let image = g.id("2.jpg").await?;
+    let video = g.id("clip.mp4").await?;
+    let jpeg = [255, 216, 255, 255, 217];
+    let request = |media_id: i64| {
+        Request::post(format!("/api/tags/{tag}/cover?media_id={media_id}"))
+            .header("cookie", &g.cookie)
+            .header("x-gallery-request", "1")
+            .body(Body::from(jpeg.to_vec()))
+            .expect("cover request")
+    };
+    assert_eq!(g.request(request(video)).await?.status(), 404);
+    assert_eq!(g.request(request(2_000_000)).await?.status(), 404);
+    assert_eq!(g.request(request(image)).await?.status(), 200);
+    let stored = tag_media::stored_cover(&g.state, tag)
+        .await?
+        .expect("cover");
+    assert_eq!(stored.selected_media_id, Some(image));
+
+    let source = g.state.settings.source.clone();
+    fs::rename(&source, source.with_extension("offline"))?;
+    let response = g
+        .request(
+            Request::get(format!("/api/tags/{tag}/cover"))
+                .header("cookie", &g.cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), 404);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn rebuild_requires_completed_setup(db: PgPool) -> Result<()> {
+    let g = Gallery::unconfigured(db).await?;
+    let response = g
+        .post(
+            "/api/scan/rebuild",
+            json!({"confirmed": true, "confirmation": "REBUILD"}),
+        )
+        .await?;
+    assert_eq!(response.status(), 409);
+    assert_eq!(decode(response).await?["code"], "setup_required");
+    Ok(())
+}
+
+#[sqlx::test]
+async fn original_download_encodes_special_filename(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let id = g.id("50%_off.jpg").await?;
+    let response = g
+        .request(
+            Request::get(format!("/api/original/{id}?download=true"))
+                .header("cookie", &g.cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.headers()["content-disposition"],
+        "attachment; filename*=UTF-8''50%25_off.jpg"
+    );
+    Ok(())
+}
+
+#[sqlx::test]
+async fn video_previews_report_duration_and_refresh_missing_metadata(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let id = g.id("clip.mp4").await?;
+    sqlx::query("UPDATE media SET video_metadata=$2 WHERE id=$1")
+        .bind(id)
+        .bind(json!({"streams":[{"duration":"8.5"}],"format":{"duration":"10.0"}}))
+        .execute(&g.state.db)
+        .await?;
+    let cache = crate::media::preview_path(&g.state, id, 1, crate::media::Variant::VideoStart, "");
+    fs::create_dir_all(cache.parent().expect("cache bucket"))?;
+    fs::write(&cache, b"video preview")?;
+    let path = format!("/api/preview/{id}/1/video-start");
+    let response = g
+        .request(
+            Request::get(&path)
+                .header("cookie", &g.cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["x-video-duration"], "8.5");
+    assert_eq!(to_bytes(response.into_body(), 64).await?, "video preview");
+
+    sqlx::query("UPDATE media SET video_metadata=NULL WHERE id=$1")
+        .bind(id)
+        .execute(&g.state.db)
+        .await?;
+    let response = g
+        .request(
+            Request::get(&path)
+                .header("cookie", &g.cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), 200);
+    assert!(!response.headers().contains_key("x-video-duration"));
+    Ok(())
+}
+
+#[sqlx::test]
+async fn health_times_out_when_database_pool_is_exhausted(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*g.state.db.connect_options()).clone())
+        .await?;
+    let holder = pool.acquire().await?;
+    let state = crate::State {
+        db: pool,
+        settings: g.state.settings.clone(),
+        mounts: Default::default(),
+        login: Default::default(),
+    };
+    let response = super::router(state)
+        .oneshot(Request::get("/health").body(Body::empty())?)
+        .await?;
+    assert_eq!(response.status(), 503);
+    drop(holder);
     Ok(())
 }
