@@ -11,6 +11,11 @@ RUN --mount=type=bind,source=web,target=/src \
     cp -R dist /out
 
 FROM rust:1.93-slim-bookworm AS backend
+# Embed the actual release dependency graph for Trivy's Rust binary analyzer.
+RUN --mount=type=secret,id=build_ca \
+    set -eu; \
+    if [ -r /run/secrets/build_ca ]; then export CARGO_HTTP_SSL_CAINFO=/run/secrets/build_ca CURL_CA_BUNDLE=/run/secrets/build_ca; fi; \
+    cargo install --locked --version 0.7.8 cargo-auditable
 RUN --mount=type=bind,source=Cargo.toml,target=/src/Cargo.toml \
     --mount=type=bind,source=Cargo.lock,target=/src/Cargo.lock \
     --mount=type=bind,source=crates,target=/src/crates \
@@ -25,7 +30,7 @@ RUN --mount=type=bind,source=Cargo.toml,target=/src/Cargo.toml \
             CARGO_HTTP_PROXY_CAINFO=/run/secrets/build_ca; \
     fi; \
     CARGO_HOME=/build/cargo CARGO_TARGET_DIR=/build/target \
-        cargo build --manifest-path /src/Cargo.toml --release --locked; \
+        cargo auditable build --manifest-path /src/Cargo.toml --release --locked; \
     install -D /build/target/release/lichtwerk /out/lichtwerk
 
 FROM debian:trixie-slim AS runtime

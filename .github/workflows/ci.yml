@@ -28,7 +28,8 @@ jobs:
     outputs:
       tree: ${{ steps.tree.outputs.tree }}
       reused: ${{ steps.reuse.outputs.reused }}
-      reused_run_id: ${{ steps.reuse.outputs.reused_run_id }}
+      rust_run_id: ${{ steps.reuse.outputs.rust_run_id }}
+      frontend_run_id: ${{ steps.reuse.outputs.frontend_run_id }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -117,10 +118,14 @@ jobs:
       - name: Require 90% Rust line coverage
         run: cargo llvm-cov report --ignore-filename-regex 'integration.rs' --fail-under-lines 90
       - name: Export Rust LCOV for Codecov
+        id: rust_lcov
+        continue-on-error: true
         run: |
           cargo llvm-cov report --ignore-filename-regex 'integration.rs' --lcov --output-path target/rust-lcov.info
           sed -i "s|^SF:$GITHUB_WORKSPACE/|SF:|" target/rust-lcov.info
       - name: Upload Rust LCOV
+        if: steps.rust_lcov.outcome == 'success'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: rust-lcov
@@ -180,9 +185,13 @@ jobs:
           if-no-files-found: error
 
       - name: Normalize frontend LCOV paths
+        id: frontend_lcov
+        continue-on-error: true
         run: |
           sed -i "s|^SF:$GITHUB_WORKSPACE/|SF:|; s|^SF:src/|SF:web/src/|" web/coverage/lcov.info
       - name: Upload frontend LCOV
+        if: steps.frontend_lcov.outcome == 'success'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: frontend-lcov
@@ -191,10 +200,10 @@ jobs:
           retention-days: 10
           overwrite: true
 
-  # Reporting is independent of CI passed, including when Publish reuses a
-  # previously verified tree. Do not grant OIDC permissions to test jobs.
+  # Coverage reporting is independent of CI passed, even when Publish reuses
+  # validation. Each flag has its own runner and OIDC token.
   codecov:
-    name: Codecov
+    name: Codecov (${{ matrix.flag }})
     needs: [inspect, test, frontend]
     if: >-
       ${{ always() && !cancelled() &&
@@ -211,39 +220,42 @@ jobs:
       contents: read
       actions: read
       id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - flag: rust
+            file: rust-lcov.info
+            reused_run_id: ${{ needs.inspect.outputs.rust_run_id }}
+          - flag: frontend
+            file: lcov.info
+            reused_run_id: ${{ needs.inspect.outputs.frontend_run_id }}
     steps:
+      - name: Report missing reused coverage
+        if: needs.inspect.outputs.reused == 'true' && matrix.reused_run_id == ''
+        run: |
+          echo "::warning::No available LCOV artifact for this verified tree. A manual CI run can regenerate coverage."
+          echo "No reusable LCOV report. Run CI manually on this commit to regenerate it." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
+        if: needs.inspect.outputs.reused != 'true' || matrix.reused_run_id != ''
         with:
           persist-credentials: false
-      - name: Download Rust LCOV
+      - name: Download LCOV
+        id: download
+        if: needs.inspect.outputs.reused != 'true' || matrix.reused_run_id != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: rust-lcov
-          path: coverage/rust
+          name: ${{ matrix.flag }}-lcov
+          path: coverage
           github-token: ${{ github.token }}
-          run-id: ${{ needs.inspect.outputs.reused_run_id || github.run_id }}
-      - name: Download frontend LCOV
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: frontend-lcov
-          path: coverage/frontend
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.inspect.outputs.reused_run_id || github.run_id }}
-      - name: Upload Rust coverage to Codecov
+          run-id: ${{ matrix.reused_run_id || github.run_id }}
+      - name: Upload coverage to Codecov
+        if: steps.download.outcome == 'success'
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           use_oidc: true
-          files: coverage/rust/rust-lcov.info
-          flags: rust
-          disable_search: true
-          fail_ci_if_error: true
-      - name: Upload frontend coverage to Codecov
-        if: always() && !cancelled()
-        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
-        with:
-          use_oidc: true
-          files: coverage/frontend/lcov.info
-          flags: frontend
+          files: coverage/${{ matrix.file }}
+          flags: ${{ matrix.flag }}
           disable_search: true
           fail_ci_if_error: true
 
