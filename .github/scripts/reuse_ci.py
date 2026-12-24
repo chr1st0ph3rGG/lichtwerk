@@ -77,6 +77,7 @@ def main():
 
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         print(f"reused={'true' if validated else 'false'}", file=output)
+        print(f"reused_run_id={validated if validated else ''}", file=output)
 
     if validated:
         print(f"Reusing successful CI run {validated} for the identical Git tree.")

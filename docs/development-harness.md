@@ -75,7 +75,7 @@ CI uses PostgreSQL 17 Alpine for these tests. With `cargo-llvm-cov` and the Rust
 cargo llvm-cov --locked --workspace --features postgres-tests --ignore-filename-regex 'integration.rs' --html
 ```
 
-Open `target/llvm-cov/html/index.html` locally or download the `rust-coverage` artifact from GitHub Actions. The workflow summary shows per-file results. CI requires at least 90% Rust line coverage. Coverage excludes the integration test files and includes inline unit tests. The Python and browser harness runs separately.
+Open `target/llvm-cov/html/index.html` locally or download the `rust-coverage` artifact from GitHub Actions. The workflow summary shows per-file results. CI requires at least 90% Rust line coverage. Coverage excludes the integration test files and includes inline unit tests. The Python and browser harness runs separately. The same coverage run exports a repository-relative LCOV report (`rust-lcov` artifact) for Codecov; no additional test run is needed.
 
 ## Compile-time checked SQL
 
@@ -112,7 +112,9 @@ Catalog regression checks verify person-filtered album lists for derived and dir
 
 ESLint reads `web/eslint.config.js` and applies the JavaScript and Svelte recommended rules. Prettier reads `web/.prettierrc.json` with `prettier-plugin-svelte`; run `npm run format --prefix web` to rewrite files in place. CI runs both the lint and format check in the frontend job before the type check.
 
-Open `web/coverage/index.html` for the local HTML report. GitHub Actions posts the totals in the workflow summary and uploads the HTML report as the `frontend-coverage` artifact. The frontend report covers all JavaScript and Svelte files under `web/src` except `src/main.js`, which only applies the theme and mounts the application root. CI requires at least 90% frontend line coverage, matching the Rust line gate.
+Open `web/coverage/index.html` for the local HTML report. GitHub Actions posts the totals in the workflow summary and uploads the HTML report as the `frontend-coverage` artifact. The frontend report covers all JavaScript and Svelte files under `web/src` except `src/main.js`, which only applies the theme and mounts the application root. CI requires at least 90% frontend line coverage, matching the Rust line gate. The Vitest LCOV reporter also produces `web/coverage/lcov.info`; CI normalizes the source paths and uploads the `frontend-lcov` artifact.
+
+The separate Codecov reporting job uploads the two LCOV reports using GitHub OIDC (no upload secret). It reports coverage under the `rust` and `frontend` flags on same-repository pull requests and on main. If Publish reuses an identical verified tree, the job downloads the LCOV artifacts from that verified run and uploads them for the current main commit. Fork PRs and merge-group runs still produce local coverage artifacts and enforce both coverage thresholds; they do not upload directly to Codecov. The Codecov service is informational and does not change `CI passed` or either 90% gate. Install the [Codecov GitHub App](https://github.com/apps/codecov) for this repository and enable it in [Codecov](https://app.codecov.io/gh/lichtwerk-gallery/lichtwerk) to display results and PR feedback.
 
 ## Scale profile
 
@@ -143,6 +145,8 @@ The Publish workflow publishes to `ghcr.io/lichtwerk-gallery/lichtwerk` after th
 
 
 The workflow publishes both Linux AMD64 and ARM64 in one image reference. A successful `main` run updates `latest` and publishes a commit SHA tag. Version tags publish the version without the leading `v`. Pull request workflows run the checks with local build output.
+
+The independent [Trivy workflow](../.github/workflows/trivy.yml) scans the published AMD64 and ARM64 images after a successful main Publish run, daily, or on manual dispatch. The scheduled scan resolves `latest`; the post-publish scan resolves the immutable commit SHA tag. It resolves each platform digest separately and reports HIGH and CRITICAL OS and library vulnerabilities, including those without a fix, to GitHub code scanning under separate architecture categories. SARIF reports are also available as workflow artifacts. Vulnerability findings are informational for now; scanner or report upload errors fail the Trivy workflow without blocking merges or publishing.
 
 ## Catalog performance diagnostics
 

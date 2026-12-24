@@ -1,6 +1,10 @@
 """Regression tests for the conservative CI reuse decision."""
+import os
+import tempfile
 import unittest
-from reuse_ci import eligible_run, find_validation, verified_jobs
+from pathlib import Path
+from unittest.mock import patch
+from reuse_ci import eligible_run, find_validation, main, verified_jobs
 
 
 TREE = "a" * 40
@@ -21,6 +25,25 @@ def jobs():
 
 
 class ReuseTests(unittest.TestCase):
+    def test_reuse_output_includes_source_run_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            env = {
+                "GITHUB_OUTPUT": str(output), "REUSE": "true", "TREE": TREE,
+                "GITHUB_REPOSITORY_ID": "42", "GITHUB_API_URL": "https://api.github.com",
+                "GITHUB_REPOSITORY": "owner/repo", "GH_TOKEN": "test",
+            }
+            with patch.dict(os.environ, env, clear=True), patch("reuse_ci.find_validation", return_value=123):
+                main()
+            self.assertEqual(output.read_text(), "reused=true\nreused_run_id=123\n")
+
+    def test_no_reuse_output_has_no_source_run_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output), "REUSE": "false"}, clear=True):
+                main()
+            self.assertEqual(output.read_text(), "reused=false\nreused_run_id=\n")
+
     def test_exact_tree(self):
         self.assertTrue(verified_jobs(jobs(), TREE))
         self.assertFalse(verified_jobs(jobs(), "b" * 40))

@@ -1,0 +1,89 @@
+name: Trivy
+
+on:
+  workflow_run:
+    workflows: [Publish]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "37 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: trivy-main
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    name: Scan published image (${{ matrix.arch }})
+    if: >-
+      ${{ github.repository_id == '1502599944' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      github.event.workflow_run.head_branch == 'main')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    env:
+      IMAGE: ghcr.io/lichtwerk-gallery/lichtwerk
+      TRIVY_PLATFORM: linux/${{ matrix.arch }}
+      TRIVY_IMAGE_SRC: remote
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Resolve architecture-specific image digest
+        id: image
+        env:
+          ARCH: ${{ matrix.arch }}
+          PUBLISHED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          tag=latest
+          if [[ -n "$PUBLISHED_SHA" ]]; then
+            [[ "$PUBLISHED_SHA" =~ ^[0-9a-f]{40}$ ]]
+            tag="sha-$PUBLISHED_SHA"
+          fi
+          digest="$(docker buildx imagetools inspect --raw "$IMAGE:$tag" |
+            jq -er --arg arch "$ARCH" '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest] | if length == 1 then .[0] else error("Expected one matching image") end')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "ref=$IMAGE@$digest" >> "$GITHUB_OUTPUT"
+          printf 'Scanning `%s@%s`\n' "$IMAGE" "$digest" >> "$GITHUB_STEP_SUMMARY"
+      - name: Scan OS and application dependencies
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: ${{ steps.image.outputs.ref }}
+          scanners: vuln
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          limit-severities-for-sarif: true
+          format: sarif
+          output: trivy-results.sarif
+          exit-code: "0"
+          cache: false
+      - name: Upload scan results to GitHub code scanning
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          sarif_file: trivy-results.sarif
+          ref: refs/heads/main
+          sha: ${{ github.event.workflow_run.head_sha || github.sha }}
+          category: trivy-${{ matrix.arch }}
+      - name: Keep SARIF report
+        if: always() && hashFiles('trivy-results.sarif') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-${{ matrix.arch }}
+          path: trivy-results.sarif
+          if-no-files-found: error
