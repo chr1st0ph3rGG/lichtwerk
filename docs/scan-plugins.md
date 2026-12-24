@@ -1,6 +1,6 @@
 # Lua scan plugins
 
-lichtwerk embeds Lua 5.4. The indexer loads scan plugins after initial setup has enabled scans. A plugin's `tags_for_media` hook assigns tags to photos and videos in any namespace. For newly discovered media, lichtwerk also applies built-in folder classification when a namespace has no plugin-generated tag. Person and album fallback is resolved independently for every media file; custom namespaces never suppress folder-based person or album fallback.
+lichtwerk embeds Lua 5.4. The indexer loads scan plugins after initial setup has enabled scans. A plugin's `tags_for_media` hook assigns tags to photos and videos in any namespace. By default, newly discovered media also use built-in folder classification when a namespace has no plugin-generated tag; set `GALLERY_SCAN_PLUGINS_ONLY=true` to disable that fallback. Person and album fallback is resolved independently for every media file; custom namespaces never suppress folder-based person or album fallback.
 
 ## Configure plugins
 
@@ -27,13 +27,15 @@ Existing installations can keep using `GALLERY_TAG_SCRIPT` for one script. A con
 
 ## Classification and fallback
 
-Plugins run in their configured order for each newly discovered media path. The `tags` field passed to a plugin contains the unique tags returned by earlier plugins for that media item. lichtwerk collects and deduplicates all valid tags returned by the plugins, then resolves classification for that media file after all plugins have finished. Parsed tag namespaces determine fallback, never raw string prefixes.
+With the default `GALLERY_SCAN_PLUGINS_ONLY=false`, plugins run in their configured order for each newly discovered media path. The `tags` field passed to a plugin contains the unique tags returned by earlier plugins for that media item. lichtwerk collects and deduplicates all valid tags returned by the plugins, then resolves classification for that media file after all plugins have finished. Parsed tag namespaces determine fallback, never raw string prefixes.
 
 - If at least one plugin returns a `person::` tag, all plugin-generated person assignments are used and no folder-derived person is created or assigned for that file. Otherwise the normal folder-based person classification applies when the directory structure provides a person.
 - If at least one plugin returns an `album::` tag, all plugin-generated album assignments are used and no folder-derived album is created or assigned for that file. Otherwise the normal folder-based album classification applies when the directory structure provides an album.
 - Custom namespaces are always preserved and never suppress person or album fallback.
 - An empty plugin result triggers normal built-in classification and still imports the file. A plugin execution error fails the scan; it is never treated as an empty result.
 - With no configured plugins, folder-based classification behaves as before.
+
+The following matrix applies with `GALLERY_SCAN_PLUGINS_ONLY=false`; see [Plugin-only import mode](#plugin-only-import-mode) when it is `true`.
 
 | Plugin result | Person source | Album source |
 | --- | --- | --- |
@@ -49,9 +51,20 @@ Plugins run in their configured order for each newly discovered media path. The 
 
 Plugin-generated `person::` and `album::` tags are ordinary namespace tags, but they suppress the corresponding folder-derived identity for that file. Named `album::` tags keep their name-based tag identity, while folder-derived album fallback keeps its source-path identity so unrelated folders with the same display name remain separate. Person and album relationships are linked for each resolved file so albums remain available under person profiles and through album filters, including mixed plugin and fallback classifications. Folder-derived people or albums are never created just to satisfy a relationship when plugins already supplied that namespace.
 
+## Plugin-only import mode
+
+Set `GALLERY_SCAN_PLUGINS_ONLY=true` to disable all built-in folder-based person and album classification, including fallback behavior. Lua scan plugins then exclusively determine automatic tag assignments. Accepts `true` or `false` (case-insensitive), `1` or `0`; the default is `false`, which keeps the classification and fallback described above.
+
+- Empty plugin results do not trigger built-in classification.
+- Media without plugin-generated tags is still indexed but remains unassigned.
+- Imports without configured plugins index media without automatic tag assignments.
+- Plugins still run in configured order and receive the accumulated tags from earlier plugins. Plugin-generated `person::`, `album::`, `site::`, and custom namespace tags work unchanged.
+- Manual catalog assignments remain intact on ordinary scans. Source validation, missing-file reconciliation, preview generation, tag descriptions, and Lua covers are unchanged.
+- The setting applies consistently to initial imports, scheduled scans, manual scans, and catalog rebuilds. Ordinary scans still leave previously indexed paths and assignments unchanged; a rebuild reimports everything with the current setting and discards manual catalog data as described below.
+
 ## API version 1
 
-Return a table with `api_version = 1` and a function named `tags_for_media`. The function receives a table containing `path` relative to the media library root, the filename as `name`, `kind` as `image` or `video`, and `tags` as an array of the unique tags returned by earlier plugins for that media item. These tags are strings in the same format as the output. The scanner calls the hook only for media paths that have never been imported. Each plugin receives the accumulated unique tags from earlier plugins. A tag from any plugin is enough to import the file; when all plugins return an empty list the scanner still imports the file using built-in person and album fallback. Each plugin gets its own Lua state.
+Return a table with `api_version = 1` and a function named `tags_for_media`. The function receives a table containing `path` relative to the media library root, the filename as `name`, `kind` as `image` or `video`, and `tags` as an array of the unique tags returned by earlier plugins for that media item. These tags are strings in the same format as the output. The scanner calls the hook only for media paths that have never been imported. Each plugin receives the accumulated unique tags from earlier plugins. The scanner always imports the file; with the default `GALLERY_SCAN_PLUGINS_ONLY=false`, an empty result receives built-in person and album fallback, while plugin-only mode leaves it unassigned. Each plugin gets its own Lua state.
 
 ```lua
 return {
@@ -74,7 +87,7 @@ A later scan of an imported path refreshes file information and availability, an
 
 ## Upgrading existing catalogs
 
-The corrected namespace-aware fallback applies to newly discovered media paths. Previously imported media keep their existing catalog entries, assignments, descriptions, and covers on ordinary scans. To apply the current plugin and fallback classification to previously indexed media, run **Import → Rebuild catalog**. A catalog rebuild re-imports every media path with the current rules; it discards manual tags, assignments, descriptions, covers, and gallery ordering, and publishes the replacement atomically. If the rebuild fails, the previous catalog remains intact. No environment variable or configuration change is required to enable namespace-aware fallback.
+The corrected namespace-aware fallback applies to newly discovered media paths. Previously imported media keep their existing catalog entries, assignments, descriptions, and covers on ordinary scans. To apply the current plugin and fallback classification to previously indexed media, run **Import → Rebuild catalog**. A catalog rebuild re-imports every media path with the current rules; it discards manual tags, assignments, descriptions, covers, and gallery ordering, and publishes the replacement atomically. If the rebuild fails, the previous catalog remains intact. Rebuilds also honor `GALLERY_SCAN_PLUGINS_ONLY`: when it is `true`, only Lua plugins assign automatic tags. No environment variable or configuration change is required to enable namespace-aware fallback in the default mode.
 
 ### Tag descriptions
 

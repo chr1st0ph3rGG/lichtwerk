@@ -36,6 +36,7 @@ struct Settings {
     scan_interval: Duration,
     tag_script: Option<PathBuf>,
     scan_plugins_config: Option<PathBuf>,
+    scan_plugins_only: bool,
     scan_excludes: Vec<String>,
     trusted_proxies: Vec<auth::TrustedNetwork>,
     preview_overrides: media::profiles::EnvOverrides,
@@ -111,6 +112,10 @@ async fn start(role: &str, read: impl Fn(&str) -> Result<String, env::VarError>)
                 .ok()
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from),
+            scan_plugins_only: parse_bool(
+                "GALLERY_SCAN_PLUGINS_ONLY",
+                &setting("GALLERY_SCAN_PLUGINS_ONLY", "false"),
+            )?,
             scan_excludes: parse_scan_excludes(&read("GALLERY_SCAN_EXCLUDES").unwrap_or_default())?,
             trusted_proxies: env_value(&read, "GALLERY_TRUSTED_PROXIES")?
                 .map(|value| auth::parse_trusted_proxies(&value))
@@ -207,10 +212,14 @@ fn parse_preview_overrides(
 }
 
 fn parse_secure_cookie(value: &str) -> Result<bool> {
+    parse_bool("GALLERY_SECURE_COOKIE", value)
+}
+
+fn parse_bool(name: &str, value: &str) -> Result<bool> {
     match value.trim().to_ascii_lowercase().as_str() {
         "true" | "1" => Ok(true),
         "false" | "0" => Ok(false),
-        _ => anyhow::bail!("GALLERY_SECURE_COOKIE must be true, false, 1, or 0"),
+        _ => anyhow::bail!("{name} must be true, false, 1, or 0"),
     }
 }
 
@@ -222,6 +231,17 @@ fn secure_cookie_accepts_case_insensitive_booleans_and_numeric_aliases() -> Resu
     }
     let error = parse_secure_cookie("yes").expect_err("invalid boolean");
     assert!(error.to_string().contains("GALLERY_SECURE_COOKIE"));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn scan_plugins_only_accepts_case_insensitive_booleans_and_numeric_aliases() -> Result<()> {
+    for (input, expected) in [("True", true), ("1", true), ("FALSE", false), ("0", false)] {
+        assert_eq!(parse_bool("GALLERY_SCAN_PLUGINS_ONLY", input)?, expected);
+    }
+    let error = parse_bool("GALLERY_SCAN_PLUGINS_ONLY", "yes").expect_err("invalid boolean");
+    assert!(error.to_string().contains("GALLERY_SCAN_PLUGINS_ONLY"));
     Ok(())
 }
 

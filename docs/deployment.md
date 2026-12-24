@@ -41,6 +41,8 @@ If a media directory disappears or its recorded filesystem identity changes, the
 
 Ordinary scans preserve manual assignments. **Rebuild catalog** reimports everything with the current folder and [Lua scan rules](scan-plugins.md). A successful rebuild discards manual tags, assignments, descriptions, covers and gallery ordering. Original files, login and settings are kept. Confirm by typing `REBUILD`. The previous catalog remains available until an atomic replacement succeeds; a failed rebuild retains it.
 
+By default, folder structure classifies new media into people and albums when plugins do not supply those namespaces. Set `GALLERY_SCAN_PLUGINS_ONLY=true` to disable all built-in folder-based person and album classification, including fallback, and let [Lua scan plugins](scan-plugins.md#plugin-only-import-mode) exclusively determine automatic tag assignments. Empty plugin results and imports without configured plugins then index media as unassigned. The setting applies to initial imports, scheduled scans, manual scans, and catalog rebuilds; `false` keeps the default behavior.
+
 ## Preview settings
 
 Under **Media source → Preview encoding**, choose the output format and quality for grid thumbnails and large photo previews separately.

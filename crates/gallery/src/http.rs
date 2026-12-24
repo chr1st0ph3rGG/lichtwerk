@@ -1002,6 +1002,7 @@ mod tests {
                 scan_interval: Duration::ZERO,
                 tag_script: None,
                 scan_plugins_config: None,
+                scan_plugins_only: false,
                 scan_excludes: Vec::new(),
                 trusted_proxies: Vec::new(),
                 preview_overrides: Default::default(),

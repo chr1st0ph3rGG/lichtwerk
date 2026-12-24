@@ -719,6 +719,7 @@ async fn flush_batch(
     batch: &mut Batch,
     script: Option<&TagScripts>,
     defer_counters: bool,
+    plugins_only: bool,
 ) -> Result<i64> {
     let paths: Vec<_> = batch.files.iter().map(|file| file.path.as_str()).collect();
     let existing: HashSet<_> = if paths.is_empty() {
@@ -731,7 +732,16 @@ async fn flush_batch(
             .collect()
     };
 
-    let folder = directory.folder.clone();
+    let folder = if plugins_only {
+        // Plugin-only mode disables built-in person and album classification,
+        // including fallback for empty plugin results.
+        Folder {
+            person: None,
+            album: None,
+        }
+    } else {
+        directory.folder.clone()
+    };
     let mut new_paths = Vec::new();
     let mut need_person = false;
     for file in &mut batch.files {
@@ -870,6 +880,7 @@ async fn visit(
     let mut batch = Batch::new();
     let mut directory = DirectoryClassification::new(path, mounted_roots);
     let mut count = 0i64;
+    let plugins_only = state.settings.scan_plugins_only;
 
     loop {
         let entry = match entries.next_entry().await {
@@ -951,6 +962,7 @@ async fn visit(
                 &mut batch,
                 script,
                 defer_counters,
+                plugins_only,
             )
             .await?;
             batch.clear();
@@ -963,6 +975,7 @@ async fn visit(
         &mut batch,
         script,
         defer_counters,
+        plugins_only,
     )
     .await?;
     sqlx::query!(
