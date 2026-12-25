@@ -7,7 +7,7 @@ use profiles::{Format, Profile};
 
 use crate::{State, scan};
 use anyhow::{Context, Result, ensure};
-use sqlx::{FromRow, PgConnection};
+use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 use std::{
     fs::File,
     path::{Path, PathBuf},
@@ -462,21 +462,67 @@ async fn next(state: &State) -> Result<bool> {
     match publish_job(state, &job, &lease, &profile, &suffix, &output, &temporary).await {
         Ok(()) => Ok(true),
         Err(error) => {
-            let _ = fs::remove_file(&temporary).await;
+            discard_temporary(&temporary).await;
             fail_job(state, &job, &lease, error).await
         }
     }
+}
+
+/// Failure state recorded on a preview job row.
+///
+/// A failure from a live source consumes one attempt; an unreachable source
+/// keeps the attempt count but still backs off. A stale profile revision
+/// resets the job instead of recording a failure.
+struct Failure {
+    attempts: i16,
+    error: Option<String>,
+    delay: f64,
+}
+
+impl Failure {
+    fn recorded(job: &Job, online: bool, error: &anyhow::Error) -> Self {
+        Self {
+            attempts: job.attempts + i16::from(online),
+            error: Some(format!("{error:#}").chars().take(500).collect()),
+            delay: f64::from(15 * (job.attempts + 1)),
+        }
+    }
+
+    fn reset() -> Self {
+        Self {
+            attempts: 0,
+            error: None,
+            delay: 0.0,
+        }
+    }
+}
+
+async fn discard_temporary(path: &Path) {
+    let _ = fs::remove_file(path).await;
 }
 
 async fn fail_job(state: &State, job: &Job, lease: &str, error: anyhow::Error) -> Result<bool> {
     let online = scan::check_media_source_live(state, &job.path)
         .await
         .is_ok();
-    let attempts = job.attempts + i16::from(online);
-    let delay = f64::from(15 * (job.attempts + 1));
-    let message: String = format!("{error:#}").chars().take(500).collect();
+    let failure = Failure::recorded(job, online, &error);
     let mut transaction = state.db.begin().await?;
-    // Only record the failure if this worker still owns the lease.
+    if lock_lease(&mut transaction, job, lease).await? {
+        record_failure(
+            &mut transaction,
+            job,
+            failure.attempts,
+            failure.error,
+            failure.delay,
+        )
+        .await?;
+        transaction.commit().await?;
+    }
+    Ok(true)
+}
+
+/// Locks the job row only when `lease` is still the worker's lease.
+async fn lock_lease(connection: &mut PgConnection, job: &Job, lease: &str) -> sqlx::Result<bool> {
     let locked: Option<bool> = sqlx::query_scalar!(
         "SELECT true AS \"locked!\" FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3 AND lease=$4 FOR UPDATE",
         job.media_id,
@@ -484,13 +530,9 @@ async fn fail_job(state: &State, job: &Job, lease: &str, error: anyhow::Error) -
         job.variant as _,
         lease
     )
-    .fetch_optional(&mut *transaction)
+    .fetch_optional(connection)
     .await?;
-    if locked.is_some() {
-        record_failure(&mut transaction, job, attempts, Some(message), delay).await?;
-        transaction.commit().await?;
-    }
-    Ok(true)
+    Ok(locked.is_some())
 }
 
 async fn record_failure(
@@ -524,31 +566,19 @@ async fn publish_job(
     output: &Path,
     temporary: &Path,
 ) -> Result<()> {
-    let result = async {
-        scan::check_media_source_live(state, &job.path).await?;
-        let metadata = render(state, job, profile, temporary).await?;
-        scan::check_media_source_live(state, &job.path).await?;
-        Ok::<_, anyhow::Error>(metadata)
-    }
-    .await;
-    let online = if result.is_err() {
-        let _ = fs::remove_file(temporary).await;
-        scan::check_media_source_live(state, &job.path)
-            .await
-            .is_ok()
-    } else {
-        true
+    let rendered = render_job(state, job, profile, temporary).await;
+    let failure = match &rendered {
+        Ok(_) => None,
+        Err(error) => {
+            discard_temporary(temporary).await;
+            let online = scan::check_media_source_live(state, &job.path)
+                .await
+                .is_ok();
+            Some(Failure::recorded(job, online, error))
+        }
     };
-
-    if let Ok(Some(metadata)) = &result {
-        sqlx::query!(
-            "UPDATE media SET video_metadata=$3 WHERE id=$1 AND version=$2",
-            job.media_id,
-            job.version,
-            metadata
-        )
-        .execute(&state.db)
-        .await?;
+    if let Ok(Some(metadata)) = &rendered {
+        update_video_metadata(state, job, metadata).await?;
     }
 
     let mut transaction = state.db.begin().await?;
@@ -558,40 +588,68 @@ async fn publish_job(
     )
     .fetch_one(&mut *transaction)
     .await?;
-    let locked: Option<bool> = sqlx::query_scalar!(
-        "SELECT true AS \"locked!\" FROM previews WHERE media_id=$1 AND version=$2 AND variant=$3 AND lease=$4 FOR UPDATE",
-        job.media_id,
-        job.version,
-        job.variant as _,
-        lease
-    )
-    .fetch_optional(&mut *transaction)
-    .await?;
-    if locked.is_none() {
-        let _ = fs::remove_file(temporary).await;
+    if !lock_lease(&mut transaction, job, lease).await? {
+        discard_temporary(temporary).await;
         return Ok(());
     }
-    if revision != profile.revision || result.is_err() {
-        let (attempts, error, delay) = match result {
-            Err(error) if revision == profile.revision => (
-                job.attempts + i16::from(online),
-                Some(format!("{error:#}").chars().take(500).collect::<String>()),
-                f64::from(15 * (job.attempts + 1)),
-            ),
-            _ => (0, None, 0.0),
-        };
-        record_failure(&mut transaction, job, attempts, error, delay).await?;
+    if revision != profile.revision || rendered.is_err() {
+        let failure = failure.unwrap_or_else(Failure::reset);
+        record_failure(
+            &mut transaction,
+            job,
+            failure.attempts,
+            failure.error,
+            failure.delay,
+        )
+        .await?;
         transaction.commit().await?;
-        let _ = fs::remove_file(temporary).await;
+        discard_temporary(temporary).await;
         return Ok(());
     }
-
     let bytes = i64::try_from(
         fs::metadata(temporary)
             .await
             .with_context(|| format!("Could not read temporary preview {}", temporary.display()))?
             .len(),
     )?;
+    store_cached_preview(&mut transaction, job, suffix, bytes).await?;
+    publish_preview(transaction, temporary, output).await
+}
+
+async fn render_job(
+    state: &State,
+    job: &Job,
+    profile: &Profile,
+    temporary: &Path,
+) -> Result<Option<serde_json::Value>> {
+    scan::check_media_source_live(state, &job.path).await?;
+    let metadata = render(state, job, profile, temporary).await?;
+    scan::check_media_source_live(state, &job.path).await?;
+    Ok(metadata)
+}
+
+async fn update_video_metadata(
+    state: &State,
+    job: &Job,
+    metadata: &serde_json::Value,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "UPDATE media SET video_metadata=$3 WHERE id=$1 AND version=$2",
+        job.media_id,
+        job.version,
+        metadata
+    )
+    .execute(&state.db)
+    .await?;
+    Ok(())
+}
+
+async fn store_cached_preview(
+    transaction: &mut PgConnection,
+    job: &Job,
+    suffix: &str,
+    bytes: i64,
+) -> sqlx::Result<()> {
     sqlx::query!(
         "INSERT INTO retired_previews(media_id,version,variant,file_suffix)
          SELECT media_id,version,variant,file_suffix FROM cached_previews
@@ -601,7 +659,7 @@ async fn publish_job(
         job.media_id,
         job.version,
         job.variant as _,
-        &suffix,
+        suffix,
         job.variant.persistent()
     )
     .execute(&mut *transaction)
@@ -625,7 +683,7 @@ async fn publish_job(
         job.version,
         job.variant as _,
         bytes,
-        &suffix
+        suffix
     )
     .execute(&mut *transaction)
     .await?;
@@ -637,12 +695,20 @@ async fn publish_job(
     )
     .execute(&mut *transaction)
     .await?;
+    Ok(())
+}
+
+async fn publish_preview(
+    transaction: Transaction<'_, Postgres>,
+    temporary: &Path,
+    output: &Path,
+) -> Result<()> {
     fs::rename(temporary, output)
         .await
         .with_context(|| format!("Could not publish preview {}", output.display()))?;
     if let Err(error) = transaction.commit().await {
         // A rolled-back transaction must not leave a file the catalog cannot find.
-        let _ = fs::remove_file(output).await;
+        discard_temporary(output).await;
         return Err(error).context(format!("Could not publish preview {}", output.display()));
     }
     Ok(())
@@ -1020,8 +1086,8 @@ async fn evict(state: &State) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        cached_path, render_video_frame_retrying_empty, run, supervise, video_duration,
-        video_sample_times,
+        Failure, Job, MediaKind, Variant, cached_path, render_video_frame_retrying_empty, run,
+        supervise, video_duration, video_sample_times,
     };
     use crate::{Settings, State};
     use std::{
@@ -1152,6 +1218,50 @@ mod tests {
 
         std::fs::remove_dir_all(root)?;
         Ok(())
+    }
+
+    #[test]
+    fn failure_policy_consumes_an_attempt_only_for_a_live_source() {
+        let job = test_job(2);
+        let error = anyhow::Error::new(std::io::Error::other("render failed"))
+            .context("Could not render video preview");
+
+        let online = Failure::recorded(&job, true, &error);
+        assert_eq!(online.attempts, 3);
+        assert_eq!(online.delay, 45.0);
+        assert_eq!(
+            online.error.as_deref(),
+            Some("Could not render video preview: render failed")
+        );
+
+        let offline = Failure::recorded(&job, false, &error);
+        assert_eq!(offline.attempts, 2);
+        assert_eq!(offline.delay, 45.0);
+    }
+
+    #[test]
+    fn failure_policy_truncates_long_messages_and_resets_on_profile_change() {
+        let job = test_job(1);
+        let error = anyhow::anyhow!("{}", "x".repeat(600));
+        let recorded = Failure::recorded(&job, true, &error);
+        assert_eq!(recorded.error.as_deref().map(str::len), Some(500));
+
+        let reset = Failure::reset();
+        assert_eq!(
+            (reset.attempts, reset.error.as_deref(), reset.delay),
+            (0, None, 0.0)
+        );
+    }
+
+    fn test_job(attempts: i16) -> Job {
+        Job {
+            media_id: 1,
+            version: 1,
+            variant: Variant::Grid,
+            attempts,
+            path: "Ada/Trip/2.jpg".into(),
+            kind: MediaKind::Image,
+        }
     }
 
     #[test]
