@@ -593,7 +593,10 @@ async fn publish_job(
         return Ok(());
     }
     if revision != profile.revision || rendered.is_err() {
-        let failure = failure.unwrap_or_else(Failure::reset);
+        let failure = match failure {
+            Some(failure) if revision == profile.revision => failure,
+            _ => Failure::reset(),
+        };
         record_failure(
             &mut transaction,
             job,

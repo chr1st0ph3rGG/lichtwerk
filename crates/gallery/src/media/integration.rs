@@ -1168,6 +1168,48 @@ async fn publish_job_handles_lost_leases_and_stale_revisions(db: PgPool) -> Resu
     assert_eq!(cached, 0);
     assert!(!temporary.exists());
     assert!(!output.exists());
+
+    // A render failure under a stale profile revision still resets the job
+    // instead of consuming attempts or recording the error.
+    fs::write(
+        g.state.settings.source.join("Ada/Trip/2.jpg"),
+        b"not an image",
+    )?;
+    sqlx::query(
+        "UPDATE previews SET attempts=2,error='previous',lease='test-lease' WHERE media_id=$1 AND variant='grid'",
+    )
+    .bind(id)
+    .execute(&g.state.db)
+    .await?;
+    let failing_job = Job { attempts: 2, ..job };
+    let failing_temporary = output.with_extension("stale-failure.part.webp");
+    publish_job(
+        &g.state,
+        &failing_job,
+        "test-lease",
+        &stale,
+        &suffix,
+        &output,
+        &failing_temporary,
+    )
+    .await?;
+    let (attempts, error, lease, due): (i16, Option<String>, Option<String>, bool) =
+        sqlx::query_as(
+            "SELECT attempts,error,lease,next_at<=now() FROM previews WHERE media_id=$1 AND variant='grid'",
+        )
+        .bind(id)
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!((attempts, error, lease), (0, None, None));
+    assert!(due);
+    assert!(!failing_temporary.exists());
+    let cached: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM cached_previews WHERE media_id=$1 AND variant='grid'",
+    )
+    .bind(id)
+    .fetch_one(&g.state.db)
+    .await?;
+    assert_eq!(cached, 0);
     Ok(())
 }
 
