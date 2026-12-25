@@ -50,6 +50,9 @@ jobs:
   test:
     needs: inspect
     if: needs.inspect.outputs.reused != 'true'
+    outputs:
+      junit_artifact_id: ${{ steps.rust_junit.outputs.artifact-id }}
+      junit_attempt: ${{ github.run_attempt }}
     services:
       postgres:
         image: postgres:17-alpine
@@ -77,6 +80,7 @@ jobs:
       - run: cargo check --features postgres-tests --locked --workspace --all-targets
       - run: cargo clippy --features postgres-tests --locked --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: taiki-e/install-action@nextest
       - name: Configure PostgreSQL package repository
         timeout-minutes: 3
         run: |
@@ -99,16 +103,28 @@ jobs:
           ffmpeg -version
           command -v vipsthumbnail
       - name: Run Rust tests and report coverage
+        id: rust_tests
         env:
           DATABASE_URL: postgres://postgres:test-only-password@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
           SQLX_OFFLINE: true
         run: |
-          cargo llvm-cov --locked --workspace --features postgres-tests --ignore-filename-regex 'integration.rs' --html
+          rm -f target/nextest/ci/junit.xml
+          cargo llvm-cov nextest --profile ci --locked --workspace --features postgres-tests --ignore-filename-regex 'integration.rs' --html
           {
             echo '```text'
             cargo llvm-cov report --ignore-filename-regex 'integration.rs'
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload Rust test results
+        id: rust_junit
+        if: ${{ !cancelled() && (steps.rust_tests.outcome == 'success' || steps.rust_tests.outcome == 'failure') }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-junit-${{ github.run_attempt }}
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: ignore
+          retention-days: 10
       - name: Upload Rust coverage report
         uses: actions/upload-artifact@v4
         with:
@@ -151,6 +167,9 @@ jobs:
   frontend:
     needs: inspect
     if: needs.inspect.outputs.reused != 'true'
+    outputs:
+      junit_artifact_id: ${{ steps.frontend_junit.outputs.artifact-id }}
+      junit_attempt: ${{ github.run_attempt }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -164,7 +183,21 @@ jobs:
       - run: npm run lint --prefix web
       - run: npm run format:check --prefix web
       - run: npm run check --prefix web
-      - run: npm run test:coverage --prefix web
+      - name: Run frontend tests and report coverage
+        id: frontend_tests
+        run: |
+          rm -f web/test-results.junit.xml
+          npm run test:coverage --prefix web -- --reporter=default --reporter=junit --outputFile.junit=./test-results.junit.xml
+      - name: Upload frontend test results
+        id: frontend_junit
+        if: ${{ !cancelled() && (steps.frontend_tests.outcome == 'success' || steps.frontend_tests.outcome == 'failure') }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-junit-${{ github.run_attempt }}
+          path: web/test-results.junit.xml
+          if-no-files-found: ignore
+          retention-days: 10
       - name: Summarize frontend coverage
         run: |
           node --input-type=module <<'JS' >> "$GITHUB_STEP_SUMMARY"
@@ -255,6 +288,65 @@ jobs:
         with:
           use_oidc: true
           files: coverage/${{ matrix.file }}
+          flags: ${{ matrix.flag }}
+          disable_search: true
+          fail_ci_if_error: true
+
+  # Test results are independent of coverage and CI passed. Report failures as
+  # well as successes, but never replay the timing data of a reused validation
+  # or a suite from a previous workflow attempt.
+  test_analytics:
+    name: Codecov Test Analytics (${{ matrix.flag }})
+    needs: [inspect, test, frontend]
+    if: >-
+      ${{ always() && !cancelled() &&
+      github.repository_id == '1502599944' &&
+      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.event.repository.id) ||
+      ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')) &&
+      needs.inspect.result == 'success' && needs.inspect.outputs.reused != 'true' &&
+      ((needs.test.outputs.junit_artifact_id != '' && needs.test.outputs.junit_attempt == github.run_attempt) ||
+      (needs.frontend.outputs.junit_artifact_id != '' && needs.frontend.outputs.junit_attempt == github.run_attempt)) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - flag: rust
+            file: junit.xml
+            artifact_id: ${{ needs.test.outputs.junit_artifact_id }}
+            attempt: ${{ needs.test.outputs.junit_attempt }}
+          - flag: frontend
+            file: test-results.junit.xml
+            artifact_id: ${{ needs.frontend.outputs.junit_artifact_id }}
+            attempt: ${{ needs.frontend.outputs.junit_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        if: matrix.artifact_id != '' && matrix.attempt == github.run_attempt
+        with:
+          persist-credentials: false
+      - name: Download JUnit test results
+        id: download
+        if: matrix.artifact_id != '' && matrix.attempt == github.run_attempt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ matrix.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/codecov-test-results
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+      - name: Upload test results to Codecov
+        if: steps.download.outcome == 'success'
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          use_oidc: true
+          report_type: test_results
+          files: ${{ runner.temp }}/codecov-test-results/${{ matrix.file }}
           flags: ${{ matrix.flag }}
           disable_search: true
           fail_ci_if_error: true
