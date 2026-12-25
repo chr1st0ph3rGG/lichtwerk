@@ -300,3 +300,35 @@ pub async fn cover_contains_media(state: &State, tag: i64, media_id: i64) -> sql
     .fetch_one(&state.db)
     .await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{COVER_MAX_BYTES, valid_cover_jpeg};
+
+    fn jpeg_at_limit() -> Vec<u8> {
+        let mut bytes = vec![0u8; COVER_MAX_BYTES];
+        bytes[..3].copy_from_slice(&[0xff, 0xd8, 0xff]);
+        let end = bytes.len();
+        bytes[end - 2..].copy_from_slice(&[0xff, 0xd9]);
+        bytes
+    }
+
+    #[test]
+    fn accepts_jpegs_up_to_the_cover_size_limit() {
+        assert!(valid_cover_jpeg(&[
+            0xff, 0xd8, 0xff, 0xe0, 0x00, 0xff, 0xd9
+        ]));
+        assert!(valid_cover_jpeg(&jpeg_at_limit()));
+    }
+
+    #[test]
+    fn rejects_wrong_markers_empty_and_oversized_payloads() {
+        assert!(!valid_cover_jpeg(&[]));
+        assert!(!valid_cover_jpeg(&[0xff, 0xd8, 0xff]));
+        assert!(!valid_cover_jpeg(&[0xff, 0xd8, 0x00, 0xff, 0xd9]));
+        assert!(!valid_cover_jpeg(&[0xff, 0xd8, 0xff, 0x00, 0xd9]));
+        let mut oversized = jpeg_at_limit();
+        oversized.push(0);
+        assert!(!valid_cover_jpeg(&oversized));
+    }
+}
