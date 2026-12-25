@@ -779,13 +779,29 @@ async fn directory_paginates_album_cards_and_tags(db: PgPool) -> Result<()> {
     assert_eq!(item_ids(&page)?, vec![trip_low]);
     assert_eq!(serde_json::to_value(&page.items[0])?["name"], "Trip");
     assert_eq!(page.next, Some(Cursor::Album(trip_low)));
+    let page = directory(&g.state, album_filter(Some(Sort::NameAsc), 1), page.next).await?;
+    assert_eq!(item_ids(&page)?, vec![trip_high]);
+    assert!(page.next.is_none());
 
     let page = directory(&g.state, album_filter(Some(Sort::DateDesc), 1), None).await?;
+    assert_eq!(item_ids(&page)?, vec![holiday]);
+    assert_eq!(page.next, Some(Cursor::SiteAlbum(site, holiday)));
+    let page = directory(&g.state, album_filter(Some(Sort::DateDesc), 1), page.next).await?;
     assert_eq!(item_ids(&page)?, vec![trip_high]);
     assert_eq!(page.next, Some(Cursor::Album(trip_high)));
     let page = directory(&g.state, album_filter(Some(Sort::DateDesc), 1), page.next).await?;
     assert_eq!(item_ids(&page)?, vec![trip_low]);
     assert!(page.next.is_none());
+
+    let page = directory(&g.state, album_filter(Some(Sort::DateAsc), 1), None).await?;
+    assert_eq!(item_ids(&page)?, vec![trip_low]);
+    assert_eq!(page.next, Some(Cursor::Album(trip_low)));
+    let page = directory(&g.state, album_filter(Some(Sort::DateAsc), 1), page.next).await?;
+    assert_eq!(item_ids(&page)?, vec![trip_high]);
+    assert_eq!(page.next, Some(Cursor::Album(trip_high)));
+    let page = directory(&g.state, album_filter(Some(Sort::DateAsc), 1), page.next).await?;
+    assert_eq!(item_ids(&page)?, vec![holiday]);
+    assert_eq!(page.next, None);
 
     let ada = person(&g, "Ada").await?;
     let page = directory(
