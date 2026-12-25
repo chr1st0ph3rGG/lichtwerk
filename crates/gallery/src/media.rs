@@ -502,23 +502,21 @@ async fn discard_temporary(path: &Path) {
 }
 
 async fn fail_job(state: &State, job: &Job, lease: &str, error: anyhow::Error) -> Result<bool> {
-    let online = scan::check_media_source_live(state, &job.path)
-        .await
-        .is_ok();
-    let failure = Failure::recorded(job, online, &error);
+    let failure = observed_failure(state, job, &error).await;
     let mut transaction = state.db.begin().await?;
     if lock_lease(&mut transaction, job, lease).await? {
-        record_failure(
-            &mut transaction,
-            job,
-            failure.attempts,
-            failure.error,
-            failure.delay,
-        )
-        .await?;
+        record_failure(&mut transaction, job, &failure).await?;
         transaction.commit().await?;
     }
     Ok(true)
+}
+
+/// Captures a failure, consuming an attempt only while the source is reachable.
+async fn observed_failure(state: &State, job: &Job, error: &anyhow::Error) -> Failure {
+    let online = scan::check_media_source_live(state, &job.path)
+        .await
+        .is_ok();
+    Failure::recorded(job, online, error)
 }
 
 /// Locks the job row only when `lease` is still the worker's lease.
@@ -538,9 +536,7 @@ async fn lock_lease(connection: &mut PgConnection, job: &Job, lease: &str) -> sq
 async fn record_failure(
     connection: &mut PgConnection,
     job: &Job,
-    attempts: i16,
-    error: Option<String>,
-    delay: f64,
+    failure: &Failure,
 ) -> sqlx::Result<()> {
     sqlx::query!(
         "UPDATE previews SET attempts=$4,error=$5,lease=NULL,next_at=now()+make_interval(secs=>$6)
@@ -548,13 +544,21 @@ async fn record_failure(
         job.media_id,
         job.version,
         job.variant as _,
-        attempts,
-        error,
-        delay
+        failure.attempts,
+        failure.error.as_deref(),
+        failure.delay
     )
     .execute(connection)
     .await?;
     Ok(())
+}
+
+/// Keeps a recorded failure only while the profile revision is still current.
+fn failure_at_revision(failure: Option<Failure>, at_revision: bool) -> Failure {
+    match failure {
+        Some(failure) if at_revision => failure,
+        _ => Failure::reset(),
+    }
 }
 
 async fn publish_job(
@@ -566,21 +570,51 @@ async fn publish_job(
     output: &Path,
     temporary: &Path,
 ) -> Result<()> {
+    let (rendered, failure) = render_preview(state, job, profile, temporary).await;
+    if let Ok(Some(metadata)) = &rendered {
+        update_video_metadata(state, job, metadata).await?;
+    }
+
+    let Some((mut transaction, revision)) = lock_job(state, job, lease).await? else {
+        discard_temporary(temporary).await;
+        return Ok(());
+    };
+    if revision != profile.revision || rendered.is_err() {
+        let failure = failure_at_revision(failure, revision == profile.revision);
+        record_failure(&mut transaction, job, &failure).await?;
+        transaction.commit().await?;
+        discard_temporary(temporary).await;
+        return Ok(());
+    }
+    store_and_publish(transaction, job, suffix, temporary, output).await
+}
+
+/// Renders a preview, discarding a failed temporary file and capturing the
+/// failure to record once the profile revision is verified.
+async fn render_preview(
+    state: &State,
+    job: &Job,
+    profile: &Profile,
+    temporary: &Path,
+) -> (Result<Option<serde_json::Value>>, Option<Failure>) {
     let rendered = render_job(state, job, profile, temporary).await;
     let failure = match &rendered {
         Ok(_) => None,
         Err(error) => {
             discard_temporary(temporary).await;
-            let online = scan::check_media_source_live(state, &job.path)
-                .await
-                .is_ok();
-            Some(Failure::recorded(job, online, error))
+            Some(observed_failure(state, job, error).await)
         }
     };
-    if let Ok(Some(metadata)) = &rendered {
-        update_video_metadata(state, job, metadata).await?;
-    }
+    (rendered, failure)
+}
 
+/// Reads the current profile revision and locks the job under this worker's
+/// lease, keeping the profile lock ordered before the job lock.
+async fn lock_job<'a>(
+    state: &'a State,
+    job: &Job,
+    lease: &str,
+) -> sqlx::Result<Option<(Transaction<'a, Postgres>, i64)>> {
     let mut transaction = state.db.begin().await?;
     let revision = sqlx::query_scalar!(
         "SELECT revision FROM preview_profiles WHERE name=$1 FOR SHARE",
@@ -589,26 +623,19 @@ async fn publish_job(
     .fetch_one(&mut *transaction)
     .await?;
     if !lock_lease(&mut transaction, job, lease).await? {
-        discard_temporary(temporary).await;
-        return Ok(());
+        return Ok(None);
     }
-    if revision != profile.revision || rendered.is_err() {
-        let failure = match failure {
-            Some(failure) if revision == profile.revision => failure,
-            _ => Failure::reset(),
-        };
-        record_failure(
-            &mut transaction,
-            job,
-            failure.attempts,
-            failure.error,
-            failure.delay,
-        )
-        .await?;
-        transaction.commit().await?;
-        discard_temporary(temporary).await;
-        return Ok(());
-    }
+    Ok(Some((transaction, revision)))
+}
+
+/// Stores the cache row and publishes the rendered preview file.
+async fn store_and_publish(
+    mut transaction: Transaction<'_, Postgres>,
+    job: &Job,
+    suffix: &str,
+    temporary: &Path,
+    output: &Path,
+) -> Result<()> {
     let bytes = i64::try_from(
         fs::metadata(temporary)
             .await
@@ -1089,8 +1116,8 @@ async fn evict(state: &State) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Failure, Job, MediaKind, Variant, cached_path, render_video_frame_retrying_empty, run,
-        supervise, video_duration, video_sample_times,
+        Failure, Job, MediaKind, Variant, cached_path, failure_at_revision,
+        render_video_frame_retrying_empty, run, supervise, video_duration, video_sample_times,
     };
     use crate::{Settings, State};
     use std::{
@@ -1240,6 +1267,29 @@ mod tests {
         let offline = Failure::recorded(&job, false, &error);
         assert_eq!(offline.attempts, 2);
         assert_eq!(offline.delay, 45.0);
+    }
+
+    #[test]
+    fn stale_revision_resets_a_recorded_failure_and_current_revision_keeps_it() {
+        let job = test_job(2);
+        let error = anyhow::anyhow!("render failed");
+
+        let current = failure_at_revision(Some(Failure::recorded(&job, true, &error)), true);
+        assert_eq!(current.attempts, 3);
+        assert_eq!(current.error.as_deref(), Some("render failed"));
+        assert_eq!(current.delay, 45.0);
+
+        let stale = failure_at_revision(Some(Failure::recorded(&job, true, &error)), false);
+        assert_eq!(
+            (stale.attempts, stale.error.as_deref(), stale.delay),
+            (0, None, 0.0)
+        );
+
+        let missing = failure_at_revision(None, true);
+        assert_eq!(
+            (missing.attempts, missing.error.as_deref(), missing.delay),
+            (0, None, 0.0)
+        );
     }
 
     #[test]
