@@ -421,7 +421,10 @@ async fn update(db: &mut PgConnection, name: &str, options: &Options) -> sqlx::R
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_SETTINGS, Format, Options, progress};
+    use super::{
+        DEFAULT_SETTINGS, EnvOverrides, FieldOverrides, Format, Options, Settings, progress,
+    };
+    use std::str::FromStr;
 
     #[test]
     fn defaults_use_webp_with_updated_qualities() {
@@ -472,5 +475,83 @@ mod tests {
         assert_eq!(pending.queued, 4);
         assert_eq!(pending.failed, 2);
         assert_eq!(pending.percent, 60.0);
+    }
+
+    #[test]
+    fn parses_format_aliases_case_insensitively_and_maps_extensions() {
+        for (text, format) in [
+            ("jpg", Format::Jpeg),
+            (" JPEG ", Format::Jpeg),
+            ("WebP", Format::Webp),
+            ("avif", Format::Avif),
+        ] {
+            assert_eq!(Format::from_str(text), Ok(format), "{text:?}");
+        }
+        for text in ["png", "", "jpeg2000"] {
+            assert_eq!(Format::from_str(text), Err(()), "{text:?}");
+        }
+        assert_eq!(Format::Jpeg.extension(), "jpg");
+        assert_eq!(Format::Webp.extension(), "webp");
+        assert_eq!(Format::Avif.extension(), "avif");
+    }
+
+    #[test]
+    fn validates_settings_and_applies_partial_environment_overrides() {
+        let settings = Settings {
+            grid: Options {
+                format: Format::Webp,
+                quality: 85,
+            },
+            large: Options {
+                format: Format::Webp,
+                quality: 92,
+            },
+        };
+        assert!(settings.valid());
+        let jpeg_large = Settings {
+            large: Options {
+                format: Format::Jpeg,
+                quality: 92,
+            },
+            ..settings
+        };
+        assert!(!jpeg_large.valid());
+        for quality in [0, 101] {
+            let invalid_grid = Settings {
+                grid: Options {
+                    format: Format::Webp,
+                    quality,
+                },
+                ..settings
+            };
+            assert!(!invalid_grid.valid(), "{quality}");
+        }
+
+        let overrides = EnvOverrides {
+            grid: FieldOverrides {
+                format: Some(Format::Avif),
+                quality: None,
+            },
+            large: FieldOverrides {
+                format: None,
+                quality: Some(100),
+            },
+        };
+        assert_eq!(
+            overrides.apply(&settings),
+            Settings {
+                grid: Options {
+                    format: Format::Avif,
+                    quality: 85,
+                },
+                large: Options {
+                    format: Format::Webp,
+                    quality: 100,
+                },
+            }
+        );
+        let view = overrides.view();
+        assert!(view.grid.format && !view.grid.quality);
+        assert!(!view.large.format && view.large.quality);
     }
 }
