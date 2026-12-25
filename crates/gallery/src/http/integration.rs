@@ -827,6 +827,43 @@ async fn labels_on_albums_and_assets_are_independent(db: PgPool) -> Result<()> {
 }
 
 #[sqlx::test]
+async fn label_scope_conflicts_map_to_invalid_assignment(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let site_a = catalog::create_tag(&g.state, "site", "Site A").await?.id;
+    let site_b = catalog::create_tag(&g.state, "site", "Site B").await?.id;
+    let first = g.id("2.jpg").await?;
+    let second = g.id("10.jpg").await?;
+    for id in [first, second] {
+        sqlx::query("DELETE FROM media_tags WHERE media_id=$1 AND tag_namespace='album'")
+            .bind(id)
+            .execute(&g.state.db)
+            .await?;
+    }
+    catalog::bulk_label(&g.state, &[first], vec![site_a], None, false).await?;
+    catalog::bulk_label(&g.state, &[second], vec![site_b], None, false).await?;
+
+    let response = g
+        .post(
+            "/api/media/labels",
+            json!({"media_ids":[first, second], "new_tag":"album::Mixed"}),
+        )
+        .await?;
+    assert_eq!(response.status(), 400);
+    let body = decode(response).await?;
+    assert_eq!(body["code"], "invalid_assignment");
+    assert_eq!(
+        body["error"],
+        "Media and albums must have the same optional Site; remove incompatible assignments first"
+    );
+    let mixed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tags WHERE namespace='album' AND name='Mixed'")
+            .fetch_one(&g.state.db)
+            .await?;
+    assert_eq!(mixed, 0);
+    Ok(())
+}
+
+#[sqlx::test]
 async fn album_tags_group_photo_labels_without_album_memberships(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     let album = g.album().await?;

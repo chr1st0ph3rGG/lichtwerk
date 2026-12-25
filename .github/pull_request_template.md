@@ -14,6 +14,8 @@
   <!-- List the commands that ran and their outcomes. Do not mention checks that could not run locally. -->
 - [ ] Tests assert observable behavior; no production code or formatting was reshaped only to raise a coverage metric, and coverage claims name the target files and method.
   <!-- See docs/development-harness.md #meaningful-tests when tests or coverage change. -->
+- [ ] Errors crossing module boundaries are typed variants; the HTTP layer matches no error message string or database constraint name.
+  <!-- See docs/development-harness.md #typed-errors-across-layers when error types or their mapping change. -->
 
 ## Verification
 

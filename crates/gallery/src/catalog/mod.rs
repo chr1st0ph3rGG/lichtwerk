@@ -14,7 +14,7 @@ pub use directory::{
     DirectoryEntry, Options, Term, create_person, create_tag, delete_tag, directory, get_tag,
     normalize_description, options, tag_parts, update_tag,
 };
-pub use labels::{Label, Labels, Target, bulk_label, label, labels};
+pub use labels::{Label, LabelError, Labels, Target, bulk_label, label, labels};
 pub use media::{Asset, media};
 pub use sites::{SiteEntry, site, site_albums, sites};
 
