@@ -80,6 +80,12 @@ Do not add a test whose only purpose is to execute lines. Delete struct-construc
 - Report coverage scope and method in the pull request: the exact target files, and for each whether the number comes from new behavior tests, existing tests, or code movement. State that line coverage is not branch coverage.
 - Use `cargo llvm-cov --branch` when branch assurance is the goal (the flag is marked unstable in cargo-llvm-cov). Phantom closing-brace regions from long-lived loops are a known reporting limitation, not a reason to edit formatting.
 
+## Typed errors across layers
+
+Domain failures cross module boundaries as typed values, not as strings. Encode a condition as a variant of the module's error enum (for example `catalog::LabelError`) with a `Database(sqlx::Error)` pass-through variant, and map it to status, code, and message in `http.rs`. Do not create `sqlx::Error::Protocol("…")` for a domain condition or compare an error message; a typo must not turn a 400 into a 500. Translate schema details — including foreign-key constraint names — where the statement runs in the catalog module, so the HTTP layer never depends on table or constraint names.
+
+Cover each new variant with a conversion test asserting status, code, and message, and cover API writes that can raise it with an endpoint test.
+
 ## Test shape and unit-testability
 
 The suite is integration-heavy by design. Stored tag counters and their triggers, the `cover_priority` expression, and the set-based catalog queries live in PostgreSQL, so `#[sqlx::test]` integration tests cover them; they stay and need a disposable database. Several frontend tests mount components or the whole application with a mocked `fetch`.

@@ -1,6 +1,6 @@
 use super::{
-    Album, Cursor, DirectoryEntry, Filter, Label, Page, PageError, SiteEntry, Sort, Target,
-    albums as catalog_albums, bulk_label, create_person, create_tag, delete_tag,
+    Album, Cursor, DirectoryEntry, Filter, Label, LabelError, Page, PageError, SiteEntry, Sort,
+    Target, albums as catalog_albums, bulk_label, create_person, create_tag, delete_tag,
     directory as catalog_directory, label, media as catalog_media,
     site_albums as catalog_site_albums, sites as catalog_sites,
 };
@@ -536,11 +536,8 @@ async fn migration_backfills_existing_catalog_counters(db: PgPool) -> Result<()>
     outcome
 }
 
-fn assert_scope_conflict(error: sqlx::Error) {
-    assert!(
-        matches!(error, sqlx::Error::Protocol(ref message) if message == "catalog_scope_conflict"),
-        "{error:?}"
-    );
+fn assert_scope_conflict(error: LabelError) {
+    assert!(matches!(error, LabelError::ScopeConflict), "{error:?}");
 }
 
 fn page_error(error: PageError) -> anyhow::Error {

@@ -14,7 +14,7 @@ pub use directory::{
     DirectoryEntry, Options, Term, create_person, create_tag, delete_tag, directory, get_tag,
     normalize_description, options, tag_parts, update_tag,
 };
-pub use labels::{Label, Labels, Target, bulk_label, label, labels};
+pub use labels::{Label, LabelError, Labels, Target, bulk_label, label, labels};
 pub use media::{Asset, media};
 pub use sites::{SiteEntry, site, site_albums, sites};
 
@@ -181,7 +181,6 @@ pub struct Page<T> {
 }
 
 fn add_common_filters(builder: &mut QueryBuilder<'_, Postgres>, filter: &Filter, target: Target) {
-    let (_, owner, links) = target.relations();
     if let Some(text) = filter.q.as_deref().filter(|text| !text.trim().is_empty()) {
         builder.push(" AND a.name ILIKE ").push_bind(pattern(text));
     }
@@ -193,12 +192,7 @@ fn add_common_filters(builder: &mut QueryBuilder<'_, Postgres>, filter: &Filter,
         .take(12)
         .filter_map(|id| id.parse::<i64>().ok());
     for id in selected {
-        builder
-            .push(format!(
-                " AND a.id IN (SELECT {owner} FROM {links} WHERE tag_id="
-            ))
-            .push_bind(id)
-            .push(")");
+        builder.push(target.tagged_filter()).push_bind(id).push(")");
     }
 }
 

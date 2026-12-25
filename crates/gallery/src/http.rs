@@ -41,29 +41,21 @@ impl From<sqlx::Error> for Error {
     fn from(error: sqlx::Error) -> Self {
         match error {
             sqlx::Error::RowNotFound => missing(),
-            sqlx::Error::Protocol(ref message) if message == "catalog_scope_conflict" => Self(
-                StatusCode::BAD_REQUEST,
-                "invalid_assignment",
-                "Media and albums must have the same optional Site; remove incompatible assignments first",
-            ),
-            sqlx::Error::Database(ref cause)
-                if matches!(
-                    cause.constraint(),
-                    Some("media_tags_album_scope" | "media_tags_media_scope")
-                ) =>
-            {
-                Self(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_assignment",
-                    "Media and albums must have the same optional Site; remove incompatible assignments first",
-                )
-            }
             sqlx::Error::Database(ref cause) if cause.is_foreign_key_violation() => Self(
                 StatusCode::BAD_REQUEST,
                 "invalid_assignment",
                 "The referenced assignment does not exist",
             ),
             _ => internal(error),
+        }
+    }
+}
+
+impl From<catalog::LabelError> for Error {
+    fn from(error: catalog::LabelError) -> Self {
+        match error {
+            catalog::LabelError::ScopeConflict => scope_conflict(),
+            catalog::LabelError::Database(error) => error.into(),
         }
     }
 }
@@ -111,6 +103,14 @@ fn invalid_tag() -> Error {
         StatusCode::BAD_REQUEST,
         "invalid_tag",
         "Enter a tag name or namespace::name",
+    )
+}
+
+fn scope_conflict() -> Error {
+    Error(
+        StatusCode::BAD_REQUEST,
+        "invalid_assignment",
+        "Media and albums must have the same optional Site; remove incompatible assignments first",
     )
 }
 
@@ -1008,6 +1008,20 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn label_errors_map_scope_conflict_to_invalid_assignment() {
+        let error: Error = catalog::LabelError::ScopeConflict.into();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(error.1, "invalid_assignment");
+        assert_eq!(
+            error.2,
+            "Media and albums must have the same optional Site; remove incompatible assignments first"
+        );
+        let error: Error = catalog::LabelError::Database(sqlx::Error::RowNotFound).into();
+        assert_eq!(error.0, StatusCode::NOT_FOUND);
+        assert_eq!(error.1, "not_found");
     }
 
     #[test]
