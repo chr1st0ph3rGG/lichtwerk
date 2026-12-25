@@ -298,7 +298,7 @@ fn pattern(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::Cursor;
+    use super::{Cursor, pattern};
     use base64::Engine as _;
 
     #[test]
@@ -339,6 +339,14 @@ mod tests {
         ] {
             assert_eq!(Cursor::decode(&value), None, "{value:?}");
         }
+    }
+
+    #[test]
+    fn prepares_search_patterns_for_like_queries() {
+        assert_eq!(pattern("  sun  "), "%sun%");
+        assert_eq!(pattern("50%_off\\"), "%50\\%\\_off\\\\%");
+        let long = "é".repeat(121);
+        assert_eq!(pattern(&long), format!("%{}%", "é".repeat(120)));
     }
 }
 
