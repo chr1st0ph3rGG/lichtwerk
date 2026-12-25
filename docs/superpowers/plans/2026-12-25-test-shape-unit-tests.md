@@ -795,7 +795,7 @@ git commit -m "test(web): cover theme storage directly"
 - [ ] **Step 1: Run Rust checks**
 
 Run: `cargo fmt --all -- --check && cargo check --locked --workspace --all-targets && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace`
-Expected: all commands succeed; unit test count increased by 12 tests over the baseline 47 (59 passed).
+Expected: all commands succeed; unit test count increased by 11 tests over the baseline 47 (58 passed).
 
 - [ ] **Step 2: Run frontend checks**
 
