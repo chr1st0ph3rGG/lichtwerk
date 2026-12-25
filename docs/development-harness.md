@@ -80,6 +80,16 @@ Do not add a test whose only purpose is to execute lines. Delete struct-construc
 - Report coverage scope and method in the pull request: the exact target files, and for each whether the number comes from new behavior tests, existing tests, or code movement. State that line coverage is not branch coverage.
 - Use `cargo llvm-cov --branch` when branch assurance is the goal (the flag is marked unstable in cargo-llvm-cov). Phantom closing-brace regions from long-lived loops are a known reporting limitation, not a reason to edit formatting.
 
+## Test shape and unit-testability
+
+The suite is integration-heavy by design. Stored tag counters and their triggers, the `cover_priority` expression, and the set-based catalog queries live in PostgreSQL, so `#[sqlx::test]` integration tests cover them; they stay and need a disposable database. Several frontend tests mount components or the whole application with a mocked `fetch`.
+
+The direction is toward more unit-testability where the logic is pure:
+
+- Decision logic that can be a pure function belongs in Rust or frontend JavaScript with database-free unit tests: an inline `#[cfg(test)] mod tests` next to the Rust module, or a direct Vitest `.test.js` file importing the module. `cargo test --locked --workspace` and `npm test --prefix web` run them without PostgreSQL, a browser, or FFmpeg.
+- SQL, triggers, and set-based queries are for database behavior and keep integration tests. Adding decision logic there requires considering the role and recording the reason in the pull request or a design note.
+- Do not add a numeric unit-to-integration ratio or replace database integration tests with mocked pools. The line coverage gates stay a floor, not a target.
+
 ## Rust tests and coverage
 
 Run `cargo test --locked --workspace` for the database-free unit tests. To include integration tests, point `DATABASE_URL` at a disposable PostgreSQL 17 server with permission to create databases and install pg_trgm. SQLx creates an isolated database per test and applies the gallery migrations, starting with the consolidated `0001_init.sql` baseline. Use a fresh database rather than one containing the retired migration history. The integration tests use generated files in temporary directories. The preview worker tests require FFmpeg, ffprobe, and vipsthumbnail on PATH. The integration suite includes Lua scan plugin ordering, namespace-aware classification fallback, plugin-only import mode (including empty plugin results, multiple plugins, imports without configured plugins, and rebuilds), catalog rebuilds, manual assignment preservation, source outage recovery, and concrete site album isolation.
