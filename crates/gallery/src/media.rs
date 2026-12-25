@@ -704,10 +704,25 @@ async fn render_video_frame_with_fallback(
     output: &Path,
     seconds: f64,
 ) -> Result<()> {
-    render_video_frame(input, profile, output, seconds).await?;
+    render_video_frame_retrying_empty(seconds, output, |seconds| {
+        render_video_frame(input, profile, output, seconds)
+    })
+    .await
+}
+
+async fn render_video_frame_retrying_empty<'a, F, Fut>(
+    seconds: f64,
+    output: &'a Path,
+    mut render: F,
+) -> Result<()>
+where
+    F: FnMut(f64) -> Fut,
+    Fut: std::future::Future<Output = Result<()>> + 'a,
+{
+    render(seconds).await?;
     if seconds > 0.0 && !fs::metadata(output).await.is_ok_and(|file| file.len() > 0) {
         // Some containers report a longer duration than the video track.
-        render_video_frame(input, profile, output, 0.0).await?;
+        render(0.0).await?;
     }
     Ok(())
 }
@@ -989,9 +1004,17 @@ async fn evict(state: &State) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cached_path, run, supervise, video_duration, video_sample_times};
+    use super::{
+        cached_path, render_video_frame_retrying_empty, run, supervise, video_duration,
+        video_sample_times,
+    };
     use crate::{Settings, State};
-    use std::{path::PathBuf, sync::Arc, time::Duration};
+    use std::{
+        cell::RefCell,
+        path::{Path, PathBuf},
+        sync::Arc,
+        time::Duration,
+    };
 
     pub(super) fn test_state(cache: PathBuf) -> State {
         let db = sqlx::postgres::PgPoolOptions::new()
@@ -1064,6 +1087,48 @@ mod tests {
             format!("{error:#}").contains("Could not create preview cache"),
             "{error:#}"
         );
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retries_only_a_positive_seek_without_a_frame() -> anyhow::Result<()> {
+        async fn render(
+            output: &Path,
+            seconds: f64,
+            first: &[u8],
+        ) -> anyhow::Result<(Vec<f64>, Vec<u8>)> {
+            let calls = RefCell::new(Vec::new());
+            render_video_frame_retrying_empty(seconds, output, |seconds| {
+                calls.borrow_mut().push(seconds);
+                let bytes = if calls.borrow().len() == 1 {
+                    first
+                } else {
+                    b"frame"
+                };
+                std::fs::write(output, bytes).expect("write frame");
+                std::future::ready(Ok::<(), anyhow::Error>(()))
+            })
+            .await?;
+            Ok((calls.into_inner(), std::fs::read(output)?))
+        }
+
+        let root = std::env::temp_dir().join(format!("lichtwerk-frame-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        let output = root.join("frame.webp");
+
+        let (calls, bytes) = render(&output, 30.0, b"").await?;
+        assert_eq!(calls, [30.0, 0.0]);
+        assert_eq!(bytes, b"frame");
+
+        let (calls, bytes) = render(&output, 30.0, b"frame").await?;
+        assert_eq!(calls, [30.0]);
+        assert_eq!(bytes, b"frame");
+
+        let (calls, bytes) = render(&output, 0.0, b"").await?;
+        assert_eq!(calls, [0.0]);
+        assert!(bytes.is_empty());
+
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

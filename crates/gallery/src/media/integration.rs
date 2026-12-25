@@ -1268,7 +1268,7 @@ async fn evict_skips_locked_rows_and_locked_eviction(db: PgPool) -> Result<()> {
 }
 
 #[sqlx::test]
-async fn video_render_handles_jpeg_and_empty_frame_retry(db: PgPool) -> Result<()> {
+async fn video_render_handles_jpeg_and_webp_profiles(db: PgPool) -> Result<()> {
     let g = gallery_with_empty_queue(db).await?;
     generate_video(&g).await?;
     let input = File::open(g.state.settings.source.join("Ada/clip.mp4"))?;
@@ -1290,9 +1290,6 @@ async fn video_render_handles_jpeg_and_empty_frame_retry(db: PgPool) -> Result<(
         quality: 85,
         revision: 1,
     };
-    let empty_output = scratch.join("empty.webp");
-    render_video_frame(&input, &webp_profile, &empty_output, 999.0).await?;
-    assert!(fs::metadata(&empty_output).map_or(true, |file| file.len() == 0));
     let fallback_output = scratch.join("fallback.webp");
     render_video_frame_with_fallback(&input, &webp_profile, &fallback_output, 999.0).await?;
     let fallback = fs::read(&fallback_output)?;
