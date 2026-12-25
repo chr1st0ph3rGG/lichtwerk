@@ -393,6 +393,10 @@ pub async fn run(state: State) -> Result<()> {
         tasks.spawn(work(state.clone()));
     }
     tasks.spawn(maintain(state));
+    supervise(tasks).await
+}
+
+async fn supervise(mut tasks: tokio::task::JoinSet<()>) -> Result<()> {
     if let Some(result) = tasks.join_next().await {
         result?;
     }
@@ -401,20 +405,24 @@ pub async fn run(state: State) -> Result<()> {
 
 async fn work(state: State) {
     loop {
-        match next(&state).await {
-            Ok(true) => {}
-            Ok(false) => match backfill(&state).await {
-                Ok(true) => {}
-                Ok(false) => sleep(Duration::from_secs(2)).await,
-                Err(error) => {
-                    tracing::warn!(%error, "Grid thumbnail backfill failed");
-                    sleep(Duration::from_secs(4)).await;
-                }
-            },
+        sleep(work_delay(&state).await).await;
+    }
+}
+
+async fn work_delay(state: &State) -> Duration {
+    match next(state).await {
+        Ok(true) => Duration::ZERO,
+        Ok(false) => match backfill(state).await {
+            Ok(true) => Duration::ZERO,
+            Ok(false) => Duration::from_secs(2),
             Err(error) => {
-                tracing::warn!(%error, "Preview queue processing failed");
-                sleep(Duration::from_secs(4)).await;
+                tracing::warn!(%error, "Grid thumbnail backfill failed");
+                Duration::from_secs(4)
             }
+        },
+        Err(error) => {
+            tracing::warn!(%error, "Preview queue processing failed");
+            Duration::from_secs(4)
         }
     }
 }
@@ -683,14 +691,24 @@ async fn render(
                 .video_frame_index()
                 .zip(metadata.as_ref().and_then(video_duration))
                 .map_or(0.0, |(frame, duration)| video_sample_times(duration)[frame]);
-            render_video_frame(&input, profile, output, seconds).await?;
-            if seconds > 0.0 && !fs::metadata(output).await.is_ok_and(|file| file.len() > 0) {
-                // Some containers report a longer duration than the video track.
-                render_video_frame(&input, profile, output, 0.0).await?;
-            }
+            render_video_frame_with_fallback(&input, profile, output, seconds).await?;
             Ok(metadata)
         }
     }
+}
+
+async fn render_video_frame_with_fallback(
+    input: &File,
+    profile: &Profile,
+    output: &Path,
+    seconds: f64,
+) -> Result<()> {
+    render_video_frame(input, profile, output, seconds).await?;
+    if seconds > 0.0 && !fs::metadata(output).await.is_ok_and(|file| file.len() > 0) {
+        // Some containers report a longer duration than the video track.
+        render_video_frame(input, profile, output, 0.0).await?;
+    }
+    Ok(())
 }
 
 async fn render_video_frame(
@@ -812,21 +830,25 @@ async fn run_tool(command: &mut Command) -> Result<Vec<u8>> {
 async fn maintain(state: State) {
     let mut last_clean = None;
     loop {
-        if last_clean
-            .is_none_or(|time: tokio::time::Instant| time.elapsed() >= Duration::from_secs(3600))
-        {
-            if let Err(error) = remove_expired_parts(&state).await {
-                tracing::warn!(%error, "Could not clean temporary preview files");
-            }
-            last_clean = Some(tokio::time::Instant::now());
-        }
-        if let Err(error) = evict(&state).await {
-            tracing::warn!(%error, "Could not evict cached previews");
-        }
-        if let Err(error) = remove_retired_previews(&state).await {
-            tracing::warn!(%error, "Could not remove retired preview files");
-        }
+        maintain_once(&state, &mut last_clean).await;
         sleep(Duration::from_secs(60)).await;
+    }
+}
+
+async fn maintain_once(state: &State, last_clean: &mut Option<tokio::time::Instant>) {
+    if last_clean
+        .is_none_or(|time: tokio::time::Instant| time.elapsed() >= Duration::from_secs(3600))
+    {
+        if let Err(error) = remove_expired_parts(state).await {
+            tracing::warn!(%error, "Could not clean temporary preview files");
+        }
+        *last_clean = Some(tokio::time::Instant::now());
+    }
+    if let Err(error) = evict(state).await {
+        tracing::warn!(%error, "Could not evict cached previews");
+    }
+    if let Err(error) = remove_retired_previews(state).await {
+        tracing::warn!(%error, "Could not remove retired preview files");
     }
 }
 
@@ -966,7 +988,84 @@ async fn evict(state: &State) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{video_duration, video_sample_times};
+    use super::{cached_path, run, supervise, video_duration, video_sample_times};
+    use crate::{Settings, State};
+    use std::{path::PathBuf, sync::Arc, time::Duration};
+
+    pub(super) fn test_state(cache: PathBuf) -> State {
+        let db = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://gallery@127.0.0.1/gallery")
+            .expect("database URL");
+        State {
+            db,
+            settings: Arc::new(Settings {
+                source: PathBuf::from("/tmp/source"),
+                mountinfo: None,
+                cache,
+                cache_bytes: 0,
+                web: PathBuf::from("/tmp/web"),
+                password: None,
+                secure_cookie: false,
+                scan_interval: Duration::ZERO,
+                tag_script: None,
+                scan_plugins_config: None,
+                scan_plugins_only: false,
+                scan_excludes: Vec::new(),
+                trusted_proxies: Vec::new(),
+                preview_overrides: Default::default(),
+                workers: 1,
+            }),
+            mounts: Default::default(),
+            login: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_paths_must_resolve_inside_the_cache() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("lichtwerk-media-{}", uuid::Uuid::new_v4()));
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache)?;
+        let outside = root.join("outside.jpg");
+        std::fs::write(&outside, b"outside")?;
+        let inside = cache.join("inside.jpg");
+        std::fs::write(&inside, b"inside")?;
+        let state = test_state(cache);
+        assert!(cached_path(&state, &outside).await.is_none());
+        assert_eq!(
+            cached_path(&state, &inside).await,
+            Some(tokio::fs::canonicalize(&inside).await?)
+        );
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn supervising_workers_reports_worker_exit_and_panics() {
+        let tasks = tokio::task::JoinSet::new();
+        let error = supervise(tasks).await.expect_err("empty worker set");
+        assert!(error.to_string().contains("Preview worker exited"));
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(async {
+            panic!("worker crashed");
+        });
+        let error = supervise(tasks).await.expect_err("panicked worker");
+        assert!(error.to_string().contains("panicked"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn run_reports_cache_creation_failure() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("lichtwerk-media-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        let cache = root.join("cache");
+        std::fs::write(&cache, b"not a directory")?;
+        let error = run(test_state(cache)).await.expect_err("cache error");
+        assert!(
+            format!("{error:#}").contains("Could not create preview cache"),
+            "{error:#}"
+        );
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn samples_long_videos_thirty_seconds_from_each_end_and_at_the_midpoint() {

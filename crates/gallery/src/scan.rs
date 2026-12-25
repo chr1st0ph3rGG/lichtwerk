@@ -144,22 +144,33 @@ pub(crate) async fn tick(state: &State) -> Result<()> {
     if !locked {
         return Ok(());
     }
+    let outcome = run_scan_if_active(state, &mut connection).await;
+    warn_sqlx_error(
+        crate::counters::flush_pending_pool(&state.db).await,
+        "Could not drain pending catalog counters",
+    );
+    release_scan_lock(&mut connection).await;
+    outcome?;
+    Ok(())
+}
+
+async fn run_scan_if_active(state: &State, connection: &mut PgConnection) -> Result<()> {
     let mut active: Option<i64> =
         sqlx::query_scalar!("SELECT id FROM scans WHERE state IN ('queued','running')")
-            .fetch_optional(&mut connection)
+            .fetch_optional(&mut *connection)
             .await?;
     if active.is_none() && !state.settings.scan_interval.is_zero() {
         let age: Option<f64> = sqlx::query_scalar!(
             "SELECT EXTRACT(epoch FROM now() - max(finished_at))::double precision FROM scans",
         )
-        .fetch_one(&mut connection)
+        .fetch_one(&mut *connection)
         .await?;
         if age.is_none_or(|value| value >= state.settings.scan_interval.as_secs_f64()) {
-            active = Some(queue(&mut connection).await?);
+            active = Some(queue(&mut *connection).await?);
         }
     }
     if let Some(id) = active {
-        let result = scan(state, &mut connection, id).await;
+        let result = scan(state, connection, id).await;
         state.mounts.invalidate();
         if let Err(error) = result {
             if error.downcast_ref::<sqlx::Error>().is_some() {
@@ -167,10 +178,11 @@ pub(crate) async fn tick(state: &State) -> Result<()> {
                     "UPDATE scans SET failures=failures+1 WHERE id=$1 RETURNING failures",
                     id
                 )
-                .fetch_one(&mut connection)
+                .fetch_one(&mut *connection)
                 .await?;
                 if failures < MAX_SCAN_FAILURES {
                     let _ = crate::counters::flush_pending_pool(&state.db).await;
+                    release_scan_lock(connection).await;
                     return Err(error);
                 }
             }
@@ -183,17 +195,22 @@ pub(crate) async fn tick(state: &State) -> Result<()> {
                 id,
                 format!("{error:#}")
             )
-            .execute(&mut connection)
+            .execute(&mut *connection)
             .await?;
-            if let Err(cleanup) = drop_rebuild_schemas(&mut connection, None).await {
-                tracing::warn!(%cleanup, "Could not drop rebuild catalog schemas");
-            }
+            warn_sqlx_error(
+                drop_rebuild_schemas(&mut *connection, None).await,
+                "Could not drop rebuild catalog schemas",
+            );
         }
     }
-    if let Err(error) = crate::counters::flush_pending_pool(&state.db).await {
-        tracing::warn!(%error, "Could not drain pending catalog counters");
-    }
     Ok(())
+}
+
+async fn release_scan_lock(connection: &mut PgConnection) {
+    let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(SCAN_LOCK)
+        .execute(connection)
+        .await;
 }
 
 async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<()> {
@@ -262,6 +279,12 @@ async fn scan(state: &State, connection: &mut PgConnection, id: i64) -> Result<(
         result?;
     }
     Ok(())
+}
+
+fn warn_sqlx_error<T>(result: sqlx::Result<T>, message: &str) {
+    if let Err(error) = result {
+        tracing::warn!(%error, "{}", message);
+    }
 }
 
 fn quote_identifier(name: &str) -> String {
@@ -556,10 +579,11 @@ async fn scan_catalog(
     if defer_counters {
         crate::counters::flush_pending(connection).await?;
     }
-    if staging.is_some()
-        && let Err(error) = drop_rebuild_schemas(connection, None).await
-    {
-        tracing::warn!(%error, "Could not drop rebuild catalog schemas");
+    if staging.is_some() {
+        warn_sqlx_error(
+            drop_rebuild_schemas(connection, None).await,
+            "Could not drop rebuild catalog schemas",
+        );
     }
     Ok(())
 }
@@ -702,6 +726,61 @@ async fn skip_directory(
     .execute(&mut *connection)
     .await?;
     Ok(())
+}
+
+async fn read_directory(
+    connection: &mut PgConnection,
+    scan: i64,
+    path: &str,
+    result: std::io::Result<fs::ReadDir>,
+) -> Result<Option<fs::ReadDir>> {
+    match result {
+        Ok(entries) => Ok(Some(entries)),
+        Err(error) => {
+            let error =
+                anyhow::Error::new(error).context(format!("Could not read directory {path}"));
+            skip_directory(connection, scan, path, &error)
+                .await
+                .context("Could not record a skipped source directory")?;
+            Ok(None)
+        }
+    }
+}
+
+async fn next_directory_entry(
+    connection: &mut PgConnection,
+    scan: i64,
+    path: &str,
+    result: std::io::Result<Option<fs::DirEntry>>,
+) -> Result<Option<Option<fs::DirEntry>>> {
+    match result {
+        Ok(entry) => Ok(Some(entry)),
+        Err(error) => {
+            let error =
+                anyhow::Error::new(error).context(format!("Could not list directory {path}"));
+            skip_directory(connection, scan, path, &error)
+                .await
+                .context("Could not record a skipped source directory")?;
+            Ok(None)
+        }
+    }
+}
+
+async fn checked_entry<T>(
+    connection: &mut PgConnection,
+    scan: i64,
+    relative: &str,
+    result: std::io::Result<T>,
+) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => {
+            record_skip(connection, scan, relative, &anyhow::Error::new(error))
+                .await
+                .context("Could not record a skipped source entry")?;
+            Ok(None)
+        }
+    }
 }
 
 fn join_path(parent: &str, name: &str) -> String {
@@ -866,16 +945,15 @@ async fn visit(
             return Ok(());
         }
     };
-    let mut entries = match fs::read_dir(descriptor_path(&directory)).await {
-        Ok(entries) => entries,
-        Err(error) => {
-            let error =
-                anyhow::Error::new(error).context(format!("Could not read directory {path}"));
-            skip_directory(connection, id, path, &error)
-                .await
-                .context("Could not record a skipped source directory")?;
-            return Ok(());
-        }
+    let Some(mut entries) = read_directory(
+        connection,
+        id,
+        path,
+        fs::read_dir(descriptor_path(&directory)).await,
+    )
+    .await?
+    else {
+        return Ok(());
     };
     let mut batch = Batch::new();
     let mut directory = DirectoryClassification::new(path, mounted_roots);
@@ -883,17 +961,13 @@ async fn visit(
     let plugins_only = state.settings.scan_plugins_only;
 
     loop {
-        let entry = match entries.next_entry().await {
-            Ok(Some(entry)) => entry,
-            Ok(None) => break,
-            Err(error) => {
-                let error =
-                    anyhow::Error::new(error).context(format!("Could not list directory {path}"));
-                skip_directory(connection, id, path, &error)
-                    .await
-                    .context("Could not record a skipped source directory")?;
-                return Ok(());
-            }
+        let Some(entry) =
+            next_directory_entry(connection, id, path, entries.next_entry().await).await?
+        else {
+            return Ok(());
+        };
+        let Some(entry) = entry else {
+            break;
         };
         let Ok(name) = entry.file_name().into_string() else {
             tracing::warn!(
@@ -906,14 +980,10 @@ async fn visit(
             continue;
         }
         let relative = join_path(path, &name);
-        let entry_type = match entry.file_type().await {
-            Ok(entry_type) => entry_type,
-            Err(error) => {
-                record_skip(connection, id, &relative, &anyhow::Error::new(error))
-                    .await
-                    .context("Could not record a skipped source entry")?;
-                continue;
-            }
+        let Some(entry_type) =
+            checked_entry(connection, id, &relative, entry.file_type().await).await?
+        else {
+            continue;
         };
         if !entry_type.is_dir() && !entry_type.is_file() {
             continue;
@@ -921,23 +991,14 @@ async fn visit(
         if entry_type.is_dir() {
             batch.directories.push(relative);
         } else if let Some(kind) = kind(&name) {
-            let metadata = match entry.metadata().await {
-                Ok(metadata) => metadata,
-                Err(error) => {
-                    record_skip(connection, id, &relative, &anyhow::Error::new(error))
-                        .await
-                        .context("Could not record a skipped source entry")?;
-                    continue;
-                }
+            let Some(metadata) =
+                checked_entry(connection, id, &relative, entry.metadata().await).await?
+            else {
+                continue;
             };
-            let time = match metadata.modified() {
-                Ok(time) => time,
-                Err(error) => {
-                    record_skip(connection, id, &relative, &anyhow::Error::new(error))
-                        .await
-                        .context("Could not record a skipped source entry")?;
-                    continue;
-                }
+            let Some(time) = checked_entry(connection, id, &relative, metadata.modified()).await?
+            else {
+                continue;
             };
             let nanos = match time.duration_since(UNIX_EPOCH) {
                 Ok(value) => value.as_nanos() as i128,
@@ -1320,6 +1381,11 @@ mod tests {
 
         let mount_root = Folder::from_path("m1", true);
         assert!(mount_root.person.is_none() && mount_root.album.is_none());
+
+        let leading_slash = Folder::from_path("/Trip", false);
+        assert!(leading_slash.person.is_none() && leading_slash.album.is_none());
+        let empty_mount_root = Folder::from_path("m1//Trip", true);
+        assert!(empty_mount_root.person.is_none() && empty_mount_root.album.is_none());
     }
 
     #[test]

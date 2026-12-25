@@ -140,11 +140,10 @@ pub(super) async fn discover_mounts(state: &State) -> Result<Mounts> {
         let root = fs::canonicalize(&state.settings.source)
             .await
             .context("Media directory is unavailable")?;
-        let mountinfo = if cfg!(target_os = "linux") {
-            fs::read("/proc/self/mountinfo").await?
-        } else {
-            Vec::new()
-        };
+        #[cfg(target_os = "linux")]
+        let mountinfo = fs::read("/proc/self/mountinfo").await?;
+        #[cfg(not(target_os = "linux"))]
+        let mountinfo = Vec::new();
         #[cfg(test)]
         let mountinfo = if let Some(path) = &state.settings.mountinfo {
             fs::read(path).await?
@@ -325,20 +324,96 @@ pub async fn open_original(state: &State, relative: &str) -> Result<File> {
 
 #[cfg(test)]
 mod tests {
-    use super::mount_names;
-    use std::path::Path;
+    use super::{Mounts, cached_discover_mounts, check_media_source, mount_names};
+    use crate::{Settings, State};
+    use std::{
+        path::{Path, PathBuf},
+        sync::Arc,
+        time::Duration,
+    };
+
+    fn test_state() -> State {
+        let db = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://gallery@127.0.0.1/gallery")
+            .expect("database URL");
+        State {
+            db,
+            settings: Arc::new(Settings {
+                source: PathBuf::from("/tmp/source"),
+                mountinfo: None,
+                cache: PathBuf::from("/tmp/cache"),
+                cache_bytes: 0,
+                web: PathBuf::from("/tmp/web"),
+                password: None,
+                secure_cookie: false,
+                scan_interval: Duration::ZERO,
+                tag_script: None,
+                scan_plugins_config: None,
+                scan_plugins_only: false,
+                scan_excludes: Vec::new(),
+                trusted_proxies: Vec::new(),
+                preview_overrides: Default::default(),
+                workers: 1,
+            }),
+            mounts: Default::default(),
+            login: Default::default(),
+        }
+    }
 
     #[test]
     fn finds_only_direct_mounts_and_decodes_mountinfo_paths() {
-        let mounts = br"10 1 0:1 / /media/originals ro - ext4 /dev/one ro
+        let mut mounts = br"10 1 0:1 / /media/originals ro - ext4 /dev/one ro
 11 10 0:2 / /media/originals/m1 ro - ext4 /dev/one ro
 12 10 0:3 / /media/originals/with\040space\011tab\012line\134slash ro - ext4 /dev/two ro
 13 11 0:4 / /media/originals/m1/nested ro - ext4 /dev/three ro
 14 1 0:2 / /media/originals-other/m2 ro - ext4 /dev/one ro
-15 10 0:5 / /media/originals/m1 ro - ext4 /dev/four ro";
+15 10 0:5 / /media/originals/m1 ro - ext4 /dev/four ro"
+            .to_vec();
+        mounts.extend_from_slice(b"\n16 10 0:6 / /media/originals/\xffbad ro - ext4 /dev/five ro");
         assert_eq!(
-            mount_names(mounts, Path::new("/media/originals")),
+            mount_names(&mounts, Path::new("/media/originals")),
             ["m1", "with space\ttab\nline\\slash"]
         );
+    }
+
+    #[tokio::test]
+    async fn cached_mount_discovery_reuses_a_value_stored_by_another_flight() -> anyhow::Result<()>
+    {
+        let state = test_state();
+        let flight = state.mounts.mounts.flight.lock().await;
+        let expected = Mounts::from([(String::new(), "identity".to_owned())]);
+        let stored = expected.clone();
+        let task = tokio::spawn({
+            let state = state.clone();
+            async move { cached_discover_mounts(&state).await }
+        });
+        tokio::task::yield_now().await;
+        state.mounts.mounts.store(Ok(stored));
+        drop(flight);
+        assert_eq!(task.await??, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cached_media_probe_reuses_a_result_stored_by_another_flight() -> anyhow::Result<()> {
+        let state = test_state();
+        let slot = state
+            .mounts
+            .media
+            .lock()
+            .expect("media probes")
+            .entry("file.jpg".to_owned())
+            .or_default()
+            .clone();
+        let flight = slot.flight.lock().await;
+        let task = tokio::spawn({
+            let state = state.clone();
+            async move { check_media_source(&state, "file.jpg").await }
+        });
+        tokio::task::yield_now().await;
+        slot.store(Ok(()));
+        drop(flight);
+        task.await??;
+        Ok(())
     }
 }

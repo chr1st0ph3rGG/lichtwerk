@@ -124,10 +124,14 @@ pub async fn directory(
                 .push(")");
         }
     }
-    sort.order(
-        &mut builder,
-        &[sort_expr, "e.id", "COALESCE(e.site_id,0)::bigint"],
-    );
+    if sort.by_name() {
+        sort.order(
+            &mut builder,
+            &[sort_expr, "e.id", "COALESCE(e.site_id,0)::bigint"],
+        );
+    } else {
+        sort.order(&mut builder, &["e.id", "COALESCE(e.site_id,0)::bigint"]);
+    }
     builder
         .push(" LIMIT ")
         .push_bind(i64::from(limit + 1))
@@ -141,14 +145,18 @@ pub async fn directory(
                  CASE WHEN c.namespace='person' THEN tc.image_count END AS image_count
           FROM page c JOIN tags tc ON tc.id=c.id",
     );
-    let outer_sort = match filter.sort {
-        None => "c.name",
-        Some(_) => "lower(c.name)",
-    };
-    sort.order(
-        &mut builder,
-        &[outer_sort, "c.id", "COALESCE(c.site_id,0)::bigint"],
-    );
+    if sort.by_name() {
+        let outer_sort = match filter.sort {
+            None => "c.name",
+            Some(_) => "lower(c.name)",
+        };
+        sort.order(
+            &mut builder,
+            &[outer_sort, "c.id", "COALESCE(c.site_id,0)::bigint"],
+        );
+    } else {
+        sort.order(&mut builder, &["c.id", "COALESCE(c.site_id,0)::bigint"]);
+    }
     let mut items: Vec<DirectoryEntry> =
         crate::performance::fetch_all(&state.db, builder.build_query_as()).await?;
     let next = if items.len() > limit as usize {
