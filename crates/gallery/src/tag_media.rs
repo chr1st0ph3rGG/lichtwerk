@@ -327,8 +327,10 @@ mod tests {
         assert!(!valid_cover_jpeg(&[0xff, 0xd8, 0xff]));
         assert!(!valid_cover_jpeg(&[0xff, 0xd8, 0x00, 0xff, 0xd9]));
         assert!(!valid_cover_jpeg(&[0xff, 0xd8, 0xff, 0x00, 0xd9]));
-        let mut oversized = jpeg_at_limit();
-        oversized.push(0);
+        let mut oversized = vec![0u8; COVER_MAX_BYTES + 1];
+        oversized[..3].copy_from_slice(&[0xff, 0xd8, 0xff]);
+        let end = oversized.len();
+        oversized[end - 2..].copy_from_slice(&[0xff, 0xd9]);
         assert!(!valid_cover_jpeg(&oversized));
     }
 }
