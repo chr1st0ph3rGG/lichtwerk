@@ -32,10 +32,67 @@ impl FromStr for Target {
 }
 
 impl Target {
-    pub(super) fn relations(self) -> (&'static str, &'static str, &'static str) {
+    /// SQL predicate selecting catalog rows (`a`) that carry the bound tag id.
+    pub(super) fn tagged_filter(self) -> &'static str {
         match self {
-            Self::Asset => ("media", "media_id", "media_tag_assignments"),
-            Self::Album => ("tags", "owner_tag_id", "tag_assignments"),
+            Self::Asset => " AND a.id IN (SELECT media_id FROM media_tag_assignments WHERE tag_id=",
+            Self::Album => " AND a.id IN (SELECT owner_tag_id FROM tag_assignments WHERE tag_id=",
+        }
+    }
+
+    /// Locks the affected target rows in a deterministic order before a scope
+    /// check.
+    fn lock_site_sql(self) -> &'static str {
+        match self {
+            Self::Asset => "SELECT site_id FROM media WHERE id=ANY($1) ORDER BY id FOR UPDATE",
+            Self::Album => "SELECT site_id FROM tags WHERE id=ANY($1) ORDER BY id FOR UPDATE",
+        }
+    }
+
+    fn set_site_sql(self) -> &'static str {
+        match self {
+            Self::Asset => {
+                "UPDATE media SET site_id=$2,site_imported=false,site_lua_managed=false WHERE id=ANY($1) AND (site_id IS DISTINCT FROM $2 OR site_lua_managed)"
+            }
+            Self::Album => {
+                "UPDATE tags SET site_id=$2 WHERE namespace='album' AND id=ANY($1) AND site_id IS DISTINCT FROM $2"
+            }
+        }
+    }
+
+    fn clear_site_sql(self) -> &'static str {
+        match self {
+            Self::Asset => {
+                "UPDATE media SET site_id=NULL,site_imported=false,site_lua_managed=false,site_position=NULL WHERE id=ANY($1) AND site_id=$2"
+            }
+            Self::Album => {
+                "UPDATE tags SET site_id=NULL WHERE namespace='album' AND id=ANY($1) AND site_id=$2"
+            }
+        }
+    }
+
+    fn add_label_sql(self) -> &'static str {
+        match self {
+            Self::Asset => {
+                "INSERT INTO media_tags(media_id,tag_id,tag_namespace,album_site_key)
+                 SELECT $1,id,namespace,CASE WHEN namespace='album' THEN site_key END FROM tags WHERE id=$2
+                 ON CONFLICT(media_id,tag_id) DO UPDATE SET imported=false,lua_managed=false
+                 WHERE media_tags.lua_managed"
+            }
+            Self::Album => {
+                "INSERT INTO tag_links(owner_tag_id,tag_id,owner_namespace,tag_namespace)
+                 SELECT a.id,t.id,a.namespace,t.namespace FROM tags a CROSS JOIN tags t
+                 WHERE a.id=$1 AND t.id=$2 ON CONFLICT DO NOTHING"
+            }
+        }
+    }
+
+    fn remove_label_sql(self) -> &'static str {
+        match self {
+            Self::Asset => "DELETE FROM media_tags WHERE media_id=$1 AND tag_id=$2",
+            Self::Album => {
+                "DELETE FROM tag_links WHERE owner_tag_id=$1 AND tag_id=$2 AND NOT imported"
+            }
         }
     }
 }
@@ -105,35 +162,20 @@ async fn apply_site(
     site: i64,
     remove: bool,
 ) -> sqlx::Result<u64> {
-    let table = match target {
-        Target::Asset => "media",
-        Target::Album => "tags",
-    };
     if !remove {
         // Lock the affected rows in a deterministic order before checking their scope.
-        let current: Vec<Option<i64>> = sqlx::query_scalar(&format!(
-            "SELECT site_id FROM {table} WHERE id=ANY($1) ORDER BY id FOR UPDATE"
-        ))
-        .bind(ids)
-        .fetch_all(&mut *transaction)
-        .await?;
+        let current: Vec<Option<i64>> = sqlx::query_scalar(target.lock_site_sql())
+            .bind(ids)
+            .fetch_all(&mut *transaction)
+            .await?;
         if current.iter().any(|id| id.is_some_and(|id| id != site)) {
             return Err(scope_conflict());
         }
     }
-    let sql = match (target, remove) {
-        (Target::Asset, true) => {
-            "UPDATE media SET site_id=NULL,site_imported=false,site_lua_managed=false,site_position=NULL WHERE id=ANY($1) AND site_id=$2"
-        }
-        (Target::Asset, false) => {
-            "UPDATE media SET site_id=$2,site_imported=false,site_lua_managed=false WHERE id=ANY($1) AND (site_id IS DISTINCT FROM $2 OR site_lua_managed)"
-        }
-        (Target::Album, true) => {
-            "UPDATE tags SET site_id=NULL WHERE namespace='album' AND id=ANY($1) AND site_id=$2"
-        }
-        (Target::Album, false) => {
-            "UPDATE tags SET site_id=$2 WHERE namespace='album' AND id=ANY($1) AND site_id IS DISTINCT FROM $2"
-        }
+    let sql = if remove {
+        target.clear_site_sql()
+    } else {
+        target.set_site_sql()
     };
     Ok(sqlx::query(sql)
         .bind(ids)
@@ -161,16 +203,10 @@ async fn apply_label(
         apply_site(transaction, target, &[id], tag, remove).await?;
         return Ok(());
     }
-    let sql = match (target, remove) {
-        (Target::Asset, true) => "DELETE FROM media_tags WHERE media_id=$1 AND tag_id=$2",
-        (Target::Album, true) => "DELETE FROM tag_links WHERE owner_tag_id=$1 AND tag_id=$2 AND NOT imported",
-        (Target::Asset, false) => "INSERT INTO media_tags(media_id,tag_id,tag_namespace,album_site_key)
-             SELECT $1,id,namespace,CASE WHEN namespace='album' THEN site_key END FROM tags WHERE id=$2
-             ON CONFLICT(media_id,tag_id) DO UPDATE SET imported=false,lua_managed=false
-             WHERE media_tags.lua_managed",
-        (Target::Album, false) => "INSERT INTO tag_links(owner_tag_id,tag_id,owner_namespace,tag_namespace)
-             SELECT a.id,t.id,a.namespace,t.namespace FROM tags a CROSS JOIN tags t
-             WHERE a.id=$1 AND t.id=$2 ON CONFLICT DO NOTHING",
+    let sql = if remove {
+        target.remove_label_sql()
+    } else {
+        target.add_label_sql()
     };
     sqlx::query(sql)
         .bind(id)

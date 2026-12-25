@@ -1,6 +1,7 @@
 use super::{
-    DirectoryClassification, SCAN_LOCK, checked_entry, next_directory_entry, prepare_rebuild,
-    queue, read_directory, run_scan_if_active, tick,
+    DirectoryClassification, FileEntry, SCAN_LOCK, apply_lua_tags, checked_entry,
+    next_directory_entry, plugin::Tag, prepare_rebuild, queue, read_directory, run_scan_if_active,
+    tick,
 };
 use crate::{Settings, State, auth, catalog, http, tag_media};
 use anyhow::Result;
@@ -347,6 +348,78 @@ async fn manual_rebuild_requires_confirmation_and_replaces_the_catalog(db: PgPoo
     );
     assert_eq!(fs::read(source)?, original);
     assert_eq!(status["setup_complete"], true);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn rebuild_restores_catalog_views_and_foreign_keys(db: PgPool) -> Result<()> {
+    let g = Gallery::unconfigured(db).await?;
+    fs::write(g.state.settings.source.join("plain.jpg"), b"plain")?;
+    g.first_scan().await?;
+    let request = json!({"confirmed":true,"confirmation":"REBUILD"});
+    assert_eq!(g.post("/api/scan/rebuild", request).await?.status(), 200);
+    tick(&g.state).await?;
+    assert_eq!(g.get("/api/status").await?["state"], "done");
+
+    let media = g.id("plain.jpg").await?;
+    let album = catalog::create_tag(&g.state, "album", "Rebuilt album")
+        .await?
+        .id;
+    let site = catalog::create_tag(&g.state, "site", "Rebuilt site")
+        .await?
+        .id;
+    let response = g
+        .post(
+            "/api/media/labels",
+            json!({"media_ids":[media],"tag_ids":[site]}),
+        )
+        .await?;
+    let status = response.status();
+    let body = decode(response).await?;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        g.post(&format!("/api/album/{album}/label"), json!({"tag_id":site}))
+            .await?
+            .status(),
+        200
+    );
+    let media_views: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM media_tag_assignments
+         WHERE tag_id=$1 AND tag_namespace='site' AND media_id=$2",
+    )
+    .bind(site)
+    .bind(media)
+    .fetch_one(&g.state.db)
+    .await?;
+    assert_eq!(media_views, 1);
+    let album_views: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tag_assignments WHERE tag_id=$1 AND owner_tag_id=$2",
+    )
+    .bind(site)
+    .bind(album)
+    .fetch_one(&g.state.db)
+    .await?;
+    assert_eq!(album_views, 1);
+
+    // The rebuilt tables keep their foreign keys: invalid assignments fail.
+    let result = sqlx::query(
+        "INSERT INTO media_tags(media_id,tag_id,tag_namespace) VALUES($1,2147483647,'topic')",
+    )
+    .bind(media)
+    .execute(&g.state.db)
+    .await;
+    assert!(
+        matches!(result, Err(sqlx::Error::Database(ref error)) if error.is_foreign_key_violation()),
+        "{result:?}"
+    );
+    let result = sqlx::query("UPDATE media SET site_id=2147483647 WHERE id=$1")
+        .bind(media)
+        .execute(&g.state.db)
+        .await;
+    assert!(
+        matches!(result, Err(sqlx::Error::Database(ref error)) if error.is_foreign_key_violation()),
+        "{result:?}"
+    );
     Ok(())
 }
 
@@ -1408,6 +1481,60 @@ async fn lua_description_priority_is_deterministic_and_failed_scans_keep_the_pre
         .fetch_one(&g.state.db)
         .await?;
     assert_eq!(pending, 0);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn lua_tie_break_keeps_higher_priority_then_smaller_text(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let path: String = sqlx::query_scalar("SELECT path FROM media WHERE name='2.jpg'")
+        .fetch_one(&g.state.db)
+        .await?;
+    let scan: i64 = sqlx::query_scalar("INSERT INTO scans(state) VALUES('done') RETURNING id")
+        .fetch_one(&g.state.db)
+        .await?;
+    let mut connection = g.state.db.acquire().await?;
+    for (image, description, priority) in [("z.jpg", "z", 2), ("a.jpg", "a", 2), ("0.jpg", "0", 1)]
+    {
+        let tag = Tag {
+            namespace: "topic".into(),
+            name: "Tie Break".into(),
+            key: "name:tie break".into(),
+            image: Some(image.into()),
+            description: Some(description.into()),
+            plugin_priority: priority,
+        };
+        let file = FileEntry {
+            path: path.clone(),
+            name: "2.jpg".into(),
+            kind: crate::media::MediaKind::Image,
+            bytes: 10,
+            modified: 0,
+            lua_tags: Some(vec![tag]),
+            has_plugin_person: false,
+            has_plugin_album: false,
+        };
+        apply_lua_tags(&mut connection, scan, &[file]).await?;
+    }
+
+    let cover: (String, i32) = sqlx::query_as(
+        "SELECT c.path,c.plugin_priority FROM scan_lua_covers c
+         JOIN tags t ON t.id=c.tag_id
+         WHERE c.scan_id=$1 AND t.namespace='topic' AND t.name='Tie Break'",
+    )
+    .bind(scan)
+    .fetch_one(&g.state.db)
+    .await?;
+    assert_eq!(cover, ("a.jpg".into(), 2));
+    let description: (String, i32) = sqlx::query_as(
+        "SELECT d.description,d.plugin_priority FROM scan_lua_descriptions d
+         JOIN tags t ON t.id=d.tag_id
+         WHERE d.scan_id=$1 AND t.namespace='topic' AND t.name='Tie Break'",
+    )
+    .bind(scan)
+    .fetch_one(&g.state.db)
+    .await?;
+    assert_eq!(description, ("a".into(), 2));
     Ok(())
 }
 

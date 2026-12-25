@@ -346,9 +346,12 @@ async fn prepare_rebuild(connection: &mut PgConnection, scan: i64) -> sqlx::Resu
             .await?;
         }
         // LIKE copies checks, indexes, and defaults but not foreign keys.
-        // Read their definitions with an empty search_path so every reference
-        // is schema-qualified, then point references at the staging tables.
-        sqlx::query!("SET LOCAL search_path = ''")
+        // Read their definitions with public on the search path so
+        // pg_get_constraintdef emits unqualified table references, then replay
+        // them with the staging schema first on the search path: catalog
+        // tables resolve to their staging copies while outside tables such as
+        // scans stay public.
+        sqlx::query("SET LOCAL search_path = public")
             .execute(&mut *transaction)
             .await?;
         let constraints: Vec<Constraint> = sqlx::query_as!(
@@ -365,19 +368,18 @@ async fn prepare_rebuild(connection: &mut PgConnection, scan: i64) -> sqlx::Resu
         )
         .fetch_all(&mut *transaction)
         .await?;
+        sqlx::query(&format!(
+            "SET LOCAL search_path TO {}, public",
+            quote_identifier(&schema)
+        ))
+        .execute(&mut *transaction)
+        .await?;
         for constraint in constraints {
-            let mut definition = constraint.definition;
-            for cloned in CATALOG_TABLES {
-                definition = definition.replace(
-                    &format!("REFERENCES public.{cloned}"),
-                    &format!("REFERENCES {}.{cloned}", schema),
-                );
-            }
             sqlx::query(&format!(
                 "ALTER TABLE {} ADD CONSTRAINT {} {}",
                 catalog_table(&schema, &constraint.relname),
                 quote_identifier(&constraint.conname),
-                definition
+                constraint.definition
             ))
             .execute(&mut *transaction)
             .await?;
@@ -456,22 +458,9 @@ async fn publish_rebuild_catalog(
         .execute(&mut *connection)
         .await?;
     }
-    sqlx::query(
-        "CREATE VIEW public.media_tag_assignments AS
-        SELECT media_id,tag_id,tag_namespace,imported,lua_managed,position FROM public.media_tags
-        UNION ALL SELECT id,site_id,'site'::text,site_imported,site_lua_managed,site_position
-        FROM public.media WHERE site_id IS NOT NULL",
-    )
-    .execute(&mut *connection)
-    .await?;
-    sqlx::query(
-        "CREATE VIEW public.tag_assignments AS
-        SELECT owner_tag_id,tag_id,imported FROM public.tag_links
-        UNION ALL SELECT id,site_id,false FROM public.tags
-        WHERE namespace='album' AND site_id IS NOT NULL",
-    )
-    .execute(&mut *connection)
-    .await?;
+    sqlx::query("SELECT public.install_catalog_views()")
+        .execute(&mut *connection)
+        .await?;
     sqlx::query("SELECT public.install_catalog_counter_triggers()")
         .execute(&mut *connection)
         .await?;
@@ -1291,9 +1280,8 @@ async fn apply_lua_tags(
              AND t.site_id IS NOT DISTINCT FROM a.site_id
            WHERE a.image IS NOT NULL ORDER BY t.id,a.plugin_priority DESC,a.image COLLATE \"C\"
            ON CONFLICT(scan_id,tag_id) DO UPDATE SET path=excluded.path, plugin_priority=excluded.plugin_priority
-             WHERE excluded.plugin_priority>scan_lua_covers.plugin_priority OR
-               (excluded.plugin_priority=scan_lua_covers.plugin_priority AND
-                excluded.path COLLATE \"C\"<scan_lua_covers.path COLLATE \"C\")
+             WHERE scan_lua_source_wins(excluded.plugin_priority, excluded.path,
+                                        scan_lua_covers.plugin_priority, scan_lua_covers.path)
          ), descriptions AS (
            INSERT INTO scan_lua_descriptions(scan_id,tag_id,description,plugin_priority)
            SELECT DISTINCT ON (t.id) $2,t.id,a.description,a.plugin_priority FROM input a
@@ -1303,9 +1291,8 @@ async fn apply_lua_tags(
            ORDER BY t.id,a.plugin_priority DESC,a.description COLLATE \"C\"
            ON CONFLICT(scan_id,tag_id) DO UPDATE SET
              description=excluded.description, plugin_priority=excluded.plugin_priority
-             WHERE excluded.plugin_priority>scan_lua_descriptions.plugin_priority OR
-               (excluded.plugin_priority=scan_lua_descriptions.plugin_priority AND
-                excluded.description COLLATE \"C\"<scan_lua_descriptions.description COLLATE \"C\")
+             WHERE scan_lua_source_wins(excluded.plugin_priority, excluded.description,
+                                        scan_lua_descriptions.plugin_priority, scan_lua_descriptions.description)
          )
          INSERT INTO media_tags(media_id,tag_id,tag_namespace,album_site_key,imported,lua_managed)
          SELECT media_id,tag_id,namespace,album_site_key,true,true FROM desired ON CONFLICT DO NOTHING",
