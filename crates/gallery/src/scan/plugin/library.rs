@@ -222,3 +222,60 @@ fn list(root: &OwnedFd, path: &str) -> io::Result<Vec<String>> {
     names.sort_unstable();
     Ok(names)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{components, validate_file_path};
+    use std::io::ErrorKind;
+
+    #[test]
+    fn splits_relative_library_paths_into_components() {
+        assert_eq!(components(".").expect("root"), Vec::<&str>::new());
+        assert_eq!(components("").expect("root"), Vec::<&str>::new());
+        assert_eq!(
+            components("album/cover.jpg").expect("nested file"),
+            ["album", "cover.jpg"]
+        );
+    }
+
+    #[test]
+    fn rejects_paths_that_are_not_relative_to_the_library() {
+        for path in [
+            "/abs.jpg",
+            "album/../cover.jpg",
+            "album/./cover.jpg",
+            "album//cover.jpg",
+            "album/",
+        ] {
+            assert_eq!(
+                components(path).expect_err("rejected").kind(),
+                ErrorKind::InvalidInput,
+                "{path:?}"
+            );
+            assert_eq!(
+                validate_file_path(path).expect_err("rejected").kind(),
+                ErrorKind::InvalidInput,
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_relative_file_paths_and_rejects_empty_or_nul_paths() {
+        assert!(validate_file_path("cover.jpg").is_ok());
+        assert!(validate_file_path("album/cover.jpg").is_ok());
+        for path in ["", ".", "cover\0.jpg"] {
+            assert_eq!(
+                validate_file_path(path).expect_err("rejected").kind(),
+                ErrorKind::InvalidInput,
+                "{path:?}"
+            );
+        }
+        assert_eq!(
+            validate_file_path("album\0/cover.jpg")
+                .expect_err("rejected")
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+}
