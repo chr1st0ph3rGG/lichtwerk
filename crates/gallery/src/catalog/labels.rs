@@ -151,8 +151,45 @@ pub async fn labels(state: &State, target: Target, id: i64) -> sqlx::Result<Labe
     }
 }
 
-fn scope_conflict() -> sqlx::Error {
-    sqlx::Error::Protocol("catalog_scope_conflict".into())
+/// Failure of a label read or write that callers distinguish from a generic
+/// database failure.
+#[derive(Debug)]
+pub enum LabelError {
+    /// The label would cross the Site scope shared by media and albums.
+    ScopeConflict,
+    Database(sqlx::Error),
+}
+
+impl From<sqlx::Error> for LabelError {
+    fn from(error: sqlx::Error) -> Self {
+        if let sqlx::Error::Database(cause) = &error
+            && matches!(
+                cause.constraint(),
+                Some("media_tags_album_scope" | "media_tags_media_scope")
+            )
+        {
+            return Self::ScopeConflict;
+        }
+        Self::Database(error)
+    }
+}
+
+impl std::fmt::Display for LabelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ScopeConflict => f.write_str("label assignment crosses Site scope"),
+            Self::Database(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for LabelError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::ScopeConflict => None,
+            Self::Database(error) => Some(error),
+        }
+    }
 }
 
 async fn apply_site(
@@ -161,7 +198,7 @@ async fn apply_site(
     ids: &[i64],
     site: i64,
     remove: bool,
-) -> sqlx::Result<u64> {
+) -> Result<u64, LabelError> {
     if !remove {
         // Lock the affected rows in a deterministic order before checking their scope.
         let current: Vec<Option<i64>> = sqlx::query_scalar(target.lock_site_sql())
@@ -169,7 +206,7 @@ async fn apply_site(
             .fetch_all(&mut *transaction)
             .await?;
         if current.iter().any(|id| id.is_some_and(|id| id != site)) {
-            return Err(scope_conflict());
+            return Err(LabelError::ScopeConflict);
         }
     }
     let sql = if remove {
@@ -191,13 +228,13 @@ async fn apply_label(
     remove: bool,
     id: i64,
     tag: i64,
-) -> sqlx::Result<()> {
+) -> Result<(), LabelError> {
     let namespace: Option<String> = sqlx::query_scalar("SELECT namespace FROM tags WHERE id=$1")
         .bind(tag)
         .fetch_optional(&mut *transaction)
         .await?;
     let Some(namespace) = namespace else {
-        return Err(scope_conflict());
+        return Err(LabelError::ScopeConflict);
     };
     if namespace == "site" {
         apply_site(transaction, target, &[id], tag, remove).await?;
@@ -219,19 +256,24 @@ async fn apply_label(
 async fn common_site(
     transaction: &mut PgConnection,
     media_ids: &[i64],
-) -> sqlx::Result<Option<i64>> {
+) -> Result<Option<i64>, LabelError> {
     let sites: Vec<Option<i64>> =
         sqlx::query_scalar("SELECT DISTINCT site_id FROM media WHERE id=ANY($1)")
             .bind(media_ids)
             .fetch_all(transaction)
             .await?;
     if sites.len() > 1 {
-        return Err(scope_conflict());
+        return Err(LabelError::ScopeConflict);
     }
     Ok(sites.first().copied().flatten())
 }
 
-pub async fn label(state: &State, target: Target, id: i64, label: Label) -> sqlx::Result<Labels> {
+pub async fn label(
+    state: &State,
+    target: Target,
+    id: i64,
+    label: Label,
+) -> Result<Labels, LabelError> {
     let mut transaction = state.db.begin().await?;
     match target {
         Target::Asset => {
@@ -278,7 +320,7 @@ pub async fn label(state: &State, target: Target, id: i64, label: Label) -> sqlx
         crate::tag_media::promote_named_covers(&mut transaction, Some(&[id])).await?;
     }
     transaction.commit().await?;
-    labels(state, target, id).await
+    Ok(labels(state, target, id).await?)
 }
 
 pub async fn bulk_label(
@@ -287,7 +329,7 @@ pub async fn bulk_label(
     mut tag_ids: Vec<i64>,
     new_tag: Option<(&str, &str)>,
     remove: bool,
-) -> sqlx::Result<u64> {
+) -> Result<u64, LabelError> {
     let mut transaction = state.db.begin().await?;
     let media_count: i64 = sqlx::query_scalar!(
         "SELECT count(*) AS \"count!\" FROM media WHERE id=ANY($1)",
@@ -302,7 +344,7 @@ pub async fn bulk_label(
     .fetch_one(&mut *transaction)
     .await?;
     if media_count != media_ids.len() as i64 || tag_count != tag_ids.len() as i64 {
-        return Err(sqlx::Error::RowNotFound);
+        return Err(sqlx::Error::RowNotFound.into());
     }
 
     let mut site_ids: Vec<i64> =
@@ -319,7 +361,7 @@ pub async fn bulk_label(
     let mut affected = 0;
     if !remove {
         if site_ids.len() > 1 {
-            return Err(scope_conflict());
+            return Err(LabelError::ScopeConflict);
         }
         if let Some(site) = site_ids.first() {
             affected +=
@@ -366,4 +408,65 @@ pub async fn bulk_label(
     }
     transaction.commit().await?;
     Ok(affected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LabelError;
+    use sqlx::error::{DatabaseError, ErrorKind};
+    use std::borrow::Cow;
+
+    #[derive(Debug)]
+    struct ConstraintError(&'static str);
+
+    impl std::fmt::Display for ConstraintError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "constraint {}", self.0)
+        }
+    }
+
+    impl std::error::Error for ConstraintError {}
+
+    impl DatabaseError for ConstraintError {
+        fn message(&self) -> &str {
+            "scope mismatch"
+        }
+
+        fn code(&self) -> Option<Cow<'_, str>> {
+            None
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn constraint(&self) -> Option<&str> {
+            Some(self.0)
+        }
+
+        fn kind(&self) -> ErrorKind {
+            ErrorKind::ForeignKeyViolation
+        }
+    }
+
+    #[test]
+    fn media_tags_scope_constraints_convert_to_scope_conflict() {
+        for name in ["media_tags_album_scope", "media_tags_media_scope"] {
+            let error = sqlx::Error::Database(Box::new(ConstraintError(name)));
+            assert!(
+                matches!(LabelError::from(error), LabelError::ScopeConflict),
+                "{name}"
+            );
+        }
+        let error = sqlx::Error::Database(Box::new(ConstraintError("media_tags_typed_tag")));
+        assert!(matches!(LabelError::from(error), LabelError::Database(_)));
+    }
 }

@@ -23,6 +23,13 @@ lichtwerk is a self-hosted media gallery. Rust owns the API, scanner, and previe
 - Do not invent APIs, routes, schema objects, or dependencies. Verify existing modules, migrations, `Cargo.toml`, `Cargo.lock`, and `web/package.json` before using or changing them, and keep `--locked` builds intact unless a dependency update is explicitly required.
 - Avoid unnecessary `.clone()`, `.unwrap()`, and `unsafe` code. Prefer borrowing, `?` with context, or explicit fallback handling over panicking calls, and do not introduce `unsafe` without a clear, documented justification.
 
+## Keep errors typed across module boundaries
+
+- Never encode a domain failure as a string (`sqlx::Error::Protocol("…")`) or select behavior by comparing an error message. A typo bypasses the match and silently degrades the response.
+- Define a typed error enum in the module that owns the failure (`catalog::PageError`, `catalog::LabelError`) with a `Database(sqlx::Error)` pass-through variant and one variant per domain condition. Match its variants in `http.rs` and map them to status, code, and message there.
+- Translate schema details such as constraint names into the typed error in the catalog module that executes the statement, not in `http.rs`. The HTTP layer must not depend on table or constraint names.
+- Test each mapped variant at the conversion boundary and cover API write paths that can trigger it with an endpoint test.
+
 ## Write meaningful tests
 
 - Tests exist to catch regressions: each test must assert observable behavior — returned values, persisted rows, HTTP status/headers/body, files on disk, or captured events. Do not add assertion-free tests, struct-constructibility checks, tautologies on single-return functions, or assertions on generated SQL text.

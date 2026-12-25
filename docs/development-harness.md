@@ -80,6 +80,12 @@ Do not add a test whose only purpose is to execute lines. Delete struct-construc
 - Report coverage scope and method in the pull request: the exact target files, and for each whether the number comes from new behavior tests, existing tests, or code movement. State that line coverage is not branch coverage.
 - Use `cargo llvm-cov --branch` when branch assurance is the goal (the flag is marked unstable in cargo-llvm-cov). Phantom closing-brace regions from long-lived loops are a known reporting limitation, not a reason to edit formatting.
 
+## Typed errors across layers
+
+Domain failures cross module boundaries as typed values, not as strings. Encode a condition as a variant of the module's error enum (for example `catalog::LabelError`) with a `Database(sqlx::Error)` pass-through variant, and map it to status, code, and message in `http.rs`. Do not create `sqlx::Error::Protocol("…")` for a domain condition or compare an error message; a typo must not turn a 400 into a 500. Translate schema details — including foreign-key constraint names — where the statement runs in the catalog module, so the HTTP layer never depends on table or constraint names.
+
+Cover each new variant with a conversion test asserting status, code, and message, and cover API writes that can raise it with an endpoint test.
+
 ## Rust tests and coverage
 
 Run `cargo test --locked --workspace` for the database-free unit tests. To include integration tests, point `DATABASE_URL` at a disposable PostgreSQL 17 server with permission to create databases and install pg_trgm. SQLx creates an isolated database per test and applies the gallery migrations, starting with the consolidated `0001_init.sql` baseline. Use a fresh database rather than one containing the retired migration history. The integration tests use generated files in temporary directories. The preview worker tests require FFmpeg, ffprobe, and vipsthumbnail on PATH. The integration suite includes Lua scan plugin ordering, namespace-aware classification fallback, plugin-only import mode (including empty plugin results, multiple plugins, imports without configured plugins, and rebuilds), catalog rebuilds, manual assignment preservation, source outage recovery, and concrete site album isolation.
