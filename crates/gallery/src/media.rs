@@ -704,13 +704,14 @@ async fn render_video_frame_with_fallback(
     output: &Path,
     seconds: f64,
 ) -> Result<()> {
-    render_video_frame_retrying_empty(seconds, output, |seconds| {
+    render_video_frame_retrying_empty(profile.format, seconds, output, |seconds| {
         render_video_frame(input, profile, output, seconds)
     })
     .await
 }
 
 async fn render_video_frame_retrying_empty<'a, F, Fut>(
+    format: Format,
     seconds: f64,
     output: &'a Path,
     mut render: F,
@@ -720,11 +721,25 @@ where
     Fut: std::future::Future<Output = Result<()>> + 'a,
 {
     render(seconds).await?;
-    if seconds > 0.0 && !fs::metadata(output).await.is_ok_and(|file| file.len() > 0) {
+    if seconds > 0.0 && !video_frame_is_usable(format, output).await {
         // Some containers report a longer duration than the video track.
         render(0.0).await?;
     }
     Ok(())
+}
+
+async fn video_frame_is_usable(format: Format, output: &Path) -> bool {
+    fs::read(output)
+        .await
+        .is_ok_and(|bytes| valid_rendered_frame(format, &bytes))
+}
+
+fn valid_rendered_frame(format: Format, bytes: &[u8]) -> bool {
+    match format {
+        Format::Jpeg => bytes.starts_with(&[0xff, 0xd8]) && bytes.ends_with(&[0xff, 0xd9]),
+        Format::Webp => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP".as_slice()),
+        Format::Avif => bytes.get(4..12) == Some(b"ftypavif".as_slice()),
+    }
 }
 
 async fn render_video_frame(
@@ -1092,19 +1107,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retries_only_a_positive_seek_without_a_frame() -> anyhow::Result<()> {
+    async fn retries_only_a_positive_seek_without_a_usable_frame() -> anyhow::Result<()> {
+        const FRAME: &[u8] = b"RIFF\x04\x00\x00\x00WEBP";
+
         async fn render(
             output: &Path,
             seconds: f64,
             first: &[u8],
         ) -> anyhow::Result<(Vec<f64>, Vec<u8>)> {
             let calls = RefCell::new(Vec::new());
-            render_video_frame_retrying_empty(seconds, output, |seconds| {
+            render_video_frame_retrying_empty(super::Format::Webp, seconds, output, |seconds| {
                 calls.borrow_mut().push(seconds);
                 let bytes = if calls.borrow().len() == 1 {
                     first
                 } else {
-                    b"frame"
+                    FRAME
                 };
                 std::fs::write(output, bytes).expect("write frame");
                 std::future::ready(Ok::<(), anyhow::Error>(()))
@@ -1119,11 +1136,15 @@ mod tests {
 
         let (calls, bytes) = render(&output, 30.0, b"").await?;
         assert_eq!(calls, [30.0, 0.0]);
-        assert_eq!(bytes, b"frame");
+        assert_eq!(bytes, FRAME);
 
-        let (calls, bytes) = render(&output, 30.0, b"frame").await?;
+        let (calls, bytes) = render(&output, 30.0, b"\0\0\0\0\xf8\xff\xff\xff").await?;
+        assert_eq!(calls, [30.0, 0.0]);
+        assert_eq!(bytes, FRAME);
+
+        let (calls, bytes) = render(&output, 30.0, FRAME).await?;
         assert_eq!(calls, [30.0]);
-        assert_eq!(bytes, b"frame");
+        assert_eq!(bytes, FRAME);
 
         let (calls, bytes) = render(&output, 0.0, b"").await?;
         assert_eq!(calls, [0.0]);
@@ -1131,6 +1152,31 @@ mod tests {
 
         std::fs::remove_dir_all(root)?;
         Ok(())
+    }
+
+    #[test]
+    fn validates_rendered_frame_headers_by_format() {
+        use super::{Format, valid_rendered_frame};
+
+        assert!(valid_rendered_frame(
+            Format::Webp,
+            b"RIFF\x04\x00\x00\x00WEBP"
+        ));
+        assert!(!valid_rendered_frame(
+            Format::Webp,
+            b"\0\0\0\0\xf8\xff\xff\xff"
+        ));
+        assert!(!valid_rendered_frame(Format::Webp, b"RIFF\0\0\0\0"));
+        assert!(valid_rendered_frame(
+            Format::Jpeg,
+            &[0xff, 0xd8, 0xff, 0x00, 0xff, 0xd9]
+        ));
+        assert!(!valid_rendered_frame(
+            Format::Jpeg,
+            &[0xff, 0xd8, 0xff, 0x00]
+        ));
+        assert!(valid_rendered_frame(Format::Avif, b"\0\0\0\x20ftypavif"));
+        assert!(!valid_rendered_frame(Format::Avif, b"\0\0\0\x20ftypisom"));
     }
 
     #[test]
