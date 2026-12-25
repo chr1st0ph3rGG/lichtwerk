@@ -1,8 +1,8 @@
 use super::{
     Album, Cursor, DirectoryEntry, Filter, Label, Page, PageError, SiteEntry, Sort, Target,
     albums as catalog_albums, bulk_label, create_person, create_tag, delete_tag,
-    directory as catalog_directory, label, site_albums as catalog_site_albums,
-    sites as catalog_sites,
+    directory as catalog_directory, label, media as catalog_media,
+    site_albums as catalog_site_albums, sites as catalog_sites,
 };
 use crate::scan::{integration::Gallery, tick};
 use anyhow::Result;
@@ -549,43 +549,41 @@ fn page_error(error: PageError) -> anyhow::Error {
 
 async fn sites(
     state: &crate::State,
-    filter: Filter,
+    mut filter: Filter,
     cursor: Option<i64>,
 ) -> Result<Page<SiteEntry>> {
-    catalog_sites(state, filter, cursor)
-        .await
-        .map_err(page_error)
+    filter.cursor = cursor.map(Cursor::Site);
+    catalog_sites(state, filter).await.map_err(page_error)
 }
 
 async fn site_albums(
     state: &crate::State,
     site_id: i64,
-    filter: Filter,
+    mut filter: Filter,
     cursor: Option<i64>,
 ) -> Result<Page<Album>> {
-    catalog_site_albums(state, site_id, filter, cursor)
+    filter.cursor = cursor.map(Cursor::Album);
+    catalog_site_albums(state, site_id, filter)
         .await
         .map_err(page_error)
 }
 
 async fn albums(
     state: &crate::State,
-    filter: Filter,
+    mut filter: Filter,
     cursor: Option<Cursor>,
 ) -> Result<Page<Album>> {
-    catalog_albums(state, filter, cursor)
-        .await
-        .map_err(page_error)
+    filter.cursor = cursor;
+    catalog_albums(state, filter).await.map_err(page_error)
 }
 
 async fn directory(
     state: &crate::State,
-    filter: Filter,
+    mut filter: Filter,
     cursor: Option<Cursor>,
 ) -> Result<Page<DirectoryEntry>> {
-    catalog_directory(state, filter, cursor)
-        .await
-        .map_err(page_error)
+    filter.cursor = cursor;
+    catalog_directory(state, filter).await.map_err(page_error)
 }
 
 #[sqlx::test]
@@ -621,7 +619,7 @@ async fn sites_and_site_albums_paginate_across_sorts_and_cursors(db: PgPool) -> 
     assert_eq!(item_ids(&page)?, vec![site]);
     assert!(page.next.is_none());
 
-    match catalog_site_albums(&g.state, site_b + 1000, Filter::default(), None).await {
+    match catalog_site_albums(&g.state, site_b + 1000, Filter::default()).await {
         Err(PageError::Database(sqlx::Error::RowNotFound)) => {}
         other => panic!("expected missing site, got {other:?}", other = other.err()),
     }
@@ -817,6 +815,88 @@ async fn directory_paginates_album_cards_and_tags(db: PgPool) -> Result<()> {
     assert_eq!(item_ids(&page)?, vec![ada]);
     assert_eq!(serde_json::to_value(&page.items[0])?["name"], "Ada");
     assert_eq!(page.next, Some(Cursor::Tag(ada)));
+    Ok(())
+}
+
+fn assert_stale<T>(result: Result<Page<T>, PageError>, list: &str) {
+    match result {
+        Err(PageError::StaleCursor) => {}
+        Err(error) => panic!("{list}: expected stale cursor rejection, got {error:?}"),
+        Ok(_) => panic!("{list}: expected stale cursor rejection, got a page"),
+    }
+}
+
+#[sqlx::test]
+async fn catalog_lists_reject_foreign_and_vanished_cursors(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let site = create_tag(&g.state, "site", "Gallery Site").await?.id;
+    let with_cursor = |cursor: Cursor| Filter {
+        cursor: Some(cursor),
+        ..Filter::default()
+    };
+    assert_stale(
+        catalog_media(&g.state, with_cursor(Cursor::Tag(1))).await,
+        "media",
+    );
+    assert_stale(
+        catalog_albums(&g.state, with_cursor(Cursor::Media(1))).await,
+        "albums",
+    );
+    assert_stale(
+        catalog_sites(&g.state, with_cursor(Cursor::Media(1))).await,
+        "sites",
+    );
+    assert_stale(
+        catalog_site_albums(&g.state, site, with_cursor(Cursor::Media(1))).await,
+        "site albums",
+    );
+    assert_stale(
+        catalog_directory(&g.state, with_cursor(Cursor::Media(1))).await,
+        "directory",
+    );
+
+    let sorted = |sort: Sort, cursor: Cursor| Filter {
+        sort: Some(sort),
+        cursor: Some(cursor),
+        ..Filter::default()
+    };
+    for sort in [Sort::NameAsc, Sort::NameDesc] {
+        assert_stale(
+            catalog_sites(&g.state, sorted(sort, Cursor::Site(i64::MAX))).await,
+            "sites missing anchor",
+        );
+    }
+    for sort in [Sort::NameAsc, Sort::DateDesc] {
+        assert_stale(
+            catalog_site_albums(&g.state, site, sorted(sort, Cursor::Album(i64::MAX))).await,
+            "site albums missing anchor",
+        );
+    }
+    assert_stale(
+        catalog_directory(
+            &g.state,
+            Filter {
+                scope: Some("person".to_owned()),
+                ..sorted(Sort::NameAsc, Cursor::Tag(i64::MAX))
+            },
+        )
+        .await,
+        "tag directory missing anchor",
+    );
+
+    let empty = create_tag(&g.state, "album", "Empty").await?.id;
+    assert!(
+        catalog_albums(&g.state, sorted(Sort::NameAsc, Cursor::Album(empty)))
+            .await
+            .is_ok(),
+        "a name anchor only needs the album tag row"
+    );
+    for sort in [Sort::DateAsc, Sort::DateDesc] {
+        assert_stale(
+            catalog_albums(&g.state, sorted(sort, Cursor::Album(empty))).await,
+            "empty album date anchor",
+        );
+    }
     Ok(())
 }
 

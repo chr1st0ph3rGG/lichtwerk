@@ -74,52 +74,6 @@ impl Cursor {
             _ => None,
         }
     }
-
-    /// Media id for [`Self::Media`] cursors; other kinds belong to other lists.
-    pub fn media_id(self) -> Option<i64> {
-        match self {
-            Self::Media(id) => Some(id),
-            _ => None,
-        }
-    }
-
-    /// Tag id for [`Self::Tag`] cursors; other kinds belong to other lists.
-    #[allow(dead_code)]
-    pub fn tag_id(self) -> Option<i64> {
-        match self {
-            Self::Tag(id) => Some(id),
-            _ => None,
-        }
-    }
-
-    /// Tag id for [`Self::Site`] cursors; other kinds belong to other lists.
-    pub fn site_id(self) -> Option<i64> {
-        match self {
-            Self::Site(id) => Some(id),
-            _ => None,
-        }
-    }
-
-    /// Tag id for [`Self::Album`] cursor rows.
-    pub fn album_id(self) -> Option<i64> {
-        match self {
-            Self::Album(id) => Some(id),
-            _ => None,
-        }
-    }
-
-    /// Tag id for any cursor addressing an album row in a directory.
-    pub fn directory_tag_id(self) -> Option<i64> {
-        match self {
-            Self::Tag(id) | Self::Album(id) | Self::SiteAlbum(_, id) => Some(id),
-            _ => None,
-        }
-    }
-
-    /// Passes album overview cursors through and rejects other kinds.
-    pub fn into_album_page(self) -> Option<Self> {
-        matches!(self, Self::Album(_) | Self::SiteAlbum(..) | Self::Video(_)).then_some(self)
-    }
 }
 
 impl Serialize for Cursor {
@@ -169,6 +123,17 @@ impl Sort {
             separated.push(*column).push_unseparated(self.direction());
         }
     }
+}
+
+/// SQL sort key for album cards ordered by date: the newest available photo
+/// in the album. The album tag row must be aliased as `a`.
+pub(super) const ALBUM_MODIFIED_KEY: &str = "(SELECT max(m.modified_ns) FROM media_tags r JOIN media m ON m.id=r.media_id WHERE r.tag_id=a.id AND m.available AND m.kind='image')";
+
+/// Sort key for directory-style tag names. Omitting `sort` keeps the
+/// original case-sensitive binary order; an explicit name sort compares
+/// case-insensitively.
+pub(super) fn name_sort_key(explicit_sort: bool) -> &'static str {
+    if explicit_sort { "lower(name)" } else { "name" }
 }
 
 /// Failure of a paged catalog query. A cursor whose anchor row disappeared
@@ -374,20 +339,6 @@ mod tests {
         ] {
             assert_eq!(Cursor::decode(&value), None, "{value:?}");
         }
-    }
-
-    #[test]
-    fn cursor_accessors_expose_only_their_own_kind() {
-        assert_eq!(Cursor::Media(7).media_id(), Some(7));
-        assert_eq!(Cursor::Tag(7).media_id(), None);
-        assert_eq!(Cursor::Tag(7).tag_id(), Some(7));
-        assert_eq!(Cursor::Media(7).tag_id(), None);
-        assert_eq!(Cursor::Site(7).site_id(), Some(7));
-        assert_eq!(Cursor::Media(7).site_id(), None);
-        assert_eq!(Cursor::Album(7).album_id(), Some(7));
-        assert_eq!(Cursor::Video(7).album_id(), None);
-        assert_eq!(Cursor::SiteAlbum(3, 9).directory_tag_id(), Some(9));
-        assert_eq!(Cursor::Video(7).directory_tag_id(), None);
     }
 }
 
