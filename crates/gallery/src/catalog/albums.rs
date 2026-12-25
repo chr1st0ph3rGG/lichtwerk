@@ -1,6 +1,6 @@
 use super::{
-    Asset, Cursor, Filter, Page, PageError, Sort, Target, Term, add_common_filters, add_filters,
-    get_tag, push_album_cards,
+    ALBUM_MODIFIED_KEY, Asset, Cursor, Filter, Page, PageError, Sort, Target, Term,
+    add_common_filters, add_filters, get_tag, push_album_cards,
 };
 use crate::State;
 use serde::Serialize;
@@ -48,235 +48,136 @@ pub async fn album_detail(state: &State, id: i64) -> sqlx::Result<AlbumDetail> {
     .await
 }
 
-pub(super) enum AnchorKey {
-    Name(String),
-    Date(i64),
+/// Sort key expressions for the two arms of the album page. Both resolve
+/// against the row alias `a`, which is the album tag in the card arm and the
+/// media row in the video arm.
+pub(super) struct SortKeys {
+    pub(super) card: &'static str,
+    pub(super) video: &'static str,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct AnchorRow {
-    is_video: bool,
-    id: i64,
-    site_key: i64,
+pub(super) fn album_sort_keys(sort: Option<Sort>) -> SortKeys {
+    match sort {
+        Some(sort) if sort.by_name() => SortKeys {
+            card: "lower(a.name)",
+            video: "lower(a.name)",
+        },
+        Some(_) => SortKeys {
+            card: ALBUM_MODIFIED_KEY,
+            video: "a.modified_ns",
+        },
+        None => SortKeys {
+            card: "NULL::bigint",
+            video: "NULL::bigint",
+        },
+    }
 }
 
-async fn resolve_anchor(
-    state: &State,
-    sort: Sort,
+/// Adds the cursor anchor as a CTE with the same sort key columns as the page
+/// arms. Both arms compare against it inside the page statement, so a normal
+/// page needs one query; an empty page then checks that the anchor still
+/// exists to tell the end of the list from a stale cursor.
+fn push_anchor_cte(
+    builder: &mut QueryBuilder<'_, Postgres>,
+    keys: &SortKeys,
     cursor: Cursor,
-) -> Result<(AnchorKey, AnchorRow), PageError> {
-    match (sort.by_name(), cursor) {
-        (true, Cursor::Album(id)) => {
-            let key: Option<String> = sqlx::query_scalar(
-                "SELECT lower(name) FROM tags WHERE id=$1 AND namespace='album'",
-            )
-            .bind(id)
-            .fetch_optional(&state.db)
-            .await?;
-            Ok((
-                AnchorKey::Name(key.ok_or(PageError::StaleCursor)?),
-                AnchorRow {
-                    is_video: false,
-                    id,
-                    site_key: 0,
-                },
-            ))
+) -> Result<(), PageError> {
+    builder.push(", anchor AS (SELECT ");
+    match cursor {
+        Cursor::Album(id) => {
+            builder
+                .push(keys.card)
+                .push(
+                    " AS sort_key,false AS is_video,a.id,0::bigint AS site_key \
+                     FROM tags a WHERE a.id=",
+                )
+                .push_bind(id)
+                .push(" AND a.namespace='album'");
         }
-        (true, Cursor::SiteAlbum(site, id)) => {
-            let key: Option<String> = sqlx::query_scalar(
-                "SELECT lower(a.name) FROM tags a WHERE a.id=$1 AND a.namespace='album' AND a.site_id=$2",
-            )
-            .bind(id)
-            .bind(site)
-            .fetch_optional(&state.db)
-            .await?;
-            Ok((
-                AnchorKey::Name(key.ok_or(PageError::StaleCursor)?),
-                AnchorRow {
-                    is_video: false,
-                    id,
-                    site_key: site,
-                },
-            ))
+        Cursor::SiteAlbum(site, id) => {
+            builder
+                .push(keys.card)
+                .push(" AS sort_key,false AS is_video,a.id,")
+                .push_bind(site)
+                .push("::bigint AS site_key FROM tags a WHERE a.id=")
+                .push_bind(id)
+                .push(" AND a.namespace='album' AND a.site_id=")
+                .push_bind(site);
         }
-        (true, Cursor::Video(id)) => {
-            let key: Option<String> =
-                sqlx::query_scalar("SELECT lower(name) FROM media WHERE id=$1")
-                    .bind(id)
-                    .fetch_optional(&state.db)
-                    .await?;
-            Ok((
-                AnchorKey::Name(key.ok_or(PageError::StaleCursor)?),
-                AnchorRow {
-                    is_video: true,
-                    id,
-                    site_key: 0,
-                },
-            ))
+        Cursor::Video(id) => {
+            builder
+                .push(keys.video)
+                .push(
+                    " AS sort_key,true AS is_video,a.id,0::bigint AS site_key \
+                     FROM media a WHERE a.id=",
+                )
+                .push_bind(id);
         }
-        (false, Cursor::Album(id)) => {
-            let key: Option<Option<i64>> = sqlx::query_scalar(
-                "SELECT max(m.modified_ns) FROM tags a
-                 JOIN media_tags r ON r.tag_id=a.id
-                 JOIN media m ON m.id=r.media_id
-                 WHERE a.id=$1 AND a.namespace='album' AND m.available AND m.kind='image'",
-            )
-            .bind(id)
-            .fetch_optional(&state.db)
-            .await?;
-            Ok((
-                AnchorKey::Date(key.flatten().ok_or(PageError::StaleCursor)?),
-                AnchorRow {
-                    is_video: false,
-                    id,
-                    site_key: 0,
-                },
-            ))
-        }
-        (false, Cursor::SiteAlbum(site, id)) => {
-            let key: Option<Option<i64>> = sqlx::query_scalar(
-                "SELECT max(m.modified_ns) FROM tags a
-                 JOIN media_tags r ON r.tag_id=a.id
-                 JOIN media m ON m.id=r.media_id AND m.available AND m.kind='image'
-                 WHERE a.id=$1 AND a.namespace='album' AND a.site_id=$2",
-            )
-            .bind(id)
-            .bind(site)
-            .fetch_optional(&state.db)
-            .await?;
-            Ok((
-                AnchorKey::Date(key.flatten().ok_or(PageError::StaleCursor)?),
-                AnchorRow {
-                    is_video: false,
-                    id,
-                    site_key: site,
-                },
-            ))
-        }
-        (false, Cursor::Video(id)) => {
-            let key: Option<i64> = sqlx::query_scalar("SELECT modified_ns FROM media WHERE id=$1")
-                .bind(id)
-                .fetch_optional(&state.db)
-                .await?;
-            Ok((
-                AnchorKey::Date(key.ok_or(PageError::StaleCursor)?),
-                AnchorRow {
-                    is_video: true,
-                    id,
-                    site_key: 0,
-                },
-            ))
-        }
-        _ => Err(PageError::StaleCursor),
+        _ => return Err(PageError::StaleCursor),
     }
+    builder.push(")");
+    Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn push_cursor_compare<'a>(
-    builder: &mut QueryBuilder<'a, Postgres>,
-    sort: Sort,
-    key_expr: &str,
-    is_video_expr: &str,
-    id_expr: &str,
-    site_expr: &str,
-    anchor: &'a AnchorKey,
-    row: AnchorRow,
-) {
-    builder
-        .push(" AND (")
-        .push(key_expr)
-        .push(",")
-        .push(is_video_expr)
-        .push(",")
-        .push(id_expr)
-        .push(",")
-        .push(site_expr)
-        .push(") ")
-        .push(sort.after())
-        .push(" (");
-    match anchor {
-        AnchorKey::Name(value) => {
-            builder.push_bind(value.as_str());
-        }
-        AnchorKey::Date(value) => {
-            builder.push_bind(*value);
-        }
-    }
-    builder
-        .push(",")
-        .push_bind(row.is_video)
-        .push(",")
-        .push_bind(row.id)
-        .push(",")
-        .push_bind(row.site_key)
-        .push(")");
-}
-
-pub async fn albums(
+/// A name-sorted album anchor is its tag row; a date-sorted one is only valid
+/// while the album still has an available photo that provides its sort key.
+pub(super) async fn album_anchor_exists(
     state: &State,
-    filter: Filter,
-    cursor: Option<Cursor>,
-) -> Result<Page<Album>, PageError> {
-    let limit = i64::from(filter.limit.unwrap_or(72).clamp(1, 100));
-    // Album cards and standalone video cards share one cursor stream: the
-    // cursor kind says which row type the id addresses.
-    let cursor = cursor.filter(|cursor| {
-        matches!(
-            cursor,
-            Cursor::Album(_) | Cursor::SiteAlbum(..) | Cursor::Video(_)
-        )
-    });
-    let sort = filter.sort;
-    let anchor = match (sort, cursor) {
-        (Some(sort), Some(cursor)) => Some(resolve_anchor(state, sort, cursor).await?),
-        _ => None,
+    sort: Sort,
+    id: i64,
+    site: Option<i64>,
+) -> Result<bool, PageError> {
+    let sql = if sort.by_name() {
+        "SELECT EXISTS(SELECT 1 FROM tags a
+         WHERE a.id=$1 AND a.namespace='album' AND ($2::bigint IS NULL OR a.site_id=$2))"
+    } else {
+        "SELECT EXISTS(SELECT 1 FROM tags a JOIN media_tags r ON r.tag_id=a.id
+         JOIN media m ON m.id=r.media_id
+         WHERE a.id=$1 AND a.namespace='album' AND ($2::bigint IS NULL OR a.site_id=$2)
+           AND m.available AND m.kind='image')"
     };
-    let sort_key_expr = match sort {
-        Some(sort) if sort.by_name() => "lower(a.name)",
-        Some(_) => {
-            "(SELECT max(m.modified_ns) FROM media_tags r JOIN media m ON m.id=r.media_id WHERE r.tag_id=c.album_id AND m.available AND m.kind='image')"
+    let exists: bool = sqlx::query_scalar(sql)
+        .bind(id)
+        .bind(site)
+        .fetch_one(&state.db)
+        .await?;
+    Ok(exists)
+}
+
+async fn anchor_exists(state: &State, sort: Sort, cursor: Cursor) -> Result<bool, PageError> {
+    match cursor {
+        Cursor::Album(id) => album_anchor_exists(state, sort, id, None).await,
+        Cursor::SiteAlbum(site, id) => album_anchor_exists(state, sort, id, Some(site)).await,
+        Cursor::Video(id) => {
+            let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM media WHERE id=$1)")
+                .bind(id)
+                .fetch_one(&state.db)
+                .await?;
+            Ok(exists)
         }
-        None => "NULL::bigint",
-    };
-    let video_key_expr = match sort {
-        Some(sort) if sort.by_name() => "lower(a.name)",
-        Some(_) => "a.modified_ns",
-        None => "NULL::bigint",
-    };
-    let mut builder = QueryBuilder::new("WITH ");
-    push_album_cards(&mut builder, filter.person, None, true);
-    builder.push(
-        ", page AS ((
-           SELECT c.site_id,c.album_id AS id,false AS is_video,a.name,
-                  p.name AS person_name,a.source_path,
-                  COALESCE(a.description,a.lua_description) AS description,
-                  NULL::jsonb AS video,",
-    );
-    builder.push(sort_key_expr).push(
-        " AS sort_key,COALESCE(c.site_id,0)::bigint AS site_key,s.name AS site_name,
-                  a.image_count AS image_count
-           FROM cards c
-           JOIN tags a ON a.id=c.album_id AND a.namespace='album'
-           LEFT JOIN tags p ON p.id=a.source_person_id
-           LEFT JOIN tags s ON s.id=c.site_id",
-    );
-    builder.push(" WHERE true");
-    add_common_filters(&mut builder, &filter, Target::Album);
-    match (sort, cursor, anchor.as_ref()) {
-        (Some(sort), Some(_), Some((key, row))) => push_cursor_compare(
-            &mut builder,
-            sort,
-            sort_key_expr,
-            "false",
-            "c.album_id",
-            "COALESCE(c.site_id,0)::bigint",
-            key,
-            *row,
-        ),
-        (None, Some(Cursor::Album(id)), _) => {
+        _ => Ok(false),
+    }
+}
+
+fn push_card_cursor(
+    builder: &mut QueryBuilder<'_, Postgres>,
+    keys: &SortKeys,
+    sort: Option<Sort>,
+    cursor: Option<Cursor>,
+) {
+    match (sort, cursor) {
+        (Some(sort), Some(_)) => {
+            builder
+                .push(" AND (")
+                .push(keys.card)
+                .push(",false,c.album_id,COALESCE(c.site_id,0)::bigint) ")
+                .push(sort.after())
+                .push(" (SELECT sort_key,is_video,id,site_key FROM anchor)");
+        }
+        (None, Some(Cursor::Album(id))) => {
             builder.push(" AND c.album_id<").push_bind(id);
         }
-        (None, Some(Cursor::SiteAlbum(site, id)), _) => {
+        (None, Some(Cursor::SiteAlbum(site, id))) => {
             builder
                 .push(" AND (c.album_id<")
                 .push_bind(id)
@@ -286,73 +187,93 @@ pub async fn albums(
                 .push_bind(site)
                 .push("))");
         }
-        (None, Some(Cursor::Video(_)), _) => {
+        (None, Some(Cursor::Video(_))) => {
             builder.push(" AND false");
         }
         _ => {}
     }
-    if let Some(sort) = sort {
-        sort.order(&mut builder, &["sort_key", "id", "site_key"]);
-    } else {
-        builder.push(" ORDER BY c.album_id DESC,COALESCE(c.site_id,0) ASC");
-    }
-    builder.push(" LIMIT ").push_bind(limit + 1);
-    builder
-        .push(") UNION ALL (")
-        .push(
-            "SELECT NULL::bigint AS site_id,a.id,true AS is_video,a.name,
-                    NULL::text AS person_name,NULL::text AS source_path,NULL::text AS description,
-                    jsonb_build_object('id',a.id,'name',a.name,'kind',a.kind,'version',a.version,
-                                       'person_id',a.person_id,'album_id',a.album_id) AS video,",
-        )
-        .push(video_key_expr)
-        .push(
-            " AS sort_key,0::bigint AS site_key,NULL::text AS site_name,1::bigint AS image_count
-             FROM media a WHERE a.available AND a.kind='video'",
-        );
-    let video_filter = Filter {
-        cursor: None,
-        sort: filter.sort,
-        person: filter.person,
-        album: None,
-        gallery: None,
-        kind: None,
-        tags: filter.tags.clone(),
-        q: filter.q.clone(),
-        scope: None,
-        namespace: None,
-        initial: None,
-        limit: None,
-    };
-    // The video arm uses the full filter (including a person filter), while
-    // the card arm already resolved that person's logical album cards.
-    add_filters(&mut builder, &video_filter, Target::Asset);
-    match (sort, cursor, anchor.as_ref()) {
-        (Some(sort), Some(_), Some((key, row))) => push_cursor_compare(
-            &mut builder,
-            sort,
-            video_key_expr,
-            "true",
-            "a.id",
-            "0::bigint",
-            key,
-            *row,
-        ),
-        (None, Some(Cursor::Video(id)), _) => {
+}
+
+fn push_video_cursor(
+    builder: &mut QueryBuilder<'_, Postgres>,
+    keys: &SortKeys,
+    sort: Option<Sort>,
+    cursor: Option<Cursor>,
+) {
+    match (sort, cursor) {
+        (Some(sort), Some(_)) => {
+            builder
+                .push(" AND (")
+                .push(keys.video)
+                .push(",true,a.id,0::bigint) ")
+                .push(sort.after())
+                .push(" (SELECT sort_key,is_video,id,site_key FROM anchor)");
+        }
+        (None, Some(Cursor::Video(id))) => {
             builder.push(" AND a.id<").push_bind(id);
         }
         _ => {}
     }
-    if let Some(sort) = sort {
-        sort.order(&mut builder, &["sort_key", "id"]);
-    } else {
-        builder.push(" ORDER BY a.id DESC");
+}
+
+pub async fn albums(state: &State, filter: Filter) -> Result<Page<Album>, PageError> {
+    let limit = i64::from(filter.limit.unwrap_or(72).clamp(1, 100));
+    // Album cards and standalone video cards share one cursor stream: the
+    // cursor kind says which row type the id addresses.
+    let cursor = match filter.cursor {
+        Some(cursor @ (Cursor::Album(_) | Cursor::SiteAlbum(..) | Cursor::Video(_))) => {
+            Some(cursor)
+        }
+        Some(_) => return Err(PageError::StaleCursor),
+        None => None,
+    };
+    let sort = filter.sort;
+    let keys = album_sort_keys(sort);
+    let mut builder = QueryBuilder::new("WITH ");
+    push_album_cards(&mut builder, filter.person, None, true);
+    if sort.is_some()
+        && let Some(cursor) = cursor
+    {
+        push_anchor_cte(&mut builder, &keys, cursor)?;
     }
     builder
-        .push(" LIMIT ")
-        .push_bind(limit + 1)
-        .push(")) SELECT c.site_id,c.id,c.name,c.person_name,c.source_path,c.description,c.video,c.site_name,")
-        .push("CASE WHEN c.is_video THEN 1 ELSE c.image_count END AS media_count FROM page c");
+        .push(
+            r#"
+            SELECT c.site_id,c.id,c.name,c.person_name,c.source_path,c.description,c.video,
+                   c.site_name,CASE WHEN c.is_video THEN 1 ELSE c.image_count END AS media_count
+            FROM (SELECT c.site_id,c.album_id AS id,false AS is_video,a.name,
+                         p.name AS person_name,a.source_path,
+                         COALESCE(a.description,a.lua_description) AS description,NULL::jsonb AS video,"#,
+        )
+        .push(keys.card)
+        .push(
+            r#" AS sort_key,COALESCE(c.site_id,0)::bigint AS site_key,s.name AS site_name,
+                   a.image_count AS image_count
+            FROM cards c
+            JOIN tags a ON a.id=c.album_id AND a.namespace='album'
+            LEFT JOIN tags p ON p.id=a.source_person_id
+            LEFT JOIN tags s ON s.id=c.site_id WHERE true"#,
+        );
+    add_common_filters(&mut builder, &filter, Target::Album);
+    push_card_cursor(&mut builder, &keys, sort, cursor);
+    builder
+        .push(
+            r#"
+            UNION ALL SELECT NULL::bigint AS site_id,a.id,true AS is_video,a.name,
+                   NULL::text AS person_name,NULL::text AS source_path,NULL::text AS description,
+                   jsonb_build_object('id',a.id,'name',a.name,'kind',a.kind,'version',a.version,
+                                      'person_id',a.person_id,'album_id',a.album_id) AS video,"#,
+        )
+        .push(keys.video)
+        .push(
+            r#" AS sort_key,0::bigint AS site_key,NULL::text AS site_name,1::bigint AS image_count
+            FROM media a WHERE a.available AND a.kind='video'"#,
+        );
+    // The video arm uses the full filter (including a person filter), while
+    // the card arm already resolved that person's logical album cards.
+    add_filters(&mut builder, &filter, Target::Asset);
+    push_video_cursor(&mut builder, &keys, sort, cursor);
+    builder.push(") c ");
     if let Some(sort) = sort {
         sort.order(
             &mut builder,
@@ -364,6 +285,12 @@ pub async fn albums(
     builder.push(" LIMIT ").push_bind(limit + 1);
     let mut items: Vec<Album> =
         crate::performance::fetch_all(&state.db, builder.build_query_as()).await?;
+    if items.is_empty()
+        && let (Some(sort), Some(cursor)) = (sort, cursor)
+        && !anchor_exists(state, sort, cursor).await?
+    {
+        return Err(PageError::StaleCursor);
+    }
     let next = if items.len() > limit as usize {
         items.pop();
         items.last().map(|item| {
@@ -426,55 +353,4 @@ pub async fn album_tags(state: &State, id: i64) -> sqlx::Result<Vec<AlbumTagGrou
         namespace => (2, namespace.to_owned()),
     });
     Ok(groups)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Cursor, PageError, Sort, resolve_anchor};
-    use crate::{Settings, State};
-    use std::{path::PathBuf, sync::Arc, time::Duration};
-
-    fn test_state() -> State {
-        let db = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://gallery@127.0.0.1/gallery")
-            .expect("database URL");
-        State {
-            db,
-            settings: Arc::new(Settings {
-                source: PathBuf::from("/tmp/source"),
-                mountinfo: None,
-                cache: PathBuf::from("/tmp/cache"),
-                cache_bytes: 0,
-                web: PathBuf::from("/tmp/web"),
-                password: None,
-                secure_cookie: false,
-                scan_interval: Duration::ZERO,
-                tag_script: None,
-                scan_plugins_config: None,
-                scan_plugins_only: false,
-                scan_excludes: Vec::new(),
-                trusted_proxies: Vec::new(),
-                preview_overrides: Default::default(),
-                workers: 1,
-            }),
-            mounts: Default::default(),
-            login: Default::default(),
-        }
-    }
-
-    #[tokio::test]
-    async fn resolve_anchor_rejects_cursors_outside_the_album_overview() {
-        let state = test_state();
-        for sort in [Sort::NameAsc, Sort::NameDesc, Sort::DateAsc, Sort::DateDesc] {
-            for cursor in [Cursor::Media(1), Cursor::Tag(1), Cursor::Site(1)] {
-                assert!(
-                    matches!(
-                        resolve_anchor(&state, sort, cursor).await,
-                        Err(PageError::StaleCursor)
-                    ),
-                    "album cursors cannot address media, tags, or sites"
-                );
-            }
-        }
-    }
 }

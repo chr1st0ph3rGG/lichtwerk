@@ -1,4 +1,4 @@
-use super::{Cursor, Filter, Page, PageError, Sort, pattern, push_album_cards};
+use super::{Cursor, Filter, Page, PageError, Sort, name_sort_key, pattern, push_album_cards};
 use crate::State;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, QueryBuilder};
@@ -33,26 +33,62 @@ pub struct Options {
     tags: Vec<Term>,
 }
 
-pub async fn directory(
-    state: &State,
-    filter: Filter,
-    cursor: Option<Cursor>,
-) -> Result<Page<DirectoryEntry>, PageError> {
-    let limit = filter.limit.unwrap_or(72).clamp(1, 100);
-    let sort = filter.sort.unwrap_or(Sort::NameAsc);
+pub async fn directory(state: &State, filter: Filter) -> Result<Page<DirectoryEntry>, PageError> {
+    let cursor = match filter.cursor {
+        Some(cursor @ (Cursor::Tag(_) | Cursor::Album(_) | Cursor::SiteAlbum(..))) => Some(cursor),
+        Some(_) => return Err(PageError::StaleCursor),
+        None => None,
+    };
     let album_scope = matches!(filter.scope.as_deref(), None | Some("") | Some("album"))
         && matches!(filter.namespace.as_deref(), None | Some("album"));
-    if !album_scope {
-        return directory_tags(state, filter, cursor, limit, sort).await;
+    if album_scope {
+        directory_albums(state, &filter, cursor).await
+    } else {
+        directory_tags(state, &filter, cursor).await
     }
-    let sort_expr = match filter.sort {
-        None => "e.name",
-        Some(_) => "lower(e.name)",
-    };
-    let lookup_expr = match filter.sort {
-        None => "name",
-        Some(_) => "lower(name)",
-    };
+}
+
+/// Splits a directory cursor into its tag id and the Site tie-breaker used by
+/// the album card ordering.
+fn directory_cursor(cursor: Option<Cursor>) -> (Option<i64>, i64) {
+    match cursor {
+        Some(Cursor::Tag(id) | Cursor::Album(id)) => (Some(id), 0),
+        Some(Cursor::SiteAlbum(site, id)) => (Some(id), site),
+        _ => (None, 0),
+    }
+}
+
+/// Confirms that an empty name-sorted page ended because there are no more
+/// rows, not because the cursor's tag row disappeared.
+async fn ensure_tag_cursor(
+    state: &State,
+    cursor_id: Option<i64>,
+    sort: Sort,
+    empty: bool,
+) -> Result<(), PageError> {
+    if empty
+        && sort.by_name()
+        && let Some(id) = cursor_id
+    {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tags WHERE id=$1)")
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
+        if !exists {
+            return Err(PageError::StaleCursor);
+        }
+    }
+    Ok(())
+}
+
+async fn directory_albums(
+    state: &State,
+    filter: &Filter,
+    cursor: Option<Cursor>,
+) -> Result<Page<DirectoryEntry>, PageError> {
+    let limit = i64::from(filter.limit.unwrap_or(72).clamp(1, 100));
+    let sort = filter.sort.unwrap_or(Sort::NameAsc);
+    let name_key = name_sort_key(filter.sort.is_some());
     let mut builder = QueryBuilder::new("WITH ");
     push_album_cards(&mut builder, None, None, true);
     let include_tags =
@@ -76,9 +112,12 @@ pub async fn directory(
          LEFT JOIN tags s ON s.id=c.site_id
        ), page AS (
          SELECT e.id,e.site_id,e.site_name,e.name,e.namespace,e.description,e.source_path,
-                e.manual_order,e.is_album
-         FROM entries e WHERE true",
+                e.manual_order,e.is_album",
     );
+    if sort.by_name() {
+        builder.push(",").push(name_key).push(" AS sort_key");
+    }
+    builder.push(" FROM entries e WHERE true");
     if let Some(query) = filter.q.as_deref().filter(|query| !query.trim().is_empty()) {
         let needle = pattern(query);
         builder
@@ -88,30 +127,20 @@ pub async fn directory(
             .push_bind(needle)
             .push(")");
     }
-    let cursor_id = cursor.and_then(Cursor::directory_tag_id);
-    let cursor_site = match cursor {
-        Some(Cursor::SiteAlbum(site, _)) => site,
-        _ => 0,
-    };
+    let (cursor_id, cursor_site) = directory_cursor(cursor);
     if let Some(id) = cursor_id {
         if sort.by_name() {
-            let key: Option<String> =
-                sqlx::query_scalar(&format!("SELECT {lookup_expr} FROM tags WHERE id=$1"))
-                    .bind(id)
-                    .fetch_optional(&state.db)
-                    .await?;
-            let key = key.ok_or(PageError::StaleCursor)?;
             builder
                 .push(" AND (")
-                .push(sort_expr)
+                .push(name_key)
                 .push(",e.id,COALESCE(e.site_id,0)::bigint) ")
                 .push(sort.after())
-                .push(" (")
-                .push_bind(key)
-                .push(",")
-                .push_bind(id)
-                .push(",")
+                .push(" (SELECT ")
+                .push(name_key)
+                .push(",id,")
                 .push_bind(cursor_site)
+                .push("::bigint FROM tags WHERE id=")
+                .push_bind(id)
                 .push(")");
         } else {
             builder
@@ -127,38 +156,31 @@ pub async fn directory(
     if sort.by_name() {
         sort.order(
             &mut builder,
-            &[sort_expr, "e.id", "COALESCE(e.site_id,0)::bigint"],
+            &[name_key, "e.id", "COALESCE(e.site_id,0)::bigint"],
         );
     } else {
         sort.order(&mut builder, &["e.id", "COALESCE(e.site_id,0)::bigint"]);
     }
-    builder
-        .push(" LIMIT ")
-        .push_bind(i64::from(limit + 1))
-        .push(")");
-    builder.push(
-        " SELECT c.id,c.site_id,c.site_name,c.name,c.namespace,c.description,c.source_path,
-                 c.manual_order,
-                 CASE WHEN c.is_album THEN tc.image_count END AS media_count,
-                 CASE WHEN c.namespace='person' THEN tc.album_count END AS album_count,
-                 CASE WHEN c.namespace='person' THEN tc.video_count END AS video_count,
-                 CASE WHEN c.namespace='person' THEN tc.image_count END AS image_count
-          FROM page c JOIN tags tc ON tc.id=c.id",
+    builder.push(" LIMIT ").push_bind(limit + 1).push(
+        ") SELECT c.id,c.site_id,c.site_name,c.name,c.namespace,c.description,c.source_path,
+                     c.manual_order,
+                     CASE WHEN c.is_album THEN tc.image_count END AS media_count,
+                     CASE WHEN c.namespace='person' THEN tc.album_count END AS album_count,
+                     CASE WHEN c.namespace='person' THEN tc.video_count END AS video_count,
+                     CASE WHEN c.namespace='person' THEN tc.image_count END AS image_count
+              FROM page c JOIN tags tc ON tc.id=c.id",
     );
     if sort.by_name() {
-        let outer_sort = match filter.sort {
-            None => "c.name",
-            Some(_) => "lower(c.name)",
-        };
         sort.order(
             &mut builder,
-            &[outer_sort, "c.id", "COALESCE(c.site_id,0)::bigint"],
+            &["c.sort_key", "c.id", "COALESCE(c.site_id,0)::bigint"],
         );
     } else {
         sort.order(&mut builder, &["c.id", "COALESCE(c.site_id,0)::bigint"]);
     }
     let mut items: Vec<DirectoryEntry> =
         crate::performance::fetch_all(&state.db, builder.build_query_as()).await?;
+    ensure_tag_cursor(state, cursor_id, sort, items.is_empty()).await?;
     let next = if items.len() > limit as usize {
         items.pop();
         items.last().map(|item| {
@@ -180,15 +202,21 @@ pub async fn directory(
 
 async fn directory_tags(
     state: &State,
-    filter: Filter,
+    filter: &Filter,
     cursor: Option<Cursor>,
-    limit: u32,
-    sort: Sort,
 ) -> Result<Page<DirectoryEntry>, PageError> {
+    let limit = i64::from(filter.limit.unwrap_or(72).clamp(1, 100));
+    let sort = filter.sort.unwrap_or(Sort::NameAsc);
+    let name_key = name_sort_key(filter.sort.is_some());
     let mut builder = QueryBuilder::new(
         "WITH page AS (
-           SELECT id,name,namespace,COALESCE(description,lua_description) AS description,source_path,manual_order FROM tags WHERE true",
+           SELECT id,name,namespace,COALESCE(description,lua_description) AS description,
+                  source_path,manual_order",
     );
+    if sort.by_name() {
+        builder.push(",").push(name_key).push(" AS sort_key");
+    }
+    builder.push(" FROM tags WHERE true");
     match filter.scope.as_deref() {
         Some("person") => builder.push(" AND namespace='person'"),
         Some("album") => builder.push(" AND false"),
@@ -222,29 +250,17 @@ async fn directory_tags(
             .push_bind(needle)
             .push(")");
     }
-    let name_order = match filter.sort {
-        None => "name",
-        Some(_) => "lower(name)",
-    };
-    let cursor_id = cursor.and_then(Cursor::directory_tag_id);
+    let (cursor_id, _) = directory_cursor(cursor);
     if let Some(id) = cursor_id {
         if sort.by_name() {
-            let mut lookup = QueryBuilder::new("SELECT ");
-            lookup.push(name_order).push(" FROM tags WHERE id=");
-            lookup.push_bind(id);
-            let key: Option<String> = lookup
-                .build_query_scalar()
-                .fetch_optional(&state.db)
-                .await?;
-            let key = key.ok_or(PageError::StaleCursor)?;
             builder
                 .push(" AND (")
-                .push(name_order)
+                .push(name_key)
                 .push(",id) ")
                 .push(sort.after())
-                .push(" (")
-                .push_bind(key)
-                .push(",")
+                .push(" (SELECT ")
+                .push(name_key)
+                .push(",id FROM tags WHERE id=")
                 .push_bind(id)
                 .push(")");
         } else {
@@ -256,34 +272,26 @@ async fn directory_tags(
         }
     }
     if sort.by_name() {
-        sort.order(&mut builder, &[name_order, "id"]);
+        sort.order(&mut builder, &[name_key, "id"]);
     } else {
         sort.order(&mut builder, &["id"]);
     }
-    builder
-        .push(" LIMIT ")
-        .push_bind(i64::from(limit + 1))
-        .push(")");
-    builder.push(
-        " SELECT c.id,NULL::bigint AS site_id,NULL::text AS site_name,c.name,c.namespace,
-                 c.description,c.source_path,c.manual_order,NULL::bigint AS media_count,
-                 CASE WHEN c.namespace='person' THEN t.album_count END AS album_count,
-                 CASE WHEN c.namespace='person' THEN t.video_count END AS video_count,
-                 CASE WHEN c.namespace='person' THEN t.image_count END AS image_count
-          FROM page c JOIN tags t ON t.id=c.id",
+    builder.push(" LIMIT ").push_bind(limit + 1).push(
+        ") SELECT c.id,NULL::bigint AS site_id,NULL::text AS site_name,c.name,c.namespace,
+                     c.description,c.source_path,c.manual_order,NULL::bigint AS media_count,
+                     CASE WHEN c.namespace='person' THEN t.album_count END AS album_count,
+                     CASE WHEN c.namespace='person' THEN t.video_count END AS video_count,
+                     CASE WHEN c.namespace='person' THEN t.image_count END AS image_count
+              FROM page c JOIN tags t ON t.id=c.id",
     );
     if sort.by_name() {
-        let name_order = if filter.sort.is_none() {
-            "c.name"
-        } else {
-            "lower(c.name)"
-        };
-        sort.order(&mut builder, &[name_order, "c.id"]);
+        sort.order(&mut builder, &["c.sort_key", "c.id"]);
     } else {
         sort.order(&mut builder, &["c.id"]);
     }
     let mut items: Vec<DirectoryEntry> =
         crate::performance::fetch_all(&state.db, builder.build_query_as()).await?;
+    ensure_tag_cursor(state, cursor_id, sort, items.is_empty()).await?;
     let next = if items.len() > limit as usize {
         items.pop();
         items.last().map(|item| Cursor::Tag(item.tag.id))

@@ -126,18 +126,6 @@ fn invalid_crop() -> Error {
     Error(StatusCode::BAD_REQUEST, "invalid_cover", "Invalid crop")
 }
 
-/// Narrows the query cursor to the id its list accepts. A cursor issued by
-/// another list is a client error rather than an empty page.
-fn narrow<T>(
-    cursor: Option<catalog::Cursor>,
-    id: impl Fn(catalog::Cursor) -> Option<T>,
-) -> Api<Option<T>> {
-    match cursor {
-        Some(cursor) => id(cursor).ok_or_else(bad_cursor).map(Some),
-        None => Ok(None),
-    }
-}
-
 pub(crate) fn router(state: State) -> Router {
     let protected = Router::new()
         .route("/session", get(auth::session))
@@ -300,16 +288,14 @@ async fn list_media(
     AppState(state): AppState<State>,
     Query(filter): Query<catalog::Filter>,
 ) -> Api<Json<catalog::Page<catalog::Asset>>> {
-    let cursor = narrow(filter.cursor, catalog::Cursor::media_id)?;
-    Ok(Json(catalog::media(&state, filter, cursor).await?))
+    Ok(Json(catalog::media(&state, filter).await?))
 }
 
 async fn list_albums(
     AppState(state): AppState<State>,
     Query(filter): Query<catalog::Filter>,
 ) -> Api<Json<catalog::Page<catalog::Album>>> {
-    let cursor = narrow(filter.cursor, catalog::Cursor::into_album_page)?;
-    Ok(Json(catalog::albums(&state, filter, cursor).await?))
+    Ok(Json(catalog::albums(&state, filter).await?))
 }
 
 async fn album_detail(
@@ -323,8 +309,7 @@ async fn list_sites(
     AppState(state): AppState<State>,
     Query(filter): Query<catalog::Filter>,
 ) -> Api<Json<catalog::Page<catalog::SiteEntry>>> {
-    let cursor = narrow(filter.cursor, catalog::Cursor::site_id)?;
-    Ok(Json(catalog::sites(&state, filter, cursor).await?))
+    Ok(Json(catalog::sites(&state, filter).await?))
 }
 
 async fn site_detail(
@@ -339,26 +324,14 @@ async fn list_site_albums(
     Path(id): Path<i64>,
     Query(filter): Query<catalog::Filter>,
 ) -> Api<Json<catalog::Page<catalog::Album>>> {
-    let cursor = narrow(filter.cursor, catalog::Cursor::album_id)?;
-    Ok(Json(
-        catalog::site_albums(&state, id, filter, cursor).await?,
-    ))
+    Ok(Json(catalog::site_albums(&state, id, filter).await?))
 }
 
 async fn list_tags(
     AppState(state): AppState<State>,
     Query(filter): Query<catalog::Filter>,
 ) -> Api<Json<catalog::Page<catalog::DirectoryEntry>>> {
-    let cursor = match filter.cursor {
-        Some(
-            cursor @ (catalog::Cursor::Tag(_)
-            | catalog::Cursor::Album(_)
-            | catalog::Cursor::SiteAlbum(..)),
-        ) => Some(cursor),
-        Some(_) => return Err(bad_cursor()),
-        None => None,
-    };
-    Ok(Json(catalog::directory(&state, filter, cursor).await?))
+    Ok(Json(catalog::directory(&state, filter).await?))
 }
 
 async fn album_tags(
