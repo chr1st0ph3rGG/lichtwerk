@@ -383,11 +383,17 @@ mod tests {
         let flight = state.mounts.mounts.flight.lock().await;
         let expected = Mounts::from([(String::new(), "identity".to_owned())]);
         let stored = expected.clone();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn({
             let state = state.clone();
-            async move { cached_discover_mounts(&state).await }
+            async move {
+                let _ = started_tx.send(());
+                cached_discover_mounts(&state).await
+            }
         });
-        tokio::task::yield_now().await;
+        // On the current-thread test runtime the child runs past its first
+        // cache check and waits on the flight lock before this task resumes.
+        started_rx.await.expect("child started");
         state.mounts.mounts.store(Ok(stored));
         drop(flight);
         assert_eq!(task.await??, expected);
@@ -406,14 +412,21 @@ mod tests {
             .or_default()
             .clone();
         let flight = slot.flight.lock().await;
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn({
             let state = state.clone();
-            async move { check_media_source(&state, "file.jpg").await }
+            async move {
+                let _ = started_tx.send(());
+                check_media_source(&state, "file.jpg").await
+            }
         });
-        tokio::task::yield_now().await;
-        slot.store(Ok(()));
+        started_rx.await.expect("child started");
+        slot.store(Err("cached media outage".into()));
         drop(flight);
-        task.await??;
+        let error = task
+            .await?
+            .expect_err("stored probe failure must be reused");
+        assert_eq!(error.to_string(), "cached media outage");
         Ok(())
     }
 }

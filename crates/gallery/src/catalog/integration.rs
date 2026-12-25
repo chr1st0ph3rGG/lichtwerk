@@ -868,6 +868,11 @@ async fn labels_cover_scope_conflicts_site_creation_and_self_albums(db: PgPool) 
     assert_scope_conflict(mixed);
 
     let album = g.album().await?;
+    let before_links: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tag_links WHERE owner_tag_id=$1")
+            .bind(album)
+            .fetch_one(&g.state.db)
+            .await?;
     label(
         &g.state,
         Target::Album,
@@ -880,5 +885,17 @@ async fn labels_cover_scope_conflicts_site_creation_and_self_albums(db: PgPool) 
         },
     )
     .await?;
+    let after_links: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tag_links WHERE owner_tag_id=$1")
+            .bind(album)
+            .fetch_one(&g.state.db)
+            .await?;
+    assert_eq!(after_links, before_links);
+    let self_links: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tag_links WHERE owner_tag_id=$1 AND tag_id=$1")
+            .bind(album)
+            .fetch_one(&g.state.db)
+            .await?;
+    assert_eq!(self_links, 0);
     Ok(())
 }

@@ -22,6 +22,7 @@ use tokio::{
 use uuid::Uuid;
 
 const BACKFILL_BATCH: i64 = 256;
+const EVICT_LOCK: i64 = 709_470_042;
 const LARGE_WARM_BATCH: i64 = 256;
 const WARM_PRIORITY: i16 = 5;
 
@@ -703,12 +704,42 @@ async fn render_video_frame_with_fallback(
     output: &Path,
     seconds: f64,
 ) -> Result<()> {
-    render_video_frame(input, profile, output, seconds).await?;
-    if seconds > 0.0 && !fs::metadata(output).await.is_ok_and(|file| file.len() > 0) {
+    render_video_frame_retrying_empty(profile.format, seconds, output, |seconds| {
+        render_video_frame(input, profile, output, seconds)
+    })
+    .await
+}
+
+async fn render_video_frame_retrying_empty<'a, F, Fut>(
+    format: Format,
+    seconds: f64,
+    output: &'a Path,
+    mut render: F,
+) -> Result<()>
+where
+    F: FnMut(f64) -> Fut,
+    Fut: std::future::Future<Output = Result<()>> + 'a,
+{
+    render(seconds).await?;
+    if seconds > 0.0 && !video_frame_is_usable(format, output).await {
         // Some containers report a longer duration than the video track.
-        render_video_frame(input, profile, output, 0.0).await?;
+        render(0.0).await?;
     }
     Ok(())
+}
+
+async fn video_frame_is_usable(format: Format, output: &Path) -> bool {
+    fs::read(output)
+        .await
+        .is_ok_and(|bytes| valid_rendered_frame(format, &bytes))
+}
+
+fn valid_rendered_frame(format: Format, bytes: &[u8]) -> bool {
+    match format {
+        Format::Jpeg => bytes.starts_with(&[0xff, 0xd8]) && bytes.ends_with(&[0xff, 0xd9]),
+        Format::Webp => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP".as_slice()),
+        Format::Avif => bytes.get(4..12) == Some(b"ftypavif".as_slice()),
+    }
 }
 
 async fn render_video_frame(
@@ -934,10 +965,10 @@ async fn remove_retired_previews(state: &State) -> Result<()> {
 
 async fn evict(state: &State) -> Result<()> {
     let mut transaction = state.db.begin().await?;
-    let locked: bool =
-        sqlx::query_scalar!("SELECT pg_try_advisory_xact_lock(709470042) AS \"locked!\"")
-            .fetch_one(&mut *transaction)
-            .await?;
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+        .bind(EVICT_LOCK)
+        .fetch_one(&mut *transaction)
+        .await?;
     if !locked {
         return Ok(());
     }
@@ -988,9 +1019,17 @@ async fn evict(state: &State) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cached_path, run, supervise, video_duration, video_sample_times};
+    use super::{
+        cached_path, render_video_frame_retrying_empty, run, supervise, video_duration,
+        video_sample_times,
+    };
     use crate::{Settings, State};
-    use std::{path::PathBuf, sync::Arc, time::Duration};
+    use std::{
+        cell::RefCell,
+        path::{Path, PathBuf},
+        sync::Arc,
+        time::Duration,
+    };
 
     pub(super) fn test_state(cache: PathBuf) -> State {
         let db = sqlx::postgres::PgPoolOptions::new()
@@ -1065,6 +1104,79 @@ mod tests {
         );
         std::fs::remove_dir_all(root)?;
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn retries_only_a_positive_seek_without_a_usable_frame() -> anyhow::Result<()> {
+        const FRAME: &[u8] = b"RIFF\x04\x00\x00\x00WEBP";
+
+        async fn render(
+            output: &Path,
+            seconds: f64,
+            first: &[u8],
+        ) -> anyhow::Result<(Vec<f64>, Vec<u8>)> {
+            let calls = RefCell::new(Vec::new());
+            render_video_frame_retrying_empty(super::Format::Webp, seconds, output, |seconds| {
+                calls.borrow_mut().push(seconds);
+                let bytes = if calls.borrow().len() == 1 {
+                    first
+                } else {
+                    FRAME
+                };
+                std::fs::write(output, bytes).expect("write frame");
+                std::future::ready(Ok::<(), anyhow::Error>(()))
+            })
+            .await?;
+            Ok((calls.into_inner(), std::fs::read(output)?))
+        }
+
+        let root = std::env::temp_dir().join(format!("lichtwerk-frame-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        let output = root.join("frame.webp");
+
+        let (calls, bytes) = render(&output, 30.0, b"").await?;
+        assert_eq!(calls, [30.0, 0.0]);
+        assert_eq!(bytes, FRAME);
+
+        let (calls, bytes) = render(&output, 30.0, b"\0\0\0\0\xf8\xff\xff\xff").await?;
+        assert_eq!(calls, [30.0, 0.0]);
+        assert_eq!(bytes, FRAME);
+
+        let (calls, bytes) = render(&output, 30.0, FRAME).await?;
+        assert_eq!(calls, [30.0]);
+        assert_eq!(bytes, FRAME);
+
+        let (calls, bytes) = render(&output, 0.0, b"").await?;
+        assert_eq!(calls, [0.0]);
+        assert!(bytes.is_empty());
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn validates_rendered_frame_headers_by_format() {
+        use super::{Format, valid_rendered_frame};
+
+        assert!(valid_rendered_frame(
+            Format::Webp,
+            b"RIFF\x04\x00\x00\x00WEBP"
+        ));
+        assert!(!valid_rendered_frame(
+            Format::Webp,
+            b"\0\0\0\0\xf8\xff\xff\xff"
+        ));
+        assert!(!valid_rendered_frame(Format::Webp, b"RIFF\0\0\0\0"));
+        assert!(valid_rendered_frame(
+            Format::Jpeg,
+            &[0xff, 0xd8, 0xff, 0x00, 0xff, 0xd9]
+        ));
+        assert!(!valid_rendered_frame(
+            Format::Jpeg,
+            &[0xff, 0xd8, 0xff, 0x00]
+        ));
+        assert!(valid_rendered_frame(Format::Avif, b"\0\0\0\x20ftypavif"));
+        assert!(!valid_rendered_frame(Format::Avif, b"\0\0\0\x20ftypisom"));
     }
 
     #[test]

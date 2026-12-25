@@ -166,8 +166,7 @@ impl TagScript {
         let lua = Lua::new_with(
             StdLib::STRING | StdLib::TABLE | StdLib::MATH | StdLib::UTF8,
             LuaOptions::default(),
-        );
-        let lua = lua?;
+        )?;
         lua.set_memory_limit(8 * 1024 * 1024)?;
         for name in [
             "dofile",
@@ -232,19 +231,21 @@ impl TagScript {
         media.set("name", name)?;
         media.set("kind", kind.as_str())?;
         let mut seen = HashSet::new();
-        let known = self.lua.create_sequence_from(
-            previous
-                .iter()
-                .filter(|tag| seen.insert((tag.namespace.as_str(), tag.key.as_str())))
-                .map(|tag| {
-                    if tag.namespace.is_empty() {
-                        tag.name.clone()
-                    } else {
-                        format!("{}::{}", tag.namespace, tag.name)
-                    }
-                }),
-        );
-        media.set("tags", known?)?;
+        media.set(
+            "tags",
+            self.lua.create_sequence_from(
+                previous
+                    .iter()
+                    .filter(|tag| seen.insert((tag.namespace.as_str(), tag.key.as_str())))
+                    .map(|tag| {
+                        if tag.namespace.is_empty() {
+                            tag.name.clone()
+                        } else {
+                            format!("{}::{}", tag.namespace, tag.name)
+                        }
+                    }),
+            )?,
+        )?;
         self.library.reset_budget();
         Self::limit_instructions(&self.lua)?;
         let values = self

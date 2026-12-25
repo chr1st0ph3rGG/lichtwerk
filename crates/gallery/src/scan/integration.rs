@@ -2897,13 +2897,46 @@ end}
     Ok(())
 }
 
+#[derive(Clone, Default)]
+struct CapturedLogs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl CapturedLogs {
+    fn contents(&self) -> String {
+        String::from_utf8(self.0.lock().expect("captured logs").clone()).expect("utf-8 logs")
+    }
+}
+
+impl std::io::Write for CapturedLogs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .expect("captured logs")
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 #[sqlx::test]
-async fn indexer_logs_tick_errors_and_exits_only_when_cancelled(db: PgPool) -> Result<()> {
+async fn indexer_logs_tick_failures_and_keeps_running(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     g.state.db.close().await;
+    let logs = CapturedLogs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
     let result =
         tokio::time::timeout(Duration::from_millis(100), super::run(g.state.clone())).await;
     assert!(result.is_err(), "indexer loop should outlive a failed tick");
+    let output = logs.contents();
+    assert!(output.contains("ERROR"), "{output}");
+    assert!(output.contains("Indexer"), "{output}");
     Ok(())
 }
 
@@ -2935,17 +2968,24 @@ async fn elapsed_interval_queues_and_runs_a_new_scan(db: PgPool) -> Result<()> {
     Arc::get_mut(&mut g.state.settings)
         .expect("fixture owns settings")
         .scan_interval = Duration::from_secs(1);
-    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM scans")
+    let before: (i64, i64) = sqlx::query_as("SELECT count(*), COALESCE(max(id),0) FROM scans")
         .fetch_one(&g.state.db)
         .await?;
     sqlx::query("UPDATE scans SET finished_at=now()-interval '10 seconds'")
         .execute(&g.state.db)
         .await?;
     tick(&g.state).await?;
-    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM scans")
+    let (id, state, files): (i64, String, i64) =
+        sqlx::query_as("SELECT id,state,files FROM scans ORDER BY id DESC LIMIT 1")
+            .fetch_one(&g.state.db)
+            .await?;
+    let after: (i64, i64) = sqlx::query_as("SELECT count(*), COALESCE(max(id),0) FROM scans")
         .fetch_one(&g.state.db)
         .await?;
-    assert_eq!(after, before + 1);
+    assert_eq!(after, (before.0 + 1, id));
+    assert!(id > before.1);
+    assert_eq!(state, "done");
+    assert!(files > 0);
     Ok(())
 }
 
@@ -2978,9 +3018,25 @@ async fn unreadable_entry_helpers_record_skips(db: PgPool) -> Result<()> {
             .bind(scan)
             .fetch_all(&g.state.db)
             .await?;
-    assert!(skipped.contains(&"helper-dir".to_owned()));
-    assert!(skipped.contains(&"helper-dir/a.jpg".to_owned()));
+    assert_eq!(skipped, ["helper-dir", "helper-dir/a.jpg"]);
     Ok(())
+}
+
+async fn schema_has_relation(
+    connection: &mut sqlx::PgConnection,
+    schema: &str,
+    name: &str,
+) -> sqlx::Result<bool> {
+    let oid: Option<i64> = sqlx::query_scalar(
+        "SELECT c.oid::bigint FROM pg_class c
+         JOIN pg_namespace n ON n.oid=c.relnamespace
+         WHERE n.nspname=$1 AND c.relname=$2",
+    )
+    .bind(schema)
+    .bind(name)
+    .fetch_optional(connection)
+    .await?;
+    Ok(oid.is_some())
 }
 
 #[sqlx::test]
@@ -2992,7 +3048,19 @@ async fn prepare_rebuild_reuses_an_existing_staging_schema(db: PgPool) -> Result
     sqlx::query(&format!("CREATE SCHEMA {schema}"))
         .execute(&mut *connection)
         .await?;
+    sqlx::query(&format!("CREATE TABLE {schema}.sentinel (id int)"))
+        .execute(&mut *connection)
+        .await?;
     assert_eq!(prepare_rebuild(&mut connection, scan).await?, schema);
+    assert!(schema_has_relation(&mut connection, &schema, "sentinel").await?);
+    assert!(!schema_has_relation(&mut connection, &schema, "media").await?);
+    let search_path: String = sqlx::query_scalar("SHOW search_path")
+        .fetch_one(&mut *connection)
+        .await?;
+    assert!(search_path.contains(&schema), "{search_path}");
+    sqlx::query("SET search_path TO public")
+        .execute(&mut *connection)
+        .await?;
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&mut *connection)
         .await?;
@@ -3000,7 +3068,7 @@ async fn prepare_rebuild_reuses_an_existing_staging_schema(db: PgPool) -> Result
 }
 
 #[sqlx::test]
-async fn directory_classification_caches_person_sites_and_missing_albums(db: PgPool) -> Result<()> {
+async fn directory_classification_resolves_people_sites_and_albums_once(db: PgPool) -> Result<()> {
     use super::plugin::Tag;
 
     let g = Gallery::new(db).await?;
@@ -3020,10 +3088,54 @@ async fn directory_classification_caches_person_sites_and_missing_albums(db: PgP
     };
     assert_eq!(raw_root.ensure_person(&mut connection).await?, None);
 
-    let mut person = DirectoryClassification::new("Ada", false);
-    let first = person.ensure_person(&mut connection).await?;
-    assert!(first.is_some());
-    assert_eq!(person.ensure_person(&mut connection).await?, first);
+    let mut person = DirectoryClassification::new("Cache Person", false);
+    let first = person
+        .ensure_person(&mut connection)
+        .await?
+        .expect("person created");
+    let people: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM tags WHERE namespace='person' AND tag_key='name:cache person'",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    assert_eq!(people, [first]);
+    assert_eq!(person.ensure_person(&mut connection).await?, Some(first));
+    let people: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM tags WHERE namespace='person' AND tag_key='name:cache person'",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    assert_eq!(people, [first]);
+
+    let mut classified = DirectoryClassification::new("Cache Person/Trip", false);
+    assert_eq!(
+        classified.ensure_person(&mut connection).await?,
+        Some(first)
+    );
+    let album = classified
+        .ensure_album(&mut connection, Some(first), None)
+        .await?
+        .expect("album created");
+    let albums: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
+        "SELECT id,name,source_person_id FROM tags
+         WHERE namespace='album' AND source_path='Cache Person/Trip'",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    assert_eq!(albums, [(album, "Trip".to_owned(), Some(first))]);
+    assert_eq!(
+        classified
+            .ensure_album(&mut connection, Some(first), None)
+            .await?,
+        Some(album)
+    );
+    let albums: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
+        "SELECT id,name,source_person_id FROM tags
+         WHERE namespace='album' AND source_path='Cache Person/Trip'",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    assert_eq!(albums, [(album, "Trip".to_owned(), Some(first))]);
 
     let tag = Tag {
         namespace: "site".into(),
@@ -3034,7 +3146,19 @@ async fn directory_classification_caches_person_sites_and_missing_albums(db: PgP
         plugin_priority: 0,
     };
     let site = person.ensure_site(&mut connection, &tag).await?;
+    let sites: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM tags WHERE namespace='site' AND tag_key='name:cache site'",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    assert_eq!(sites, [site]);
     assert_eq!(person.ensure_site(&mut connection, &tag).await?, site);
+    let sites: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM tags WHERE namespace='site' AND tag_key='name:cache site'",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    assert_eq!(sites, [site]);
     Ok(())
 }
 
@@ -3047,11 +3171,16 @@ async fn pre_epoch_file_timestamps_are_recorded_as_negative_nanoseconds(db: PgPo
         fs::FileTimes::new()
             .set_modified(std::time::SystemTime::UNIX_EPOCH - Duration::from_secs(60)),
     )?;
+    let modified_time = fs::metadata(&path)?.modified()?;
+    let before_epoch = std::time::UNIX_EPOCH
+        .duration_since(modified_time)
+        .expect("pre-epoch timestamp");
     g.rescan().await?;
     let modified: i64 =
         sqlx::query_scalar("SELECT modified_ns FROM media WHERE path='Ada/Trip/old.jpg'")
             .fetch_one(&g.state.db)
             .await?;
+    assert_eq!(modified, -i64::try_from(before_epoch.as_nanos())?);
     assert!(modified < 0);
     Ok(())
 }
@@ -3065,14 +3194,19 @@ async fn active_scan_detection_skips_a_fresh_interval(db: PgPool) -> Result<()> 
     Arc::get_mut(&mut g.state.settings)
         .expect("fixture owns settings")
         .scan_interval = Duration::from_secs(3600);
-    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM scans")
+    let before: (i64, i64) = sqlx::query_as("SELECT count(*), COALESCE(max(id),0) FROM scans")
         .fetch_one(&g.state.db)
         .await?;
     let mut connection = g.state.db.acquire().await?;
     run_scan_if_active(&g.state, &mut connection).await?;
-    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM scans")
+    let after: (i64, i64) = sqlx::query_as("SELECT count(*), COALESCE(max(id),0) FROM scans")
         .fetch_one(&g.state.db)
         .await?;
     assert_eq!(after, before);
+    let active: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM scans WHERE state IN ('queued','running')")
+            .fetch_one(&g.state.db)
+            .await?;
+    assert_eq!(active, 0);
     Ok(())
 }
