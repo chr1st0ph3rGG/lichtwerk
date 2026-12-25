@@ -1097,6 +1097,7 @@ async fn next_fails_jobs_when_the_preview_profile_is_missing(db: PgPool) -> Resu
 #[sqlx::test]
 async fn publish_job_handles_lost_leases_and_stale_revisions(db: PgPool) -> Result<()> {
     let g = gallery_with_empty_queue(db).await?;
+    generate_photo(&g).await?;
     let id = g.id("2.jpg").await?;
     let profile = profiles::profile(&g.state.db, Variant::Grid.profile()).await?;
     let suffix = profile.file_suffix();
