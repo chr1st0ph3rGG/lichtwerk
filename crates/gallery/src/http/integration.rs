@@ -360,6 +360,9 @@ async fn logout_revokes_existing_cookie(db: PgPool) -> Result<()> {
 #[sqlx::test]
 async fn writes_require_gallery_header_even_with_cookie(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM scans")
+        .fetch_one(&g.state.db)
+        .await?;
     let response = g
         .request(
             Request::post("/api/scan")
@@ -368,6 +371,11 @@ async fn writes_require_gallery_header_even_with_cookie(db: PgPool) -> Result<()
         )
         .await?;
     assert_eq!(response.status(), 403);
+    assert_eq!(decode(response).await?["code"], "forbidden_request");
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM scans")
+        .fetch_one(&g.state.db)
+        .await?;
+    assert_eq!(after, before);
     Ok(())
 }
 
@@ -388,14 +396,30 @@ async fn unauthenticated_original_is_private(db: PgPool) -> Result<()> {
 #[sqlx::test]
 async fn invalid_bulk_requests_are_rejected(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
-    for payload in [
-        json!({"media_ids":[],"new_tag":"a"}),
-        json!({"media_ids":[1],"new_tag":"a","remove":true}),
-        json!({"media_ids":[1],"new_tag":"person::"}),
-        json!({"media_ids":(1..=10001).collect::<Vec<_>>(),"new_tag":"a"}),
+    for (payload, code) in [
+        (
+            json!({"media_ids":[],"new_tag":"Should Not Exist"}),
+            "invalid_bulk_selection",
+        ),
+        (
+            json!({"media_ids":[1],"new_tag":"Should Not Exist","remove":true}),
+            "invalid_bulk_selection",
+        ),
+        (json!({"media_ids":[1],"new_tag":"person::"}), "invalid_tag"),
+        (
+            json!({"media_ids":(1..=10001).collect::<Vec<_>>(),"new_tag":"Should Not Exist"}),
+            "bulk_selection_too_large",
+        ),
     ] {
-        assert_eq!(g.post("/api/media/labels", payload).await?.status(), 400);
+        let response = g.post("/api/media/labels", payload).await?;
+        assert_eq!(response.status(), 400);
+        assert_eq!(decode(response).await?["code"], code);
     }
+    let created: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tags WHERE name='Should Not Exist'")
+            .fetch_one(&g.state.db)
+            .await?;
+    assert_eq!(created, 0);
     Ok(())
 }
 

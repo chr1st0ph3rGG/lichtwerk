@@ -22,6 +22,7 @@ use tokio::{
 use uuid::Uuid;
 
 const BACKFILL_BATCH: i64 = 256;
+const EVICT_LOCK: i64 = 709_470_042;
 const LARGE_WARM_BATCH: i64 = 256;
 const WARM_PRIORITY: i16 = 5;
 
@@ -934,10 +935,10 @@ async fn remove_retired_previews(state: &State) -> Result<()> {
 
 async fn evict(state: &State) -> Result<()> {
     let mut transaction = state.db.begin().await?;
-    let locked: bool =
-        sqlx::query_scalar!("SELECT pg_try_advisory_xact_lock(709470042) AS \"locked!\"")
-            .fetch_one(&mut *transaction)
-            .await?;
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+        .bind(EVICT_LOCK)
+        .fetch_one(&mut *transaction)
+        .await?;
     if !locked {
         return Ok(());
     }

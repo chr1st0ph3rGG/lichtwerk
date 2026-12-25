@@ -53,55 +53,61 @@ impl Library {
     pub(super) fn register(&self, lua: &Lua) -> mlua::Result<()> {
         let api = lua.create_table()?;
         let library = self.clone();
-        let read = lua.create_async_function(
-            move |lua, (path, limit, offset): (String, Option<u64>, Option<u64>)| {
+        api.set(
+            "read",
+            lua.create_async_function(
+                move |lua, (path, limit, offset): (String, Option<u64>, Option<u64>)| {
+                    let library = library.clone();
+                    async move {
+                        let limit = limit.unwrap_or(READ_LIMIT);
+                        if limit > READ_LIMIT {
+                            return Err(mlua::Error::RuntimeError(
+                                "gallery.fs.read accepts at most 1 MiB per call".into(),
+                            ));
+                        }
+                        let (bytes, missing) = library
+                            .run(move |root| read(root, &path, limit, offset.unwrap_or(0)))
+                            .await?;
+                        Ok((
+                            bytes.map(|bytes| lua.create_string(bytes)).transpose()?,
+                            missing,
+                        ))
+                    }
+                },
+            )?,
+        )?;
+
+        let library = self.clone();
+        api.set(
+            "stat",
+            lua.create_async_function(move |lua, path: String| {
                 let library = library.clone();
                 async move {
-                    let limit = limit.unwrap_or(READ_LIMIT);
-                    if limit > READ_LIMIT {
-                        return Err(mlua::Error::RuntimeError(
-                            "gallery.fs.read accepts at most 1 MiB per call".into(),
-                        ));
-                    }
-                    let (bytes, missing) = library
-                        .run(move |root| read(root, &path, limit, offset.unwrap_or(0)))
-                        .await?;
+                    let (metadata, missing) = library.run(move |root| stat(root, &path)).await?;
+                    let info = metadata
+                        .map(|metadata| file_info(&lua, metadata))
+                        .transpose()?;
+                    Ok((info, missing))
+                }
+            })?,
+        )?;
+
+        let library = self.clone();
+        api.set(
+            "list",
+            lua.create_async_function(move |lua, path: String| {
+                let library = library.clone();
+                async move {
+                    let (names, missing) = library.run(move |root| list(root, &path)).await?;
                     Ok((
-                        bytes.map(|bytes| lua.create_string(bytes)).transpose()?,
+                        names
+                            .map(|names| lua.create_sequence_from(names))
+                            .transpose()?,
                         missing,
                     ))
                 }
-            },
-        );
-        api.set("read", read?)?;
-
-        let library = self.clone();
-        let stat = lua.create_async_function(move |lua, path: String| {
-            let library = library.clone();
-            async move {
-                let (metadata, missing) = library.run(move |root| stat(root, &path)).await?;
-                let info = metadata
-                    .map(|metadata| file_info(&lua, metadata))
-                    .transpose()?;
-                Ok((info, missing))
-            }
-        });
-        api.set("stat", stat?)?;
-
-        let library = self.clone();
-        let list = lua.create_async_function(move |lua, path: String| {
-            let library = library.clone();
-            async move {
-                let (names, missing) = library.run(move |root| list(root, &path)).await?;
-                Ok((
-                    names
-                        .map(|names| lua.create_sequence_from(names))
-                        .transpose()?,
-                    missing,
-                ))
-            }
-        });
-        api.set("list", list?)?;
+            })?,
+        )?;
         let gallery = lua.create_table()?;
         gallery.set("fs", api)?;
         lua.globals().set("gallery", gallery)

@@ -465,9 +465,16 @@ mod tests {
     #[tokio::test]
     async fn resolve_anchor_rejects_cursors_outside_the_album_overview() {
         let state = test_state();
-        match resolve_anchor(&state, Sort::NameAsc, Cursor::Media(1)).await {
-            Err(PageError::StaleCursor) => {}
-            _ => panic!("expected stale cursor"),
+        for sort in [Sort::NameAsc, Sort::NameDesc, Sort::DateAsc, Sort::DateDesc] {
+            for cursor in [Cursor::Media(1), Cursor::Tag(1), Cursor::Site(1)] {
+                assert!(
+                    matches!(
+                        resolve_anchor(&state, sort, cursor).await,
+                        Err(PageError::StaleCursor)
+                    ),
+                    "album cursors cannot address media, tags, or sites"
+                );
+            }
         }
     }
 }
