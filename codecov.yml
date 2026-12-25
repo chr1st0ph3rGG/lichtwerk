@@ -6,7 +6,7 @@ coverage:
     patch:
       default:
         informational: true
-comment:
-  layout: "reach,diff,flags,files"
-  behavior: default
-  require_changes: true
+comment: false
+
+github_checks:
+  annotations: false
