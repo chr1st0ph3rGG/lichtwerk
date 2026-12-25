@@ -1,5 +1,5 @@
 use crate::State;
-use sqlx::{FromRow, PgConnection};
+use sqlx::{FromRow, PgConnection, QueryBuilder};
 
 #[derive(FromRow)]
 pub struct Cover {
@@ -191,28 +191,43 @@ pub async fn move_item(state: &State, tag: i64, id: i64, direction: i8) -> sqlx:
     let photos_only = row.namespace == "album";
     let is_site = row.namespace == "site";
     // Assign ranks only to unranked members. New files append after arranged files.
-    let rank_update = if is_site {
-        "UPDATE media m SET site_position=p.position FROM ranks p
-         WHERE m.site_id=$1 AND m.id=p.media_id"
-    } else {
-        "UPDATE media_tags r SET position=p.position FROM ranks p
-         WHERE r.tag_id=$1 AND r.media_id=p.media_id"
-    };
-    sqlx::query(&format!(
-        "WITH offset_rank AS (SELECT COALESCE(max(position),0) AS last FROM media_tag_assignments WHERE tag_id=$1),
-         ranks AS (
+    let mut rank = QueryBuilder::new(
+        r#"WITH offset_rank AS (SELECT COALESCE(max(position),0) AS last FROM media_tag_assignments WHERE tag_id="#,
+    );
+    rank.push_bind(tag)
+        .push(
+            r#"), ranks AS (
            SELECT r.media_id, o.last+row_number() OVER (ORDER BY
-                 CASE WHEN $2 THEN m.filename_order END,
-                 CASE WHEN $2 THEN m.path END COLLATE \"C\",
-                 CASE WHEN NOT $2 THEN m.id END DESC, m.id) AS position
+                 CASE WHEN "#,
+        )
+        .push_bind(photos_only)
+        .push(
+            r#" THEN m.filename_order END,
+                 CASE WHEN "#,
+        )
+        .push_bind(photos_only)
+        .push(
+            r#" THEN m.path END COLLATE "C",
+                 CASE WHEN NOT "#,
+        )
+        .push_bind(photos_only)
+        .push(
+            r#" THEN m.id END DESC, m.id) AS position
            FROM media_tag_assignments r JOIN media m ON m.id=r.media_id CROSS JOIN offset_rank o
-           WHERE r.tag_id=$1 AND r.position IS NULL
-         ) {rank_update}"
-    ))
-    .bind(tag)
-    .bind(photos_only)
-    .execute(&mut *tx)
-    .await?;
+           WHERE r.tag_id="#,
+        )
+        .push_bind(tag)
+        .push(" AND r.position IS NULL) ");
+    if is_site {
+        rank.push("UPDATE media m SET site_position=p.position FROM ranks p WHERE m.site_id=")
+            .push_bind(tag)
+            .push(" AND m.id=p.media_id");
+    } else {
+        rank.push("UPDATE media_tags r SET position=p.position FROM ranks p WHERE r.tag_id=")
+            .push_bind(tag)
+            .push(" AND r.media_id=p.media_id");
+    }
+    rank.build().execute(&mut *tx).await?;
     // The rank assignment above ranked every unranked member, so a missing
     // position means the item is not part of this tag and nothing moves.
     let position: Option<i64> = sqlx::query_scalar(
@@ -232,16 +247,22 @@ pub async fn move_item(state: &State, tag: i64, id: i64, direction: i8) -> sqlx:
     } else {
         (">", "ASC")
     };
-    let neighbour: Option<(i64, Option<i64>)> = sqlx::query_as(&format!(
-        "SELECT r.media_id,r.position FROM media_tag_assignments r JOIN media m ON m.id=r.media_id AND m.available
-         WHERE r.tag_id=$1 AND r.position{comparison}$2 AND (NOT $3 OR m.kind='image')
-         ORDER BY r.position {order} LIMIT 1"
-    ))
-    .bind(tag)
-    .bind(position)
-    .bind(photos_only)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let mut neighbour = QueryBuilder::new(
+        r#"SELECT r.media_id,r.position FROM media_tag_assignments r JOIN media m ON m.id=r.media_id AND m.available
+         WHERE r.tag_id="#,
+    );
+    neighbour
+        .push_bind(tag)
+        .push(" AND r.position")
+        .push(comparison)
+        .push_bind(position)
+        .push(" AND (NOT ")
+        .push_bind(photos_only)
+        .push(" OR m.kind='image') ORDER BY r.position ")
+        .push(order)
+        .push(" LIMIT 1");
+    let neighbour: Option<(i64, Option<i64>)> =
+        neighbour.build_query_as().fetch_optional(&mut *tx).await?;
     if let Some((other, other_position)) = neighbour {
         let sql = if is_site {
             "UPDATE media SET site_position=CASE WHEN id=$2 THEN $4::bigint ELSE $5::bigint END
