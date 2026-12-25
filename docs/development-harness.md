@@ -60,6 +60,26 @@ Set `PG_BIN` if `pg_config` points to another PostgreSQL version. Set `HARNESS_D
 
 When a local environment lacks a prerequisite or cannot run a check, report that limitation to the operator outside the pull request. List only the checks that ran and their outcomes in the pull request description; CI reports the remaining checks on the pull request.
 
+## Meaningful tests
+
+Coverage gates are a floor, not a goal. The 90% thresholds surface untested risk; reaching or approaching them does not justify reshaping production code for the line metric.
+
+A new or changed test must:
+
+- assert an externally visible result: response status/headers/body, exact ordered IDs and `next` cursors, persisted database rows, files on disk, or captured log events;
+- build the state it claims to test (the row, lock, profile, or file exists) and assert the state afterwards — unchanged for ignore paths, changed for action paths;
+- inject failures rather than editing production code to manufacture a branch: pass an error-producing `io::Result`, profile, or config value into the smallest helper that owns the decision;
+- stay deterministic: no `yield_now` races, sleeps, directory-order assumptions, or magic constants copied from production code; use notifications or barriers, fixtures, and exported constants.
+
+Do not add a test whose only purpose is to execute lines. Delete struct-constructibility checks, trivial `From` conversions, tautological `assert!(func(...).await?)` on functions with a single exit, and SQL-text substring checks. A test name must match its assertion: do not claim logging, retry, or race behavior unless the test asserts it (capture a tracing subscriber for log claims).
+
+### Coverage claims and code movement
+
+- Never reshape production formatting or control flow solely so an unexecuted error arm lands on a covered line and disappears from the report. This includes `#[rustfmt::skip]` one-liners, split `let` bindings around `?`, replaced `match`/filter forms, `try_join!` destructuring, and signature changes made for coverage. The line number rises while the branch stays untested.
+- Cover real error paths through seams or helper tests. If an arm cannot be reached from tests (for example a Lua allocation or runtime setup failure), keep normal formatting, report it as uncovered, and accept a line percentage below 100% instead of hiding it.
+- Report coverage scope and method in the pull request: the exact target files, and for each whether the number comes from new behavior tests, existing tests, or code movement. State that line coverage is not branch coverage.
+- Use `cargo llvm-cov --branch` when branch assurance is the goal (the flag is marked unstable in cargo-llvm-cov). Phantom closing-brace regions from long-lived loops are a known reporting limitation, not a reason to edit formatting.
+
 ## Rust tests and coverage
 
 Run `cargo test --locked --workspace` for the database-free unit tests. To include integration tests, point `DATABASE_URL` at a disposable PostgreSQL 17 server with permission to create databases and install pg_trgm. SQLx creates an isolated database per test and applies the gallery migrations, starting with the consolidated `0001_init.sql` baseline. Use a fresh database rather than one containing the retired migration history. The integration tests use generated files in temporary directories. The preview worker tests require FFmpeg, ffprobe, and vipsthumbnail on PATH. The integration suite includes Lua scan plugin ordering, namespace-aware classification fallback, plugin-only import mode (including empty plugin results, multiple plugins, imports without configured plugins, and rebuilds), catalog rebuilds, manual assignment preservation, source outage recovery, and concrete site album isolation.
@@ -112,7 +132,7 @@ Catalog regression checks verify person-filtered album lists for derived and dir
 
 ESLint reads `web/eslint.config.js` and applies the JavaScript and Svelte recommended rules. Prettier reads `web/.prettierrc.json` with `prettier-plugin-svelte`; run `npm run format --prefix web` to rewrite files in place. CI runs both the lint and format check in the frontend job before the type check.
 
-Open `web/coverage/index.html` for the local HTML report. GitHub Actions posts the totals in the workflow summary and uploads the HTML report as the `frontend-coverage` artifact. The frontend report covers all JavaScript and Svelte files under `web/src` except `src/main.js`, which only applies the theme and mounts the application root. CI requires at least 90% frontend line coverage, matching the Rust line gate. The Vitest LCOV reporter also produces `web/coverage/lcov.info`; CI normalizes the source paths and uploads the `frontend-lcov` artifact.
+Open `web/coverage/index.html` for the local HTML report. GitHub Actions posts the totals in the workflow summary and uploads the HTML report as the `frontend-coverage` artifact. The frontend report covers all JavaScript and Svelte files under `web/src` except `src/main.js`, which only applies the theme and mounts the application root. CI requires at least 90% frontend line coverage, matching the Rust line gate. The [meaningful-test rules](#meaningful-tests) apply equally here: assert rendered output, user-visible state, or persisted data, and do not reshape components or add coverage ignores only to raise the number. The Vitest LCOV reporter also produces `web/coverage/lcov.info`; CI normalizes the source paths and uploads the `frontend-lcov` artifact.
 
 Independent Codecov matrix jobs upload the two LCOV reports using GitHub OIDC (no upload secret). They report under the `rust` and `frontend` flags on same-repository pull requests and on main. If Publish reuses an identical verified tree, it looks for available, unexpired artifacts in eligible verified runs independently for each flag and uploads them for the current main commit. Missing artifacts produce a warning, not a required-check failure; a manual CI run on that commit can regenerate them. Separate LCOV export, path normalization, artifact storage and hosted upload steps do not block `CI passed`. Fork PRs and merge-group runs still produce local coverage artifacts and enforce both coverage thresholds; they do not upload directly to Codecov. Install the [Codecov GitHub App](https://github.com/apps/codecov) for this repository and enable it in [Codecov](https://app.codecov.io/gh/lichtwerk-gallery/lichtwerk) to display results and PR feedback.
 
