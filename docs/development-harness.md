@@ -21,6 +21,12 @@ Before final review, check the finished change against the issue's acceptance cr
 - **Harness.** Use the table below to find the checks that cover the change. Update assertions, fixtures, or CI steps when their expectations or setup change. For example, a change to media serving can require updated assertions in `tests/smoke.py`. Update this guide if check commands, prerequisites, coverage, or expected results change.
 - **Verification.** List the checks that ran and their results in the pull request. If the documentation or harness needs no edit, give a separate reason for each area in the pull request so reviewers can verify it against the diff. Keep notes about checks that could not run locally out of the pull request description; report local environment limitations to the operator separately.
 
+## Established solutions and decision records
+
+For well-known problems, start with the established approach and the existing stack's conventions: standard keyset pagination (for example value-encoded cursors carrying the sort-key tuple), library or framework mechanisms before custom ones, and existing repository patterns before new abstractions. A custom mechanism needs a concrete constraint that rules out the standard approach.
+
+Whenever a feature, fix, or refactor chooses a non-trivial design — including any deviation from the standard solution — document why in the same pull request. Record the problem, the standard approach considered, the chosen approach, why alternatives were rejected, and the behavior or compatibility trade-offs. Put the note in `docs/superpowers/specs/` (or beside the owning module when a separate design note is not warranted) and link it from the pull request. Code comments explain non-obvious local mechanics; they do not replace the decision note. Do not present bespoke behavior such as a custom cursor protocol, sentinel values, or duplicated policy as an implementation detail without calling out the decision.
+
 ## Choose checks by change
 
 | Change | Checks and expected results |
