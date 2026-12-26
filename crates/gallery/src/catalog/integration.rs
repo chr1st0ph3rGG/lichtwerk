@@ -547,9 +547,9 @@ fn page_error(error: PageError) -> anyhow::Error {
 async fn sites(
     state: &crate::State,
     mut filter: Filter,
-    cursor: Option<i64>,
+    cursor: Option<Cursor>,
 ) -> Result<Page<SiteEntry>> {
-    filter.cursor = cursor.map(Cursor::Site);
+    filter.cursor = cursor;
     catalog_sites(state, filter).await.map_err(page_error)
 }
 
@@ -557,9 +557,9 @@ async fn site_albums(
     state: &crate::State,
     site_id: i64,
     mut filter: Filter,
-    cursor: Option<i64>,
+    cursor: Option<Cursor>,
 ) -> Result<Page<Album>> {
-    filter.cursor = cursor.map(Cursor::Album);
+    filter.cursor = cursor;
     catalog_site_albums(state, site_id, filter)
         .await
         .map_err(page_error)
@@ -603,16 +603,29 @@ async fn sites_and_site_albums_paginate_across_sorts_and_cursors(db: PgPool) -> 
     let page = sites(&g.state, filter(Some(Sort::NameAsc), 1), None).await?;
     assert_eq!(item_ids(&page)?, vec![site]);
     assert_eq!(serde_json::to_value(&page.items[0])?["name"], "Alpha Site");
-    assert_eq!(page.next, Some(Cursor::Site(site)));
-    let page = sites(&g.state, filter(Some(Sort::NameAsc), 1), Some(site)).await?;
+    assert_eq!(
+        page.next,
+        Some(Cursor::SiteName {
+            sort: Some(Sort::NameAsc),
+            key: "alpha site".into(),
+            id: site,
+        })
+    );
+    let page = sites(&g.state, filter(Some(Sort::NameAsc), 1), page.next).await?;
     assert_eq!(item_ids(&page)?, vec![site_b]);
     assert_eq!(serde_json::to_value(&page.items[0])?["name"], "Beta Site");
     assert!(page.next.is_none());
 
     let page = sites(&g.state, filter(Some(Sort::DateDesc), 1), None).await?;
     assert_eq!(item_ids(&page)?, vec![site_b]);
-    assert_eq!(page.next, Some(Cursor::Site(site_b)));
-    let page = sites(&g.state, filter(Some(Sort::DateDesc), 1), Some(site_b)).await?;
+    assert_eq!(
+        page.next,
+        Some(Cursor::SiteDate {
+            sort: Sort::DateDesc,
+            id: site_b,
+        })
+    );
+    let page = sites(&g.state, filter(Some(Sort::DateDesc), 1), page.next).await?;
     assert_eq!(item_ids(&page)?, vec![site]);
     assert!(page.next.is_none());
 
@@ -624,28 +637,30 @@ async fn sites_and_site_albums_paginate_across_sorts_and_cursors(db: PgPool) -> 
     let page = site_albums(&g.state, site, filter(Some(Sort::NameAsc), 1), None).await?;
     assert_eq!(item_ids(&page)?, vec![holiday]);
     assert_eq!(serde_json::to_value(&page.items[0])?["name"], "Holiday");
-    assert_eq!(page.next, Some(Cursor::Album(holiday)));
-    let page = site_albums(
-        &g.state,
-        site,
-        filter(Some(Sort::NameAsc), 1),
-        Some(holiday),
-    )
-    .await?;
+    assert_eq!(
+        page.next,
+        Some(Cursor::SiteAlbumsName {
+            sort: Sort::NameAsc,
+            key: "holiday".into(),
+            id: holiday,
+        })
+    );
+    let page = site_albums(&g.state, site, filter(Some(Sort::NameAsc), 1), page.next).await?;
     assert_eq!(item_ids(&page)?, vec![weekend]);
     assert_eq!(serde_json::to_value(&page.items[0])?["name"], "Weekend");
     assert!(page.next.is_none());
 
     let page = site_albums(&g.state, site, filter(Some(Sort::DateDesc), 1), None).await?;
     assert_eq!(item_ids(&page)?, vec![holiday]);
-    assert_eq!(page.next, Some(Cursor::Album(holiday)));
-    let page = site_albums(
-        &g.state,
-        site,
-        filter(Some(Sort::DateDesc), 1),
-        Some(holiday),
-    )
-    .await?;
+    assert_eq!(
+        page.next,
+        Some(Cursor::SiteAlbumsDate {
+            sort: Sort::DateDesc,
+            key: 2_000,
+            id: holiday,
+        })
+    );
+    let page = site_albums(&g.state, site, filter(Some(Sort::DateDesc), 1), page.next).await?;
     assert_eq!(item_ids(&page)?, vec![weekend]);
     assert!(page.next.is_none());
 
@@ -661,7 +676,6 @@ async fn sites_and_site_albums_paginate_across_sorts_and_cursors(db: PgPool) -> 
     .await?;
     assert_eq!(item_ids(&page)?, vec![weekend, holiday]);
     assert!(page.next.is_none());
-    let first_id = weekend;
     let page = site_albums(
         &g.state,
         site,
@@ -669,7 +683,7 @@ async fn sites_and_site_albums_paginate_across_sorts_and_cursors(db: PgPool) -> 
             limit: Some(10),
             ..Filter::default()
         },
-        Some(first_id),
+        Some(Cursor::SiteAlbumsDefault { id: weekend }),
     )
     .await?;
     assert_eq!(item_ids(&page)?, vec![holiday]);
@@ -707,7 +721,14 @@ async fn albums_paginate_site_album_cursors_with_each_sort(db: PgPool) -> Result
     )
     .await?;
     assert_eq!(item_ids(&page)?, vec![holiday]);
-    assert_eq!(page.next, Some(Cursor::SiteAlbum(site, holiday)));
+    assert_eq!(
+        page.next,
+        Some(Cursor::AlbumsDefault {
+            is_video: false,
+            id: holiday,
+            site_key: site,
+        })
+    );
     let page = albums(
         &g.state,
         Filter {
@@ -718,7 +739,14 @@ async fn albums_paginate_site_album_cursors_with_each_sort(db: PgPool) -> Result
     )
     .await?;
     assert_eq!(item_ids(&page)?, vec![trip_high]);
-    assert_eq!(page.next, Some(Cursor::Album(trip_high)));
+    assert_eq!(
+        page.next,
+        Some(Cursor::AlbumsDefault {
+            is_video: false,
+            id: trip_high,
+            site_key: 0,
+        })
+    );
 
     let page = albums(
         &g.state,
@@ -727,11 +755,26 @@ async fn albums_paginate_site_album_cursors_with_each_sort(db: PgPool) -> Result
             limit: Some(1),
             ..Filter::default()
         },
-        Some(Cursor::SiteAlbum(site, holiday)),
+        Some(Cursor::AlbumsName {
+            sort: Sort::NameAsc,
+            key: "holiday".into(),
+            is_video: false,
+            id: holiday,
+            site_key: site,
+        }),
     )
     .await?;
     assert_eq!(item_ids(&page)?, vec![trip_low]);
-    assert_eq!(page.next, Some(Cursor::Album(trip_low)));
+    assert_eq!(
+        page.next,
+        Some(Cursor::AlbumsName {
+            sort: Sort::NameAsc,
+            key: "trip".into(),
+            is_video: false,
+            id: trip_low,
+            site_key: 0,
+        })
+    );
 
     let page = albums(
         &g.state,
@@ -740,11 +783,26 @@ async fn albums_paginate_site_album_cursors_with_each_sort(db: PgPool) -> Result
             limit: Some(1),
             ..Filter::default()
         },
-        Some(Cursor::SiteAlbum(site, holiday)),
+        Some(Cursor::AlbumsDate {
+            sort: Sort::DateDesc,
+            key: 3_000,
+            is_video: false,
+            id: holiday,
+            site_key: site,
+        }),
     )
     .await?;
     assert_eq!(item_ids(&page)?, vec![ada_trip]);
-    assert_eq!(page.next, Some(Cursor::Album(ada_trip)));
+    assert_eq!(
+        page.next,
+        Some(Cursor::AlbumsDate {
+            sort: Sort::DateDesc,
+            key: 2_000,
+            is_video: false,
+            id: ada_trip,
+            site_key: 0,
+        })
+    );
     Ok(())
 }
 
@@ -769,31 +827,75 @@ async fn directory_paginates_album_cards_and_tags(db: PgPool) -> Result<()> {
     let page = directory(&g.state, album_filter(Some(Sort::NameAsc), 1), None).await?;
     assert_eq!(item_ids(&page)?, vec![holiday]);
     assert_eq!(serde_json::to_value(&page.items[0])?["name"], "Holiday");
-    assert_eq!(page.next, Some(Cursor::SiteAlbum(site, holiday)));
+    assert_eq!(
+        page.next,
+        Some(Cursor::DirectoryAlbumName {
+            sort: Some(Sort::NameAsc),
+            key: "holiday".into(),
+            id: holiday,
+            site_key: site,
+        })
+    );
     let page = directory(&g.state, album_filter(Some(Sort::NameAsc), 1), page.next).await?;
     assert_eq!(item_ids(&page)?, vec![trip_low]);
     assert_eq!(serde_json::to_value(&page.items[0])?["name"], "Trip");
-    assert_eq!(page.next, Some(Cursor::Album(trip_low)));
+    assert_eq!(
+        page.next,
+        Some(Cursor::DirectoryAlbumName {
+            sort: Some(Sort::NameAsc),
+            key: "trip".into(),
+            id: trip_low,
+            site_key: 0,
+        })
+    );
     let page = directory(&g.state, album_filter(Some(Sort::NameAsc), 1), page.next).await?;
     assert_eq!(item_ids(&page)?, vec![trip_high]);
     assert!(page.next.is_none());
 
     let page = directory(&g.state, album_filter(Some(Sort::DateDesc), 1), None).await?;
     assert_eq!(item_ids(&page)?, vec![holiday]);
-    assert_eq!(page.next, Some(Cursor::SiteAlbum(site, holiday)));
+    assert_eq!(
+        page.next,
+        Some(Cursor::DirectoryAlbumDate {
+            sort: Sort::DateDesc,
+            id: holiday,
+            site_key: site,
+        })
+    );
     let page = directory(&g.state, album_filter(Some(Sort::DateDesc), 1), page.next).await?;
     assert_eq!(item_ids(&page)?, vec![trip_high]);
-    assert_eq!(page.next, Some(Cursor::Album(trip_high)));
+    assert_eq!(
+        page.next,
+        Some(Cursor::DirectoryAlbumDate {
+            sort: Sort::DateDesc,
+            id: trip_high,
+            site_key: 0,
+        })
+    );
     let page = directory(&g.state, album_filter(Some(Sort::DateDesc), 1), page.next).await?;
     assert_eq!(item_ids(&page)?, vec![trip_low]);
     assert!(page.next.is_none());
 
     let page = directory(&g.state, album_filter(Some(Sort::DateAsc), 1), None).await?;
     assert_eq!(item_ids(&page)?, vec![trip_low]);
-    assert_eq!(page.next, Some(Cursor::Album(trip_low)));
+    assert_eq!(
+        page.next,
+        Some(Cursor::DirectoryAlbumDate {
+            sort: Sort::DateAsc,
+            id: trip_low,
+            site_key: 0,
+        })
+    );
     let page = directory(&g.state, album_filter(Some(Sort::DateAsc), 1), page.next).await?;
     assert_eq!(item_ids(&page)?, vec![trip_high]);
-    assert_eq!(page.next, Some(Cursor::Album(trip_high)));
+    assert_eq!(
+        page.next,
+        Some(Cursor::DirectoryAlbumDate {
+            sort: Sort::DateAsc,
+            id: trip_high,
+            site_key: 0,
+        })
+    );
     let page = directory(&g.state, album_filter(Some(Sort::DateAsc), 1), page.next).await?;
     assert_eq!(item_ids(&page)?, vec![holiday]);
     assert_eq!(page.next, None);
@@ -811,89 +913,148 @@ async fn directory_paginates_album_cards_and_tags(db: PgPool) -> Result<()> {
     .await?;
     assert_eq!(item_ids(&page)?, vec![ada]);
     assert_eq!(serde_json::to_value(&page.items[0])?["name"], "Ada");
-    assert_eq!(page.next, Some(Cursor::Tag(ada)));
+    assert_eq!(
+        page.next,
+        Some(Cursor::DirectoryAlbumName {
+            sort: Some(Sort::NameAsc),
+            key: "ada".into(),
+            id: ada,
+            site_key: 0,
+        })
+    );
     Ok(())
 }
 
-fn assert_stale<T>(result: Result<Page<T>, PageError>, list: &str) {
+fn assert_invalid<T>(result: Result<Page<T>, PageError>, list: &str) {
     match result {
-        Err(PageError::StaleCursor) => {}
-        Err(error) => panic!("{list}: expected stale cursor rejection, got {error:?}"),
-        Ok(_) => panic!("{list}: expected stale cursor rejection, got a page"),
+        Err(PageError::InvalidCursor) => {}
+        Err(error) => panic!("{list}: expected invalid cursor rejection, got {error:?}"),
+        Ok(_) => panic!("{list}: expected invalid cursor rejection, got a page"),
     }
 }
 
 #[sqlx::test]
-async fn catalog_lists_reject_foreign_and_vanished_cursors(db: PgPool) -> Result<()> {
+async fn catalog_lists_reject_cursors_from_other_lists_or_orderings(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     let site = create_tag(&g.state, "site", "Gallery Site").await?.id;
+    let site_cursor = Cursor::SiteName {
+        sort: Some(Sort::NameAsc),
+        key: "gallery site".into(),
+        id: site,
+    };
     let with_cursor = |cursor: Cursor| Filter {
         cursor: Some(cursor),
         ..Filter::default()
     };
-    assert_stale(
-        catalog_media(&g.state, with_cursor(Cursor::Tag(1))).await,
+    assert_invalid(
+        catalog_media(&g.state, with_cursor(site_cursor.clone())).await,
         "media",
     );
-    assert_stale(
-        catalog_albums(&g.state, with_cursor(Cursor::Media(1))).await,
+    assert_invalid(
+        catalog_albums(&g.state, with_cursor(site_cursor)).await,
         "albums",
     );
-    assert_stale(
-        catalog_sites(&g.state, with_cursor(Cursor::Media(1))).await,
+    assert_invalid(
+        catalog_sites(&g.state, with_cursor(Cursor::MediaDefault { id: 1 })).await,
         "sites",
     );
-    assert_stale(
-        catalog_site_albums(&g.state, site, with_cursor(Cursor::Media(1))).await,
+    assert_invalid(
+        catalog_site_albums(&g.state, site, with_cursor(Cursor::MediaDefault { id: 1 })).await,
         "site albums",
     );
-    assert_stale(
-        catalog_directory(&g.state, with_cursor(Cursor::Media(1))).await,
+    assert_invalid(
+        catalog_directory(&g.state, with_cursor(Cursor::MediaDefault { id: 1 })).await,
         "directory",
     );
 
-    let sorted = |sort: Sort, cursor: Cursor| Filter {
-        sort: Some(sort),
-        cursor: Some(cursor),
-        ..Filter::default()
+    let date_cursor = Cursor::MediaDate {
+        sort: Sort::DateAsc,
+        key: 100,
+        id: 1,
     };
-    for sort in [Sort::NameAsc, Sort::NameDesc] {
-        assert_stale(
-            catalog_sites(&g.state, sorted(sort, Cursor::Site(i64::MAX))).await,
-            "sites missing anchor",
-        );
-    }
-    for sort in [Sort::NameAsc, Sort::DateDesc] {
-        assert_stale(
-            catalog_site_albums(&g.state, site, sorted(sort, Cursor::Album(i64::MAX))).await,
-            "site albums missing anchor",
-        );
-    }
-    assert_stale(
-        catalog_directory(
+    assert_invalid(
+        catalog_media(
             &g.state,
             Filter {
-                scope: Some("person".to_owned()),
-                ..sorted(Sort::NameAsc, Cursor::Tag(i64::MAX))
+                sort: Some(Sort::DateDesc),
+                cursor: Some(date_cursor.clone()),
+                ..Filter::default()
             },
         )
         .await,
-        "tag directory missing anchor",
+        "media sort mismatch",
+    );
+    assert_invalid(
+        catalog_media(
+            &g.state,
+            Filter {
+                cursor: Some(date_cursor),
+                ..Filter::default()
+            },
+        )
+        .await,
+        "media default ordering",
+    );
+    assert_invalid(
+        catalog_media(
+            &g.state,
+            Filter {
+                sort: Some(Sort::NameAsc),
+                cursor: Some(Cursor::MediaDefault { id: 1 }),
+                ..Filter::default()
+            },
+        )
+        .await,
+        "media explicit sort with default cursor",
+    );
+    let default_site = Cursor::SiteName {
+        sort: None,
+        key: "Gallery Site".into(),
+        id: site,
+    };
+    assert_invalid(
+        catalog_sites(
+            &g.state,
+            Filter {
+                sort: Some(Sort::NameAsc),
+                cursor: Some(default_site),
+                ..Filter::default()
+            },
+        )
+        .await,
+        "site default cursor with explicit sort",
+    );
+    assert_invalid(
+        catalog_albums(
+            &g.state,
+            Filter {
+                sort: Some(Sort::DateDesc),
+                cursor: Some(Cursor::AlbumsName {
+                    sort: Sort::NameAsc,
+                    key: "x".into(),
+                    is_video: false,
+                    id: 1,
+                    site_key: 0,
+                }),
+                ..Filter::default()
+            },
+        )
+        .await,
+        "album sort mismatch",
     );
 
-    let empty = create_tag(&g.state, "album", "Empty").await?.id;
-    assert!(
-        catalog_albums(&g.state, sorted(Sort::NameAsc, Cursor::Album(empty)))
-            .await
-            .is_ok(),
-        "a name anchor only needs the album tag row"
-    );
-    for sort in [Sort::DateAsc, Sort::DateDesc] {
-        assert_stale(
-            catalog_albums(&g.state, sorted(sort, Cursor::Album(empty))).await,
-            "empty album date anchor",
-        );
-    }
+    // A cursor carries its own keys, so a deleted anchor row does not turn the
+    // next page into an error.
+    let page = catalog_media(
+        &g.state,
+        Filter {
+            cursor: Some(Cursor::MediaDefault { id: i64::MAX }),
+            limit: Some(1),
+            ..Filter::default()
+        },
+    )
+    .await?;
+    assert_eq!(item_ids(&page)?.len(), 1);
     Ok(())
 }
 
