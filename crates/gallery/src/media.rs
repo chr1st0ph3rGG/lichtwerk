@@ -1123,36 +1123,13 @@ mod tests {
     use std::{
         cell::RefCell,
         path::{Path, PathBuf},
-        sync::Arc,
-        time::Duration,
     };
 
     pub(super) fn test_state(cache: PathBuf) -> State {
-        let db = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://gallery@127.0.0.1/gallery")
-            .expect("database URL");
-        State {
-            db,
-            settings: Arc::new(Settings {
-                source: PathBuf::from("/tmp/source"),
-                mountinfo: None,
-                cache,
-                cache_bytes: 0,
-                web: PathBuf::from("/tmp/web"),
-                password: None,
-                secure_cookie: false,
-                scan_interval: Duration::ZERO,
-                tag_script: None,
-                scan_plugins_config: None,
-                scan_plugins_only: false,
-                scan_excludes: Vec::new(),
-                trusted_proxies: Vec::new(),
-                preview_overrides: Default::default(),
-                workers: 1,
-            }),
-            mounts: Default::default(),
-            login: Default::default(),
-        }
+        crate::test_state(Settings {
+            cache,
+            ..crate::test_settings()
+        })
     }
 
     #[tokio::test]

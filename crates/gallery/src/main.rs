@@ -43,6 +43,42 @@ struct Settings {
     workers: usize,
 }
 
+// Shared test fixtures live beside the struct definitions, so a new Settings
+// field is updated in the production builder and the test base in one file.
+#[cfg(test)]
+pub(crate) fn test_settings() -> Settings {
+    Settings {
+        source: PathBuf::from("/tmp/source"),
+        mountinfo: None,
+        cache: PathBuf::from("/tmp/cache"),
+        cache_bytes: 0,
+        web: PathBuf::from("/tmp/web"),
+        password: None,
+        secure_cookie: false,
+        scan_interval: Duration::ZERO,
+        tag_script: None,
+        scan_plugins_config: None,
+        scan_plugins_only: false,
+        scan_excludes: Vec::new(),
+        trusted_proxies: Vec::new(),
+        preview_overrides: Default::default(),
+        workers: 1,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_state(settings: Settings) -> State {
+    let db = PgPoolOptions::new()
+        .connect_lazy("postgres://gallery@127.0.0.1/gallery")
+        .expect("database URL");
+    State {
+        db,
+        settings: Arc::new(settings),
+        mounts: Default::default(),
+        login: Default::default(),
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
