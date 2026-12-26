@@ -841,4 +841,27 @@ mod tests {
             Err(PageError::InvalidCursor)
         ));
     }
+
+    #[test]
+    fn keeps_ignored_nul_scope_for_identical_continuation() {
+        let cursor = Cursor::DirectoryTagName {
+            scope: Some("custom\u{0}scope".into()),
+            namespace: None,
+            sort: None,
+            key: "Ada".into(),
+            id: 4,
+        };
+        assert_eq!(
+            directory_tag_position(None, Some(&cursor), Some("custom\u{0}scope"), None)
+                .expect("identical scope accepted"),
+            Some(DirectoryTagPosition::Name {
+                name: "Ada".into(),
+                id: 4,
+            })
+        );
+        assert!(matches!(
+            directory_tag_position(None, Some(&cursor), Some("other"), None),
+            Err(PageError::InvalidCursor)
+        ));
+    }
 }

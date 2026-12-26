@@ -66,6 +66,17 @@ tag, site, or namespace with `PageError::InvalidCursor`.
   stored counter is still waiting for a deferred flush.
 - Bound cursor values must match the SQL expression type and collation
   (`lower(name)` text, `COALESCE(position, max)` bigint, `path COLLATE "C"`),
-  and text fields reject NUL characters during validation. The cursor shape
-  and per-list acceptance tests cover that mapping without asserting generated
-  SQL text.
+  and text fields bound into SQL reject NUL characters during validation.
+  Directory `scope` and `namespace` fields are compared only in Rust, so they
+  keep values the query filters ignored (such as an unrecognized scope
+  containing NUL) and an identical continuation request stays usable. The
+  cursor shape and per-list acceptance tests cover that mapping without
+  asserting generated SQL text.
+- Tokens are not signed. Validation checks the list, ordering, and the
+  declared scope/tag/site fields, not the provenance of the cutoff values: a
+  caller who can construct a well-formed token can choose a boundary that
+  matches no row and get an empty or shifted page, while the SQL still limits
+  rows to the requested list and scope. Enforcing provenance would require
+  signed cursors or a database anchor-existence check, which reintroduces the
+  deleted-anchor failure this design removes; add signing only if cutoff
+  provenance becomes a required guarantee.

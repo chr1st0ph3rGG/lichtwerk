@@ -199,57 +199,24 @@ impl Cursor {
             } => *site > 0 && sort.by_name() && text_key_well_formed(key) && *id > 0,
             Self::SiteAlbumsDate { site, sort, id, .. } => *site > 0 && !sort.by_name() && *id > 0,
             Self::DirectoryAlbumName {
-                scope,
-                namespace,
                 sort,
                 key,
                 id,
                 site_key,
+                ..
             } => {
-                optional_text_well_formed(scope.as_deref())
-                    && optional_text_well_formed(namespace.as_deref())
-                    && sort.is_none_or(|sort| sort.by_name())
+                sort.is_none_or(|sort| sort.by_name())
                     && text_key_well_formed(key)
                     && *id > 0
                     && *site_key >= 0
             }
             Self::DirectoryAlbumDate {
-                scope,
-                namespace,
-                sort,
-                id,
-                site_key,
-            } => {
-                optional_text_well_formed(scope.as_deref())
-                    && optional_text_well_formed(namespace.as_deref())
-                    && !sort.by_name()
-                    && *id > 0
-                    && *site_key >= 0
+                sort, id, site_key, ..
+            } => !sort.by_name() && *id > 0 && *site_key >= 0,
+            Self::DirectoryTagName { sort, key, id, .. } => {
+                sort.is_none_or(|sort| sort.by_name()) && text_key_well_formed(key) && *id > 0
             }
-            Self::DirectoryTagName {
-                scope,
-                namespace,
-                sort,
-                key,
-                id,
-            } => {
-                optional_text_well_formed(scope.as_deref())
-                    && optional_text_well_formed(namespace.as_deref())
-                    && sort.is_none_or(|sort| sort.by_name())
-                    && text_key_well_formed(key)
-                    && *id > 0
-            }
-            Self::DirectoryTagDate {
-                scope,
-                namespace,
-                sort,
-                id,
-            } => {
-                optional_text_well_formed(scope.as_deref())
-                    && optional_text_well_formed(namespace.as_deref())
-                    && !sort.by_name()
-                    && *id > 0
-            }
+            Self::DirectoryTagDate { sort, id, .. } => !sort.by_name() && *id > 0,
             Self::SiteName { sort, key, id } => {
                 sort.is_none_or(|sort| sort.by_name()) && text_key_well_formed(key) && *id > 0
             }
@@ -260,10 +227,6 @@ impl Cursor {
 
 fn text_key_well_formed(key: &str) -> bool {
     !key.contains('\0')
-}
-
-fn optional_text_well_formed(value: Option<&str>) -> bool {
-    value.is_none_or(text_key_well_formed)
 }
 
 fn album_key_well_formed(is_video: bool, id: i64, site_key: i64) -> bool {
@@ -427,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_nul_characters_in_text_cursor_fields() {
+    fn rejects_nul_characters_in_bound_text_cursor_fields() {
         let stale = [
             wire(json!({"k": "media_album", "tag": 3, "key": "AA", "path": "a\u{0}b", "id": 9})),
             wire(
@@ -445,16 +408,23 @@ mod tests {
             wire(
                 json!({"k": "directory_tag_name", "scope": "person", "namespace": null, "sort": "name_asc", "key": "a\u{0}b", "id": 3}),
             ),
-            wire(
-                json!({"k": "directory_tag_name", "scope": "per\u{0}son", "namespace": null, "sort": "name_asc", "key": "a", "id": 3}),
-            ),
-            wire(
-                json!({"k": "directory_tag_date", "scope": null, "namespace": "na\u{0}me", "sort": "date_asc", "id": 3}),
-            ),
             wire(json!({"k": "site_name", "sort": "name_asc", "key": "a\u{0}b", "id": 4})),
         ];
         for value in stale {
             assert_eq!(Cursor::decode(&value), None, "{value:?}");
         }
+    }
+
+    #[test]
+    fn keeps_unrecognized_scope_for_identical_continuation_requests() {
+        let cursor = Cursor::DirectoryTagName {
+            scope: Some("custom\u{0}scope".into()),
+            namespace: None,
+            sort: None,
+            key: "Ada".into(),
+            id: 3,
+        };
+        let encoded = token(&cursor);
+        assert_eq!(Cursor::decode(&encoded), Some(cursor));
     }
 }
