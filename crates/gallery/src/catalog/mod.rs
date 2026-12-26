@@ -6,7 +6,7 @@ mod media;
 mod sites;
 
 use crate::media::MediaKind;
-use serde::{Deserialize, Serialize, de::Error as _};
+use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, QueryBuilder};
 
 pub use cursor::{Cursor, KeyBytes};
@@ -100,20 +100,18 @@ impl std::error::Error for PageError {
     }
 }
 
-fn deserialize_cursor<'de, D>(deserializer: D) -> Result<Option<Cursor>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = String::deserialize(deserializer)?;
-    Cursor::decode(&value)
-        .map(Some)
-        .ok_or_else(|| D::Error::custom("invalid page cursor"))
+pub(super) fn page_cursor(filter: &Filter) -> Result<Option<Cursor>, PageError> {
+    match filter.cursor.as_deref() {
+        Some(value) => Cursor::decode(value)
+            .map(Some)
+            .ok_or(PageError::InvalidCursor),
+        None => Ok(None),
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]
 pub struct Filter {
-    #[serde(default, deserialize_with = "deserialize_cursor")]
-    pub cursor: Option<Cursor>,
+    pub cursor: Option<String>,
     pub sort: Option<Sort>,
     pub person: Option<i64>,
     pub album: Option<i64>,

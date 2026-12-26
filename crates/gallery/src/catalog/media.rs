@@ -1,5 +1,6 @@
 use super::{
-    Cursor, Filter, KeyBytes, KindFilter, Page, PageError, Sort, Target, Term, add_filters, get_tag,
+    Cursor, Filter, KeyBytes, KindFilter, Page, PageError, Sort, Target, Term, add_filters,
+    get_tag, page_cursor,
 };
 use crate::{State, media::MediaKind};
 use serde::{Deserialize, Serialize};
@@ -31,7 +32,7 @@ struct MediaRow {
 enum MediaOrder {
     Sorted(Sort),
     Manual { tag_id: i64 },
-    Album,
+    Album { tag_id: i64 },
     Default,
 }
 
@@ -40,7 +41,7 @@ impl MediaOrder {
         match (sort, anchor) {
             (Some(sort), _) => Self::Sorted(sort),
             (None, Some(tag)) if tag.manual_order => Self::Manual { tag_id: tag.id },
-            (None, Some(tag)) if tag.namespace == "album" => Self::Album,
+            (None, Some(tag)) if tag.namespace == "album" => Self::Album { tag_id: tag.id },
             (None, _) => Self::Default,
         }
     }
@@ -105,7 +106,9 @@ fn media_position(
         ) if !sort.by_name() && *cursor_sort == sort => {
             Ok(Some(MediaPosition::Date { key: *key, id: *id }))
         }
-        (MediaOrder::Album, Cursor::MediaAlbum { key, path, id }) => {
+        (MediaOrder::Album { tag_id }, Cursor::MediaAlbum { tag, key, path, id })
+            if *tag == tag_id =>
+        {
             Ok(Some(MediaPosition::Album {
                 key: key.clone(),
                 path: path.clone(),
@@ -150,7 +153,7 @@ fn push_page_columns(builder: &mut QueryBuilder<'_, Postgres>, order: MediaOrder
                 ",a.modified_ns AS page_int,0::bigint AS page_position,''::text AS page_path,''::bytea AS page_bytes",
             );
         }
-        MediaOrder::Album => {
+        MediaOrder::Album { .. } => {
             builder.push(
                 ",0::bigint AS page_int,0::bigint AS page_position,a.path AS page_path,a.filename_order AS page_bytes",
             );
@@ -217,7 +220,7 @@ fn push_media_order(
             }
             sort.order(builder, &[key, "a.id"]);
         }
-        MediaOrder::Album => {
+        MediaOrder::Album { .. } => {
             if let Some(MediaPosition::Album { key, path, id }) = position {
                 builder
                     .push(" AND (a.filename_order,a.path COLLATE \"C\",a.id)>(")
@@ -272,7 +275,8 @@ fn next_media_cursor(order: MediaOrder, row: &MediaRow) -> Cursor {
             key: row.page_int,
             id: row.asset.id,
         },
-        MediaOrder::Album => Cursor::MediaAlbum {
+        MediaOrder::Album { tag_id } => Cursor::MediaAlbum {
+            tag: tag_id,
             key: KeyBytes::new(row.page_bytes.clone()),
             path: row.page_path.clone(),
             id: row.asset.id,
@@ -289,13 +293,14 @@ fn next_media_cursor(order: MediaOrder, row: &MediaRow) -> Cursor {
 
 pub async fn media(state: &State, filter: Filter) -> Result<Page<Asset>, PageError> {
     let limit = i64::from(filter.limit.unwrap_or(72).clamp(1, 100));
+    let cursor = page_cursor(&filter)?;
     let anchor = if let Some(id) = filter.gallery.or(filter.album) {
         Some(get_tag(state, id).await?)
     } else {
         None
     };
     let order = MediaOrder::from_filter(filter.sort, anchor.as_ref());
-    let position = media_position(order, filter.cursor.as_ref())?;
+    let position = media_position(order, cursor.as_ref())?;
     let mut builder =
         QueryBuilder::new("SELECT a.id,a.name,a.kind,a.version,a.person_id,a.album_id");
     push_page_columns(&mut builder, order);
@@ -368,7 +373,7 @@ mod tests {
         );
         assert_eq!(
             MediaOrder::from_filter(None, Some(&album)),
-            MediaOrder::Album
+            MediaOrder::Album { tag_id: 7 }
         );
         assert_eq!(
             MediaOrder::from_filter(None, Some(&plain)),
@@ -441,7 +446,7 @@ mod tests {
             Err(PageError::InvalidCursor)
         ));
         assert!(matches!(
-            media_position(MediaOrder::Album, Some(&manual)),
+            media_position(MediaOrder::Album { tag_id: 7 }, Some(&manual)),
             Err(PageError::InvalidCursor)
         ));
         assert!(matches!(
@@ -456,18 +461,24 @@ mod tests {
     #[test]
     fn album_cursor_is_accepted_only_by_the_album_order() {
         let album = Cursor::MediaAlbum {
+            tag: 7,
             key: KeyBytes::new(vec![5]),
             path: "A/b.jpg".into(),
             id: 3,
         };
         assert_eq!(
-            media_position(MediaOrder::Album, Some(&album)).expect("matching album cursor"),
+            media_position(MediaOrder::Album { tag_id: 7 }, Some(&album))
+                .expect("matching album cursor"),
             Some(MediaPosition::Album {
                 key: KeyBytes::new(vec![5]),
                 path: "A/b.jpg".into(),
                 id: 3,
             })
         );
+        assert!(matches!(
+            media_position(MediaOrder::Album { tag_id: 8 }, Some(&album)),
+            Err(PageError::InvalidCursor)
+        ));
         assert!(matches!(
             media_position(MediaOrder::Default, Some(&album)),
             Err(PageError::InvalidCursor)

@@ -54,6 +54,7 @@ pub enum Cursor {
         id: i64,
     },
     MediaAlbum {
+        tag: i64,
         key: KeyBytes,
         path: String,
         id: i64,
@@ -85,35 +86,46 @@ pub enum Cursor {
         site_key: i64,
     },
     SiteAlbumsDefault {
+        site: i64,
         id: i64,
     },
     SiteAlbumsName {
+        site: i64,
         sort: Sort,
         key: String,
         id: i64,
     },
     SiteAlbumsDate {
+        site: i64,
         sort: Sort,
         key: i64,
         id: i64,
     },
     DirectoryAlbumName {
+        scope: Option<String>,
+        namespace: Option<String>,
         sort: Option<Sort>,
         key: String,
         id: i64,
         site_key: i64,
     },
     DirectoryAlbumDate {
+        scope: Option<String>,
+        namespace: Option<String>,
         sort: Sort,
         id: i64,
         site_key: i64,
     },
     DirectoryTagName {
+        scope: Option<String>,
+        namespace: Option<String>,
         sort: Option<Sort>,
         key: String,
         id: i64,
     },
     DirectoryTagDate {
+        scope: Option<String>,
+        namespace: Option<String>,
         sort: Sort,
         id: i64,
     },
@@ -146,11 +158,16 @@ impl Cursor {
 
     fn well_formed(&self) -> bool {
         match self {
-            Self::MediaDefault { id } | Self::SiteAlbumsDefault { id } => *id > 0,
+            Self::MediaDefault { id } => *id > 0,
+            Self::SiteAlbumsDefault { site, id } => *site > 0 && *id > 0,
             Self::MediaName { sort, id, .. } => sort.by_name() && *id > 0,
             Self::MediaDate { sort, id, .. } => !sort.by_name() && *id > 0,
-            Self::MediaAlbum { id, .. } => *id > 0,
-            Self::MediaManual { tag, id, .. } => *tag > 0 && *id > 0,
+            Self::MediaAlbum { tag, path, id, .. } => {
+                *tag > 0 && text_key_well_formed(path) && *id > 0
+            }
+            Self::MediaManual { tag, path, id, .. } => {
+                *tag > 0 && text_key_well_formed(path) && *id > 0
+            }
             Self::AlbumsDefault {
                 is_video,
                 id,
@@ -158,11 +175,15 @@ impl Cursor {
             } => album_key_well_formed(*is_video, *id, *site_key),
             Self::AlbumsName {
                 sort,
+                key,
                 is_video,
                 id,
                 site_key,
-                ..
-            } => sort.by_name() && album_key_well_formed(*is_video, *id, *site_key),
+            } => {
+                sort.by_name()
+                    && text_key_well_formed(key)
+                    && album_key_well_formed(*is_video, *id, *site_key)
+            }
             Self::AlbumsDate {
                 sort,
                 is_video,
@@ -170,22 +191,79 @@ impl Cursor {
                 site_key,
                 ..
             } => !sort.by_name() && album_key_well_formed(*is_video, *id, *site_key),
-            Self::SiteAlbumsName { sort, id, .. } => sort.by_name() && *id > 0,
-            Self::SiteAlbumsDate { sort, id, .. } => !sort.by_name() && *id > 0,
+            Self::SiteAlbumsName {
+                site,
+                sort,
+                key,
+                id,
+            } => *site > 0 && sort.by_name() && text_key_well_formed(key) && *id > 0,
+            Self::SiteAlbumsDate { site, sort, id, .. } => *site > 0 && !sort.by_name() && *id > 0,
             Self::DirectoryAlbumName {
-                sort, id, site_key, ..
-            } => sort.is_none_or(|sort| sort.by_name()) && *id > 0 && *site_key >= 0,
-            Self::DirectoryAlbumDate { sort, id, site_key } => {
-                !sort.by_name() && *id > 0 && *site_key >= 0
+                scope,
+                namespace,
+                sort,
+                key,
+                id,
+                site_key,
+            } => {
+                optional_text_well_formed(scope.as_deref())
+                    && optional_text_well_formed(namespace.as_deref())
+                    && sort.is_none_or(|sort| sort.by_name())
+                    && text_key_well_formed(key)
+                    && *id > 0
+                    && *site_key >= 0
             }
-            Self::DirectoryTagName { sort, id, .. } => {
-                sort.is_none_or(|sort| sort.by_name()) && *id > 0
+            Self::DirectoryAlbumDate {
+                scope,
+                namespace,
+                sort,
+                id,
+                site_key,
+            } => {
+                optional_text_well_formed(scope.as_deref())
+                    && optional_text_well_formed(namespace.as_deref())
+                    && !sort.by_name()
+                    && *id > 0
+                    && *site_key >= 0
             }
-            Self::DirectoryTagDate { sort, id } => !sort.by_name() && *id > 0,
-            Self::SiteName { sort, id, .. } => sort.is_none_or(|sort| sort.by_name()) && *id > 0,
+            Self::DirectoryTagName {
+                scope,
+                namespace,
+                sort,
+                key,
+                id,
+            } => {
+                optional_text_well_formed(scope.as_deref())
+                    && optional_text_well_formed(namespace.as_deref())
+                    && sort.is_none_or(|sort| sort.by_name())
+                    && text_key_well_formed(key)
+                    && *id > 0
+            }
+            Self::DirectoryTagDate {
+                scope,
+                namespace,
+                sort,
+                id,
+            } => {
+                optional_text_well_formed(scope.as_deref())
+                    && optional_text_well_formed(namespace.as_deref())
+                    && !sort.by_name()
+                    && *id > 0
+            }
+            Self::SiteName { sort, key, id } => {
+                sort.is_none_or(|sort| sort.by_name()) && text_key_well_formed(key) && *id > 0
+            }
             Self::SiteDate { sort, id } => !sort.by_name() && *id > 0,
         }
     }
+}
+
+fn text_key_well_formed(key: &str) -> bool {
+    !key.contains('\0')
+}
+
+fn optional_text_well_formed(value: Option<&str>) -> bool {
+    value.is_none_or(text_key_well_formed)
 }
 
 fn album_key_well_formed(is_video: bool, id: i64, site_key: i64) -> bool {
@@ -224,6 +302,7 @@ mod tests {
                 id: 7,
             },
             Cursor::MediaAlbum {
+                tag: 3,
                 key: key.clone(),
                 path: "Ada/Trip/\"quoted\".jpg".into(),
                 id: 9,
@@ -254,34 +333,44 @@ mod tests {
                 id: 5,
                 site_key: 12,
             },
-            Cursor::SiteAlbumsDefault { id: 5 },
+            Cursor::SiteAlbumsDefault { site: 2, id: 5 },
             Cursor::SiteAlbumsName {
+                site: 2,
                 sort: Sort::NameAsc,
                 key: "trip".into(),
                 id: 8,
             },
             Cursor::SiteAlbumsDate {
+                site: 2,
                 sort: Sort::DateAsc,
                 key: 1_000,
                 id: 8,
             },
             Cursor::DirectoryAlbumName {
+                scope: Some("album".into()),
+                namespace: None,
                 sort: None,
                 key: "Holiday".into(),
                 id: 5,
                 site_key: 12,
             },
             Cursor::DirectoryAlbumDate {
+                scope: Some("album".into()),
+                namespace: None,
                 sort: Sort::DateAsc,
                 id: 5,
                 site_key: 12,
             },
             Cursor::DirectoryTagName {
+                scope: Some("person".into()),
+                namespace: Some("person".into()),
                 sort: Some(Sort::NameDesc),
                 key: "ada".into(),
                 id: 3,
             },
             Cursor::DirectoryTagDate {
+                scope: Some("person".into()),
+                namespace: Some("person".into()),
                 sort: Sort::DateDesc,
                 id: 3,
             },
@@ -323,10 +412,46 @@ mod tests {
             wire(
                 json!({"k": "albums_name", "sort": "date_desc", "key": "x", "is_video": false, "id": 5, "site_key": 0}),
             ),
-            wire(json!({"k": "directory_tag_date", "sort": "name_asc", "id": 3})),
-            wire(json!({"k": "directory_tag_name", "sort": "date_desc", "key": "a", "id": 3})),
+            wire(
+                json!({"k": "directory_tag_date", "scope": null, "namespace": null, "sort": "name_asc", "id": 3}),
+            ),
+            wire(
+                json!({"k": "directory_tag_name", "scope": null, "namespace": null, "sort": "date_desc", "key": "a", "id": 3}),
+            ),
             wire(json!({"k": "site_name", "sort": "date_asc", "key": "a", "id": 4})),
             wire(json!({"k": "site_date", "sort": "name_desc", "id": 4})),
+        ];
+        for value in stale {
+            assert_eq!(Cursor::decode(&value), None, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_nul_characters_in_text_cursor_fields() {
+        let stale = [
+            wire(json!({"k": "media_album", "tag": 3, "key": "AA", "path": "a\u{0}b", "id": 9})),
+            wire(
+                json!({"k": "media_manual", "tag": 3, "position": 1, "key": "AA", "path": "a\u{0}b", "id": 9}),
+            ),
+            wire(
+                json!({"k": "albums_name", "sort": "name_asc", "key": "a\u{0}b", "is_video": false, "id": 5, "site_key": 0}),
+            ),
+            wire(
+                json!({"k": "site_albums_name", "site": 2, "sort": "name_asc", "key": "a\u{0}b", "id": 8}),
+            ),
+            wire(
+                json!({"k": "directory_album_name", "scope": null, "namespace": null, "sort": null, "key": "a\u{0}b", "id": 5, "site_key": 0}),
+            ),
+            wire(
+                json!({"k": "directory_tag_name", "scope": "person", "namespace": null, "sort": "name_asc", "key": "a\u{0}b", "id": 3}),
+            ),
+            wire(
+                json!({"k": "directory_tag_name", "scope": "per\u{0}son", "namespace": null, "sort": "name_asc", "key": "a", "id": 3}),
+            ),
+            wire(
+                json!({"k": "directory_tag_date", "scope": null, "namespace": "na\u{0}me", "sort": "date_asc", "id": 3}),
+            ),
+            wire(json!({"k": "site_name", "sort": "name_asc", "key": "a\u{0}b", "id": 4})),
         ];
         for value in stale {
             assert_eq!(Cursor::decode(&value), None, "{value:?}");

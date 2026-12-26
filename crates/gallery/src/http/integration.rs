@@ -208,6 +208,43 @@ async fn deleted_media_cursor_resumes_and_mismatched_cursors_are_rejected(
 }
 
 #[sqlx::test]
+async fn malformed_cursor_payloads_return_invalid_cursor(db: PgPool) -> Result<()> {
+    let g = Gallery::new(db).await?;
+    let nul_album = catalog::Cursor::AlbumsName {
+        sort: catalog::Sort::NameAsc,
+        key: "a\u{0}b".into(),
+        is_video: false,
+        id: 1,
+        site_key: 0,
+    }
+    .encode()?;
+    let nul_site = catalog::Cursor::SiteName {
+        sort: None,
+        key: "a\u{0}b".into(),
+        id: 1,
+    }
+    .encode()?;
+    for path in [
+        format!("/api/albums?sort=name_asc&cursor={nul_album}"),
+        format!("/api/sites?cursor={nul_site}"),
+        "/api/media?cursor=not-a-cursor".to_owned(),
+        "/api/media?cursor=bTE".to_owned(),
+        "/api/media?cursor=".to_owned(),
+    ] {
+        let response = g
+            .request(
+                Request::get(&path)
+                    .header("cookie", &g.cookie)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), 400, "{path}");
+        assert_eq!(decode(response).await?["code"], "invalid_cursor", "{path}");
+    }
+    Ok(())
+}
+
+#[sqlx::test]
 async fn search_escapes_sql_wildcards(db: PgPool) -> Result<()> {
     let g = Gallery::new(db).await?;
     for q in ["%25", "_", "OFF"] {

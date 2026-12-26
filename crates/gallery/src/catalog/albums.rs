@@ -1,6 +1,6 @@
 use super::{
     ALBUM_MODIFIED_KEY, Asset, Cursor, Filter, Page, PageError, Sort, Target, Term,
-    add_common_filters, add_filters, get_tag, push_album_cards,
+    add_common_filters, add_filters, get_tag, page_cursor, push_album_cards,
 };
 use crate::State;
 use serde::Serialize;
@@ -307,9 +307,10 @@ fn next_album_cursor(sort: Option<Sort>, row: &AlbumRow) -> Cursor {
 
 pub async fn albums(state: &State, filter: Filter) -> Result<Page<Album>, PageError> {
     let limit = i64::from(filter.limit.unwrap_or(72).clamp(1, 100));
+    let cursor = page_cursor(&filter)?;
     let sort = filter.sort;
     let keys = album_sort_keys(sort);
-    let position = album_position(sort, filter.cursor.as_ref())?;
+    let position = album_position(sort, cursor.as_ref())?;
     let mut builder = QueryBuilder::new("WITH ");
     push_album_cards(&mut builder, filter.person, None, true);
     builder.push(
@@ -334,6 +335,11 @@ pub async fn albums(state: &State, filter: Filter) -> Result<Page<Album>, PageEr
             LEFT JOIN tags p ON p.id=a.source_person_id
             LEFT JOIN tags s ON s.id=c.site_id WHERE true"#,
         );
+    if let Some(sort) = sort
+        && !sort.by_name()
+    {
+        builder.push(" AND ").push(keys.card).push(" IS NOT NULL");
+    }
     add_common_filters(&mut builder, &filter, Target::Album);
     push_album_arm_cursor(&mut builder, AlbumArm::Card, sort, &keys, position.as_ref());
     builder
@@ -502,6 +508,7 @@ mod tests {
             album_position(
                 Some(Sort::DateDesc),
                 Some(&Cursor::SiteAlbumsDate {
+                    site: 5,
                     sort: Sort::DateDesc,
                     key: 300,
                     id: 8,

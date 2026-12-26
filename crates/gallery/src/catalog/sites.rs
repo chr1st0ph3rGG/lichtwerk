@@ -1,6 +1,6 @@
 use super::{
     Album, Cursor, Filter, Page, PageError, Sort, Target, Term, add_common_filters,
-    albums::album_sort_keys, name_sort_key, pattern, push_album_cards,
+    albums::album_sort_keys, name_sort_key, page_cursor, pattern, push_album_cards,
 };
 use crate::State;
 use serde::Serialize;
@@ -73,6 +73,7 @@ fn site_position(
 }
 
 fn site_album_position(
+    site_id: i64,
     sort: Option<Sort>,
     cursor: Option<&Cursor>,
 ) -> Result<Option<SiteAlbumPosition>, PageError> {
@@ -80,28 +81,32 @@ fn site_album_position(
         return Ok(None);
     };
     match (sort, cursor) {
-        (None, Cursor::SiteAlbumsDefault { id }) => {
+        (None, Cursor::SiteAlbumsDefault { site, id }) if *site == site_id => {
             Ok(Some(SiteAlbumPosition::Default { id: *id }))
         }
         (
             Some(sort),
             Cursor::SiteAlbumsName {
+                site,
                 sort: cursor_sort,
                 key,
                 id,
             },
-        ) if sort.by_name() && *cursor_sort == sort => Ok(Some(SiteAlbumPosition::Name {
-            key: key.clone(),
-            id: *id,
-        })),
+        ) if *site == site_id && sort.by_name() && *cursor_sort == sort => {
+            Ok(Some(SiteAlbumPosition::Name {
+                key: key.clone(),
+                id: *id,
+            }))
+        }
         (
             Some(sort),
             Cursor::SiteAlbumsDate {
+                site,
                 sort: cursor_sort,
                 key,
                 id,
             },
-        ) if !sort.by_name() && *cursor_sort == sort => {
+        ) if *site == site_id && !sort.by_name() && *cursor_sort == sort => {
             Ok(Some(SiteAlbumPosition::Date { key: *key, id: *id }))
         }
         _ => Err(PageError::InvalidCursor),
@@ -188,20 +193,22 @@ fn push_site_album_cursor(
     }
 }
 
-fn next_site_album_cursor(sort: Option<Sort>, row: &SiteAlbumRow) -> Cursor {
+fn next_site_album_cursor(site_id: i64, sort: Option<Sort>, row: &SiteAlbumRow) -> Cursor {
     let id = row.album.id();
     match sort {
         Some(sort) if sort.by_name() => Cursor::SiteAlbumsName {
+            site: site_id,
             sort,
             key: row.page_key_text.clone(),
             id,
         },
         Some(sort) => Cursor::SiteAlbumsDate {
+            site: site_id,
             sort,
             key: row.page_key_int,
             id,
         },
-        None => Cursor::SiteAlbumsDefault { id },
+        None => Cursor::SiteAlbumsDefault { site: site_id, id },
     }
 }
 
@@ -210,7 +217,8 @@ pub async fn sites(state: &State, filter: Filter) -> Result<Page<SiteEntry>, Pag
     let requested = filter.sort;
     let sort = requested.unwrap_or(Sort::NameAsc);
     let name_key = name_sort_key(requested.is_some());
-    let position = site_position(requested, filter.cursor.as_ref())?;
+    let cursor = page_cursor(&filter)?;
+    let position = site_position(requested, cursor.as_ref())?;
     let mut builder = QueryBuilder::new(
         "WITH page AS (
            SELECT id,name,namespace,COALESCE(description,lua_description) AS description,
@@ -289,6 +297,8 @@ pub async fn site_albums(
     site_id: i64,
     filter: Filter,
 ) -> Result<Page<Album>, PageError> {
+    let limit = i64::from(filter.limit.unwrap_or(72).clamp(1, 100));
+    let cursor = page_cursor(&filter)?;
     let exists: Option<i64> =
         sqlx::query_scalar("SELECT id FROM tags WHERE id=$1 AND namespace='site'")
             .bind(site_id)
@@ -297,10 +307,9 @@ pub async fn site_albums(
     if exists.is_none() {
         return Err(sqlx::Error::RowNotFound.into());
     }
-    let limit = i64::from(filter.limit.unwrap_or(72).clamp(1, 100));
     let sort = filter.sort;
     let keys = album_sort_keys(sort);
-    let position = site_album_position(sort, filter.cursor.as_ref())?;
+    let position = site_album_position(site_id, sort, cursor.as_ref())?;
     let mut builder = QueryBuilder::new("WITH ");
     push_album_cards(&mut builder, filter.person, Some(site_id), false);
     builder.push(
@@ -327,6 +336,11 @@ pub async fn site_albums(
             LEFT JOIN tags p ON p.id=a.source_person_id
             JOIN tags s ON s.id=c.site_id WHERE true"#,
     );
+    if let Some(sort) = sort
+        && !sort.by_name()
+    {
+        builder.push(" AND ").push(keys.card).push(" IS NOT NULL");
+    }
     add_common_filters(&mut builder, &filter, Target::Album);
     push_site_album_cursor(&mut builder, sort, keys.card, position.as_ref());
     if let Some(sort) = sort {
@@ -339,7 +353,8 @@ pub async fn site_albums(
         crate::performance::fetch_all(&state.db, builder.build_query_as()).await?;
     let next = if rows.len() > limit as usize {
         rows.pop();
-        rows.last().map(|row| next_site_album_cursor(sort, row))
+        rows.last()
+            .map(|row| next_site_album_cursor(site_id, sort, row))
     } else {
         None
     };
@@ -406,42 +421,54 @@ mod tests {
 
     #[test]
     fn site_album_cursor_matches_the_three_order_families() {
-        let default = Cursor::SiteAlbumsDefault { id: 9 };
+        let default = Cursor::SiteAlbumsDefault { site: 5, id: 9 };
         assert_eq!(
-            site_album_position(None, Some(&default)).expect("matching default cursor"),
+            site_album_position(5, None, Some(&default)).expect("matching default cursor"),
             Some(SiteAlbumPosition::Default { id: 9 })
         );
         assert!(matches!(
-            site_album_position(Some(Sort::NameAsc), Some(&default)),
+            site_album_position(5, Some(Sort::NameAsc), Some(&default)),
+            Err(PageError::InvalidCursor)
+        ));
+        assert!(matches!(
+            site_album_position(6, None, Some(&default)),
             Err(PageError::InvalidCursor)
         ));
         let name = Cursor::SiteAlbumsName {
+            site: 5,
             sort: Sort::NameDesc,
             key: "trip".into(),
             id: 9,
         };
         assert_eq!(
-            site_album_position(Some(Sort::NameDesc), Some(&name)).expect("matching name cursor"),
+            site_album_position(5, Some(Sort::NameDesc), Some(&name))
+                .expect("matching name cursor"),
             Some(SiteAlbumPosition::Name {
                 key: "trip".into(),
                 id: 9,
             })
         );
+        assert!(matches!(
+            site_album_position(6, Some(Sort::NameDesc), Some(&name)),
+            Err(PageError::InvalidCursor)
+        ));
         let date = Cursor::SiteAlbumsDate {
+            site: 5,
             sort: Sort::DateAsc,
             key: 2_000,
             id: 9,
         };
         assert_eq!(
-            site_album_position(Some(Sort::DateAsc), Some(&date)).expect("matching date cursor"),
+            site_album_position(5, Some(Sort::DateAsc), Some(&date)).expect("matching date cursor"),
             Some(SiteAlbumPosition::Date { key: 2_000, id: 9 })
         );
         assert!(matches!(
-            site_album_position(Some(Sort::DateAsc), Some(&name)),
+            site_album_position(5, Some(Sort::DateAsc), Some(&name)),
             Err(PageError::InvalidCursor)
         ));
         assert!(matches!(
             site_album_position(
+                5,
                 None,
                 Some(&Cursor::AlbumsDefault {
                     is_video: false,
