@@ -109,10 +109,10 @@ jobs:
           SQLX_OFFLINE: true
         run: |
           rm -f target/nextest/ci/junit.xml
-          cargo llvm-cov nextest --profile ci --locked --workspace --features postgres-tests --ignore-filename-regex 'integration.rs' --html
+          cargo llvm-cov nextest --profile ci --locked --workspace --features postgres-tests --ignore-filename-regex 'integration[./]' --html
           {
             echo '```text'
-            cargo llvm-cov report --ignore-filename-regex 'integration.rs'
+            cargo llvm-cov report --ignore-filename-regex 'integration[./]'
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload Rust test results
@@ -132,12 +132,12 @@ jobs:
           path: target/llvm-cov/html/
           if-no-files-found: error
       - name: Require 90% Rust line coverage
-        run: cargo llvm-cov report --ignore-filename-regex 'integration.rs' --fail-under-lines 90
+        run: cargo llvm-cov report --ignore-filename-regex 'integration[./]' --fail-under-lines 90
       - name: Export Rust LCOV for Codecov
         id: rust_lcov
         continue-on-error: true
         run: |
-          cargo llvm-cov report --ignore-filename-regex 'integration.rs' --lcov --output-path target/rust-lcov.info
+          cargo llvm-cov report --ignore-filename-regex 'integration[./]' --lcov --output-path target/rust-lcov.info
           sed -i "s|^SF:$GITHUB_WORKSPACE/|SF:|" target/rust-lcov.info
       - name: Upload Rust LCOV
         if: steps.rust_lcov.outcome == 'success'

@@ -114,7 +114,7 @@ cargo clippy --locked --workspace --all-targets --features postgres-tests -- -D 
 CI uses PostgreSQL 17 Alpine for these tests. With `cargo-llvm-cov`, `cargo-nextest`, and the Rust `llvm-tools-preview` component installed, run the following command against the same disposable server. CI uses the `ci` nextest profile to produce JUnit results for the same coverage run, runs the whole suite after failures, and does not retry failed tests.
 
 ```bash
-cargo llvm-cov nextest --profile ci --locked --workspace --features postgres-tests --ignore-filename-regex 'integration.rs' --html
+cargo llvm-cov nextest --profile ci --locked --workspace --features postgres-tests --ignore-filename-regex 'integration[./]' --html
 ```
 
 Open `target/llvm-cov/html/index.html` locally or download the `rust-coverage` artifact from GitHub Actions. The workflow summary shows per-file results. CI requires at least 90% Rust line coverage. Coverage excludes the integration test files and includes inline unit tests. The Python and browser harness runs separately. The same coverage run writes `target/nextest/ci/junit.xml` for Test Analytics and exports a repository-relative LCOV report (`rust-lcov` artifact) for Codecov; no additional test run is needed.
