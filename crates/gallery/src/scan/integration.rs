@@ -56,20 +56,13 @@ impl Gallery {
             login: Default::default(),
             settings: Arc::new(Settings {
                 source: root.join("source"),
-                mountinfo: None,
                 cache: root.join("cache"),
                 cache_bytes: 1024 * 1024,
                 web: root.join("web"),
                 password: Some(auth::hash_password(&password)?),
                 secure_cookie: true,
-                scan_interval: Duration::ZERO,
-                tag_script: None,
-                scan_plugins_config: None,
-                scan_plugins_only: false,
                 scan_excludes: crate::scan::default_excludes(),
-                trusted_proxies: Vec::new(),
-                preview_overrides: Default::default(),
-                workers: 1,
+                ..crate::test_settings()
             }),
         };
         let mut gallery = Self {

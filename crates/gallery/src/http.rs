@@ -955,35 +955,12 @@ mod tests {
     use super::*;
     use crate::{Settings, State};
     use axum::body::Body;
-    use std::{path::PathBuf, sync::Arc};
 
     fn test_state(secure_cookie: bool) -> State {
-        let db = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://gallery@127.0.0.1/gallery")
-            .expect("database URL");
-        State {
-            db,
-            settings: Arc::new(Settings {
-                source: PathBuf::from("/tmp/source"),
-                #[cfg(test)]
-                mountinfo: None,
-                cache: PathBuf::from("/tmp/cache"),
-                cache_bytes: 0,
-                web: PathBuf::from("/tmp/web"),
-                password: None,
-                secure_cookie,
-                scan_interval: Duration::ZERO,
-                tag_script: None,
-                scan_plugins_config: None,
-                scan_plugins_only: false,
-                scan_excludes: Vec::new(),
-                trusted_proxies: Vec::new(),
-                preview_overrides: Default::default(),
-                workers: 1,
-            }),
-            mounts: Default::default(),
-            login: Default::default(),
-        }
+        crate::test_state(Settings {
+            secure_cookie,
+            ..crate::test_settings()
+        })
     }
 
     #[tokio::test]
