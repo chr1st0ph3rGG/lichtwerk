@@ -8,6 +8,8 @@
 
 - [ ] Documentation reviewed and updated where affected.
   <!-- List updated guidance or explain why the existing documentation still applies. -->
+- [ ] Well-known problems use the established solution; any deviation records its reason and rejected standard alternative in a design note or module documentation.
+  <!-- Link the design note under docs/superpowers/specs/ or explain why the standard approach applies. -->
 - [ ] Development harness reviewed and updated where affected.
   <!-- List updated checks, fixtures, CI steps, or harness instructions. If no updates are needed, explain why the existing checks still apply. -->
 - [ ] Results of the applicable checks recorded below.
